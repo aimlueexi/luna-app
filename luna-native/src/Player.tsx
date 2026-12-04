@@ -1,0 +1,1288 @@
+// 播放器（全屏层，expo-video）：顶栏微标签、底部控制行、自定义进度条、四 sheet、
+// 手势（单击/双击±10/长按2倍速/亮度遮罩/音量/横滑进度，PanResponder 实现）、
+// 3 秒自动隐藏、锁屏两步解锁、缓冲/慢缓冲、错误层一键最快源、播完下一集、
+// 直播模式、历史写入与续播、外挂字幕覆盖层（.srt 经 srtToVtt 转码后自渲染）。
+// 移植自 luna-prototype 播放器（hls.js 部分由 expo-video 原生 HLS 对应）。
+
+import { useEffect, useRef, useState } from "react";
+import { ActivityIndicator, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { isPictureInPictureSupported, useVideoPlayer, VideoView } from "expo-video";
+import {
+  episodeRangeLabel,
+  fetchWithTimeout,
+  formatPlayerTime,
+  formatSpeedLabel,
+  getEpisodePage,
+  isM3u8Url,
+  parseVttCues,
+  srtToVtt,
+  type SubtitleCue,
+  type VideoItem,
+  type VideoSource,
+} from "./data";
+import type { LangCode } from "./i18n";
+import { PosterCard } from "./PosterCard";
+import { fastestOtherSource, type ProbeResult } from "./probe";
+import { Sheet } from "./Sheet";
+import { SourcesSheetBody } from "./SourcesSheet";
+
+const C = {
+  bg: "#000000",
+  surface: "#0F172A",
+  surface2: "#1E293B",
+  text: "#F1F5F9",
+  text2: "#CBD5E1",
+  muted: "#94A3B8",
+  purple: "#7A3BFF",
+  purpleBright: "#9D6BFF",
+};
+
+// 首次打开播放器的手势提示：每个 App 会话只弹一次（与原型一致）
+let sessionHintShown = false;
+
+export type PlayerPrefs = {
+  autoPlay: boolean;
+  loopSingle: boolean;
+  quality: string;
+  speed: number;
+  subtitles: boolean;
+  subtitleUrl: string;
+};
+
+export function PlayerPage({
+  item,
+  selectedEpisode,
+  setSelectedEpisode,
+  lang: _lang,
+  t,
+  tf,
+  prefs,
+  setQuality,
+  setSpeed,
+  videoSources,
+  adultFilter,
+  hideAdultSource,
+  probes,
+  probe,
+  resumePosition,
+  related,
+  onClose,
+  onSwitchSource,
+  onProgress,
+  onEndedMark,
+  onEpisodePlayed,
+  onOpenRelated,
+  onGestureHintShown,
+  showToast,
+}: {
+  item: VideoItem;
+  selectedEpisode: number;
+  setSelectedEpisode: (n: number) => void;
+  lang: LangCode;
+  t: (key: string) => string;
+  tf: (key: string, vars: Record<string, any>) => string;
+  prefs: PlayerPrefs;
+  setQuality: (q: string) => void;
+  setSpeed: (s: number) => void;
+  videoSources: VideoSource[];
+  adultFilter: boolean;
+  hideAdultSource: boolean;
+  probes: Record<string, ProbeResult>;
+  probe: (title: string, force?: boolean) => void;
+  resumePosition: number;
+  related: VideoItem[];
+  onClose: () => void;
+  onSwitchSource: (src: VideoSource) => void;
+  onProgress: (pct: number, current: number, minutesLeft: number) => void;
+  onEndedMark: () => void;
+  onEpisodePlayed: (ep: number) => void;
+  onOpenRelated: (item: VideoItem) => void;
+  onGestureHintShown: () => void;
+  showToast: (msg: string) => void;
+}) {
+  const player = useVideoPlayer(null, (p: any) => {
+    p.timeUpdateEventInterval = 0.5;
+  });
+  const videoViewRef = useRef<any>(null);
+
+  const streamUrl = (item.episodeUrls && item.episodeUrls[selectedEpisode - 1]) || item.videoUrl || "";
+  const isLive = String(item.id || "").startsWith("live-") || item.category === "直播";
+  const isDrama = !isLive && (item.episodes || 1) > 1;
+
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [locked, setLocked] = useState(false);
+  const [brightness, setBrightness] = useState(1);
+  const [gestureHud, setGestureHud] = useState<any>(null);
+  const [buffering, setBuffering] = useState(false);
+  const [ended, setEnded] = useState(false);
+  const [slowBuffer, setSlowBuffer] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [hasFrame, setHasFrame] = useState(false);
+  const [scrubbing, setScrubbing] = useState(false);
+  const [scrubTime, setScrubTime] = useState(0);
+  const [seekIndicator, setSeekIndicator] = useState<any>(null);
+  const [fastForward, setFastForward] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [descExpanded, setDescExpanded] = useState(false);
+  const [sheet, setSheet] = useState<null | "quality" | "speed" | "episodes" | "sources">(null);
+  const [error, setError] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [bufferedPos, setBufferedPos] = useState(0);
+  const [trackHeights, setTrackHeights] = useState<number[]>([]);
+  const [episodePage, setEpisodePage] = useState(0);
+  const [episodeDesc, setEpisodeDesc] = useState(false);
+  const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
+  const [zoneWidth, setZoneWidth] = useState(0);
+  const [trackWidth, setTrackWidth] = useState(0);
+
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTapRef = useRef<any>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressFiredRef = useRef(false);
+  const seekClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lockTapRef = useRef(0);
+  const gestureStartRef = useRef<any>(null);
+  const scrubTargetRef = useRef<number | null>(null);
+  const slowBufferTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const gestureEngagedRef = useRef(false);
+  const resumeAppliedRef = useRef(false);
+  const historyWriteRef = useRef<{ ts: number; pct: number }>({ ts: 0, pct: -1 });
+
+  // 事件回调里要读的最新值（避免闭包过期）
+  const stateRef = useRef<any>({});
+  stateRef.current = {
+    isLive,
+    isDrama,
+    autoPlay: prefs.autoPlay,
+    loopSingle: prefs.loopSingle,
+    selectedEpisode,
+    total: item.episodes || 1,
+    duration,
+    currentTime,
+    controlsVisible,
+    locked,
+    isPlaying,
+    sheet,
+    scrubbing,
+  };
+
+  const pipSupported = (() => {
+    try {
+      return isPictureInPictureSupported();
+    } catch {
+      return false;
+    }
+  })();
+
+  const resetHideTimer = () => {
+    if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+    const s = stateRef.current;
+    if (!s.isPlaying || s.sheet || s.locked || s.scrubbing) return;
+    hideTimerRef.current = setTimeout(() => setControlsVisible(false), 3000);
+  };
+
+  const togglePlay = () => {
+    if (stateRef.current.isPlaying) player.pause();
+    else player.play();
+    setIsPlaying(!stateRef.current.isPlaying);
+    resetHideTimer();
+  };
+  const seekBy = (delta: number) => {
+    const d = player.duration || stateRef.current.duration || 0;
+    const cur = player.currentTime || 0;
+    const next = Math.max(0, Math.min(d || 0, cur + delta));
+    player.currentTime = next;
+    setCurrentTime(next);
+  };
+  const showSeekIndicator = (dir: string) => {
+    setSeekIndicator((prev: any) => (prev && prev.dir === dir ? { dir, seconds: prev.seconds + 10 } : { dir, seconds: 10 }));
+    if (seekClearRef.current) clearTimeout(seekClearRef.current);
+    seekClearRef.current = setTimeout(() => setSeekIndicator(null), 900);
+  };
+  const handleLockedTap = () => {
+    const now = Date.now();
+    if (now - lockTapRef.current < 2000) {
+      lockTapRef.current = 0;
+      setLocked(false);
+      setControlsVisible(true);
+      showToast(t("unlocked"));
+    } else {
+      lockTapRef.current = now;
+      showToast(t("tapAgainUnlock"));
+    }
+  };
+
+  const playPrevEpisode = () => {
+    if (stateRef.current.selectedEpisode <= 1) return;
+    setSelectedEpisode(stateRef.current.selectedEpisode - 1);
+    setCurrentTime(0);
+    setEnded(false);
+    setIsPlaying(true);
+  };
+  const playNextEpisode = (): boolean => {
+    const s = stateRef.current;
+    if (s.selectedEpisode >= s.total) return false;
+    const next = s.selectedEpisode + 1;
+    setSelectedEpisode(next);
+    setCurrentTime(0);
+    setEnded(false);
+    setIsPlaying(true);
+    if (!s.isLive) onEpisodePlayed(next);
+    return true;
+  };
+  const playNextRef = useRef(playNextEpisode);
+  playNextRef.current = playNextEpisode;
+
+  // 换源地址：episode 切换/重试时 replace 并播放
+  useEffect(() => {
+    if (!streamUrl) return;
+    try {
+      player.replace({ uri: streamUrl, contentType: isM3u8Url(streamUrl) ? "hls" : "auto" } as any);
+      player.play();
+    } catch {
+      /* 播放器未就绪时静默 */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [streamUrl, retryTick]);
+
+  // 换片/换集时重置播完与缓冲态；错误态随之清除
+  useEffect(() => {
+    setEnded(false);
+    setBuffering(false);
+    setSlowBuffer(false);
+    setError(false);
+  }, [item.id, selectedEpisode]);
+  // 换片时简介收起、选集页码回第一页
+  useEffect(() => {
+    setDescExpanded(false);
+    setEpisodePage(0);
+  }, [item.id]);
+
+  // 打开播放器时重置进度与状态；首次打开给一句手势提示；6 秒不出画面就停掉转圈
+  useEffect(() => {
+    setCurrentTime(0);
+    setDuration(0);
+    setHasFrame(false);
+    setBufferedPos(0);
+    setLocked(false);
+    setSheet(null);
+    setControlsVisible(true);
+    setSeekIndicator(null);
+    setFastForward(false);
+    resumeAppliedRef.current = false;
+    historyWriteRef.current = { ts: 0, pct: -1 };
+    if (!sessionHintShown) {
+      sessionHintShown = true;
+      showToast(t("gestureHintText"));
+      onGestureHintShown();
+    }
+    const frameTimer = setTimeout(() => setHasFrame(true), 6000);
+    return () => clearTimeout(frameTimer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.id]);
+
+  // 倍速落到播放器（长按快进期间不覆盖）
+  useEffect(() => {
+    try {
+      player.playbackRate = fastForward ? 2 : prefs.speed;
+    } catch {
+      /* 忽略 */
+    }
+  }, [prefs.speed, fastForward, player]);
+
+  // 播放器事件订阅
+  useEffect(() => {
+    const subs: any[] = [];
+    const on = (ev: string, cb: (p: any) => void) => {
+      try {
+        subs.push(player.addListener(ev as any, cb));
+      } catch {
+        /* 事件不支持时静默 */
+      }
+    };
+    on("statusChange", (p: any) => {
+      if (p.status === "error") {
+        setError(true);
+        setIsPlaying(false);
+        setBuffering(false);
+      } else if (p.status === "loading") {
+        setBuffering(true);
+        if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
+        slowBufferTimerRef.current = setTimeout(() => setSlowBuffer(true), 8000);
+      } else if (p.status === "readyToPlay") {
+        setBuffering(false);
+        setSlowBuffer(false);
+        if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
+        setHasFrame(true);
+      }
+    });
+    on("playingChange", (p: any) => {
+      setIsPlaying(!!p.isPlaying);
+      if (p.isPlaying) {
+        setBuffering(false);
+        setSlowBuffer(false);
+        if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
+        setEnded(false);
+      }
+    });
+    on("timeUpdate", (p: any) => {
+      const current = typeof p.currentTime === "number" ? p.currentTime : player.currentTime || 0;
+      const total = player.duration || 0;
+      setCurrentTime(current);
+      if (typeof p.bufferedPosition === "number") setBufferedPos(p.bufferedPosition);
+      if (total > 0) setDuration(total);
+      // 只给正片写历史，且节流：进度变化 ≥2 个百分点或距上次写入 ≥10 秒才落一次
+      const s = stateRef.current;
+      if (s.isLive || total <= 0) return;
+      const pct = Math.min(100, Math.round((current / total) * 100));
+      const now = Date.now();
+      const last = historyWriteRef.current;
+      if (Math.abs(pct - last.pct) < 2 && now - last.ts < 10000) return;
+      historyWriteRef.current = { ts: now, pct };
+      onProgress(pct, current, Math.round((total - current) / 60));
+    });
+    on("sourceLoad", () => {
+      setDuration(player.duration || 0);
+      setHasFrame(true);
+      try {
+        const tracks = (player as any).availableVideoTracks || [];
+        setTrackHeights(tracks.map((tr: any) => tr?.size?.height || 0));
+      } catch {
+        /* 轨道不可读时保持空 */
+      }
+      // 只在刚打开播放器时做一次断点续播（>5 秒同集）
+      if (!resumeAppliedRef.current) {
+        resumeAppliedRef.current = true;
+        if (resumePosition > 5) {
+          try {
+            player.currentTime = resumePosition;
+          } catch {
+            /* 忽略 */
+          }
+        }
+      }
+    });
+    on("videoTrackChange", () => {
+      try {
+        const tracks = (player as any).availableVideoTracks || [];
+        setTrackHeights(tracks.map((tr: any) => tr?.size?.height || 0));
+      } catch {
+        /* 忽略 */
+      }
+    });
+    on("playToEnd", () => {
+      const s = stateRef.current;
+      if (s.loopSingle) {
+        try {
+          player.currentTime = 0;
+          player.play();
+        } catch {
+          /* 忽略 */
+        }
+        setCurrentTime(0);
+        setIsPlaying(true);
+      } else if (s.autoPlay) {
+        if (!playNextRef.current()) setIsPlaying(false);
+      } else {
+        setIsPlaying(false);
+        setEnded(true);
+        if (!s.isLive) onEndedMark();
+      }
+    });
+    return () => {
+      subs.forEach((s) => {
+        try {
+          s?.remove?.();
+        } catch {
+          /* 忽略 */
+        }
+      });
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [player]);
+
+  // 控制栏自动隐藏：播放中 3 秒无操作淡出；锁屏时强制隐藏；暂停 / 抽屉打开 / 拖动时常驻
+  useEffect(() => {
+    if (locked) {
+      setControlsVisible(false);
+      if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+      return;
+    }
+    if (!isPlaying || sheet || scrubbing) {
+      setControlsVisible(true);
+      if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+      return;
+    }
+    resetHideTimer();
+    return () => {
+      if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlaying, sheet, locked, scrubbing]);
+
+  // 打开资源抽屉 / 播放失败时测速（已测过的源不重复测）
+  useEffect(() => {
+    if (sheet === "sources" && item.title) probe(item.title);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sheet]);
+  useEffect(() => {
+    if (error && item.title) probe(item.title);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [error]);
+
+  // 外挂字幕：设置里保存的默认字幕 URL；.vtt 直通解析，.srt 先经 srtToVtt 转码。
+  // expo-video 无外挂字幕文件 API，改为自渲染覆盖层；拉取/转换失败不显示字幕、Toast 提示。
+  useEffect(() => {
+    const u = (prefs.subtitleUrl || "").trim();
+    if (!prefs.subtitles || !u) {
+      setSubtitleCues([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetchWithTimeout(u);
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const raw = await res.text();
+        const vtt = /\.srt(\?|#|$)/i.test(u) ? srtToVtt(raw) : raw;
+        const cues = parseVttCues(vtt);
+        if (!cues.length) throw new Error("empty subtitle");
+        if (!cancelled) setSubtitleCues(cues);
+      } catch {
+        if (!cancelled) {
+          setSubtitleCues([]);
+          showToast(t("subtitleLoadFail"));
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefs.subtitles, prefs.subtitleUrl, item.id]);
+  const activeCue = subtitleCues.find((c) => currentTime >= c.start && currentTime <= c.end);
+
+  // 画质诚实化：单码率时为自动；多码率时档位映射为 maxResolution 上限（原生播放器在上限内选流）
+  const effectiveQuality = trackHeights.length === 1 ? "AUTO" : prefs.quality;
+  const selectQuality = (q: string) => {
+    setQuality(q);
+    try {
+      if (q === "AUTO") (player as any).maxResolution = null;
+      else {
+        const tierH = q === "1080P" ? 1080 : q === "720P" ? 720 : q === "480P" ? 480 : 360;
+        (player as any).maxResolution = { width: Math.round((tierH * 16) / 9), height: tierH };
+      }
+    } catch {
+      /* 平台不支持时静默 */
+    }
+    setSheet(null);
+  };
+
+  // ---- 手势（PanResponder）：单击显隐/播放暂停、双击±10、长按2倍速、亮度/音量/横滑进度 ----
+  const handleTap = (side: string) => {
+    if (gestureEngagedRef.current) {
+      gestureEngagedRef.current = false;
+      return;
+    }
+    if (longPressFiredRef.current) {
+      longPressFiredRef.current = false;
+      return;
+    }
+    if (stateRef.current.locked) {
+      handleLockedTap();
+      return;
+    }
+    const now = Date.now();
+    const last = lastTapRef.current;
+    if (last && now - last.time < 300 && last.side === side) {
+      if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
+      lastTapRef.current = null;
+      seekBy(side === "back" ? -10 : 10);
+      showSeekIndicator(side);
+      resetHideTimer();
+      return;
+    }
+    lastTapRef.current = { time: now, side };
+    tapTimerRef.current = setTimeout(() => {
+      lastTapRef.current = null;
+      if (!stateRef.current.controlsVisible) {
+        setControlsVisible(true);
+        resetHideTimer();
+      } else {
+        togglePlay();
+      }
+    }, 280);
+  };
+
+  const gestureResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: (e) => {
+        longPressFiredRef.current = false;
+        gestureEngagedRef.current = false;
+        const { locationX, locationY } = e.nativeEvent;
+        gestureStartRef.current = {
+          x: locationX,
+          y: locationY,
+          left: locationX < (zoneWidthRef.current || 300) / 2,
+          brightness: brightnessRef.current,
+          volume: playerRef.current?.volume ?? 1,
+          time: playerRef.current?.currentTime ?? 0,
+          ts: Date.now(),
+        };
+        if (stateRef.current.locked) return;
+        resetHideTimerRef.current();
+        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = setTimeout(() => {
+          longPressFiredRef.current = true;
+          setFastForward(true);
+        }, 600);
+      },
+      onPanResponderMove: (e) => {
+        const st = gestureStartRef.current;
+        if (!st || stateRef.current.locked) return;
+        const { locationX, locationY } = e.nativeEvent;
+        const dy = st.y - locationY;
+        const dx = locationX - st.x;
+        // 横滑拖进度：水平位移占优时按比例预览目标时间，松手跳转
+        if (Math.abs(dx) > 24 && Math.abs(dx) > Math.abs(dy)) {
+          gestureEngagedRef.current = true;
+          if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+          const d = playerRef.current?.duration || stateRef.current.duration || 0;
+          const w = zoneWidthRef.current || 300;
+          const target = Math.max(0, Math.min(d || 0, (st.time || 0) + (dx / w) * (d || 0)));
+          scrubTargetRef.current = target;
+          setGestureHud({ type: "scrub", value: formatPlayerTime(target), delta: Math.round(target - (st.time || 0)) });
+          return;
+        }
+        if (Math.abs(dy) < 24) return;
+        gestureEngagedRef.current = true;
+        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+        if (st.left) {
+          const b = Math.min(1.5, Math.max(0.3, st.brightness + dy / 300));
+          setBrightness(b);
+          setGestureHud({ type: "brightness", value: Math.round(b * 100) });
+        } else if (playerRef.current) {
+          const vol = Math.min(1, Math.max(0, st.volume + dy / 300));
+          try {
+            playerRef.current.volume = vol;
+          } catch {
+            /* 忽略 */
+          }
+          setGestureHud({ type: "volume", value: Math.round(vol * 100) });
+        }
+      },
+      onPanResponderRelease: (e) => {
+        const st = gestureStartRef.current;
+        if (scrubTargetRef.current !== null && playerRef.current) {
+          try {
+            playerRef.current.currentTime = scrubTargetRef.current;
+          } catch {
+            /* 忽略 */
+          }
+          setCurrentTime(scrubTargetRef.current);
+        }
+        scrubTargetRef.current = null;
+        gestureStartRef.current = null;
+        setGestureHud(null);
+        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+        if (fastForwardRef.current) setFastForward(false);
+        // 点按（位移小、时长短）：交给单击/双击逻辑
+        if (st && !gestureEngagedRef.current && !longPressFiredRef.current && Date.now() - st.ts < 300) {
+          handleTapRef.current(st.left ? "back" : "fwd");
+        } else {
+          gestureEngagedRef.current = false;
+          longPressFiredRef.current = false;
+        }
+      },
+      onPanResponderTerminate: () => {
+        scrubTargetRef.current = null;
+        gestureStartRef.current = null;
+        setGestureHud(null);
+        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+        if (fastForwardRef.current) setFastForward(false);
+        gestureEngagedRef.current = false;
+        longPressFiredRef.current = false;
+      },
+    }),
+  ).current;
+  // PanResponder 回调读最新值（Responder 只创建一次）
+  const playerRef = useRef(player);
+  playerRef.current = player;
+  const brightnessRef = useRef(brightness);
+  brightnessRef.current = brightness;
+  const zoneWidthRef = useRef(zoneWidth);
+  zoneWidthRef.current = zoneWidth;
+  const fastForwardRef = useRef(fastForward);
+  fastForwardRef.current = fastForward;
+  const resetHideTimerRef = useRef(resetHideTimer);
+  resetHideTimerRef.current = resetHideTimer;
+  const handleTapRef = useRef(handleTap);
+  handleTapRef.current = handleTap;
+
+  // 自定义进度条：点按 / 拖动 seek；拖动时显示中央时间
+  const seekToFraction = (locationX: number) => {
+    const w = trackWidthRef.current;
+    if (!w) return;
+    const frac = Math.max(0, Math.min(1, locationX / w));
+    const d = player.duration || duration || 0;
+    const seekT = frac * d;
+    try {
+      player.currentTime = seekT;
+    } catch {
+      /* 忽略 */
+    }
+    setCurrentTime(seekT);
+    setScrubTime(seekT);
+  };
+  const trackWidthRef = useRef(trackWidth);
+  trackWidthRef.current = trackWidth;
+  const trackResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: (e) => {
+        setScrubbing(true);
+        seekToFractionRef.current(e.nativeEvent.locationX);
+      },
+      onPanResponderMove: (e) => {
+        seekToFractionRef.current(e.nativeEvent.locationX);
+      },
+      onPanResponderRelease: () => setScrubbing(false),
+      onPanResponderTerminate: () => setScrubbing(false),
+    }),
+  ).current;
+  const seekToFractionRef = useRef(seekToFraction);
+  seekToFractionRef.current = seekToFraction;
+
+  const lockPlayer = () => {
+    setLocked(true);
+    setControlsVisible(false);
+    showToast(t("lockedTapHint"));
+  };
+
+  const fastest = fastestOtherSource(probes, videoSources, item.cmsSourceApi);
+  const progress = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const bufferedFrac = duration > 0 ? Math.min(1, bufferedPos / duration) : 0;
+  const enabledCount = videoSources.filter((s) => s.enabled).length;
+  const ep = getEpisodePage(item.episodes || 1, episodePage, episodeDesc);
+  const description = item.description || "";
+  const showUi = controlsVisible && !scrubbing && !locked;
+
+  const episodeGrid = (onPick: (n: number) => void, current: number) => (
+    <>
+      {ep.pages > 1 ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rangeRow} accessibilityLabel={t("episodePagination")}>
+          {Array.from({ length: ep.pages }).map((_, p) => (
+            <Pressable
+              key={p}
+              style={[styles.chip, p === ep.page ? styles.chipActive : null]}
+              onPress={() => setEpisodePage(p)}
+              accessibilityLabel={tf("showEps", { v0: episodeRangeLabel(p, item.episodes || 1, episodeDesc) })}
+            >
+              <Text style={[styles.chipText, p === ep.page ? styles.chipTextActive : null]}>
+                {episodeRangeLabel(p, item.episodes || 1, episodeDesc)}
+                {t("epSuffix")}
+              </Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      ) : null}
+      <View style={styles.epGrid}>
+        {ep.list.map((n) => (
+          <Pressable
+            key={n}
+            style={[styles.epBtn, current === n ? styles.epBtnCurrent : null]}
+            onPress={() => onPick(n)}
+            accessibilityLabel={tf("epTitle", { v0: n })}
+          >
+            <Text style={[styles.epBtnText, current === n ? styles.epBtnTextCurrent : null]}>{n}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </>
+  );
+
+  return (
+    <View style={styles.layer} accessibilityLabel={t("playerSection")}>
+      {/* 视频区：手势层 + 覆盖层 */}
+      <View style={styles.videoZone} onLayout={(e) => setZoneWidth(e.nativeEvent.layout.width)} {...gestureResponder.panHandlers}>
+        <VideoView
+          ref={videoViewRef}
+          player={player}
+          style={styles.video}
+          contentFit="contain"
+          nativeControls={false}
+          allowsPictureInPicture={pipSupported}
+          onFullscreenEnter={() => setFullscreen(true)}
+          onFullscreenExit={() => setFullscreen(false)}
+        />
+        {/* 亮度遮罩（RN 无系统亮度 API：<1 黑色遮罩、>1 白色提亮近似） */}
+        {brightness < 1 ? <View pointerEvents="none" style={[styles.brightnessMask, { backgroundColor: "#000000", opacity: (1 - brightness) * 0.7 }]} /> : null}
+        {brightness > 1 ? <View pointerEvents="none" style={[styles.brightnessMask, { backgroundColor: "#FFFFFF", opacity: (brightness - 1) * 0.25 }]} /> : null}
+
+        {/* 外挂字幕覆盖层 */}
+        {activeCue ? (
+          <View pointerEvents="none" style={styles.subtitleWrap}>
+            <Text style={styles.subtitleText}>{activeCue.text}</Text>
+          </View>
+        ) : null}
+
+        {/* 播完：下一集大按钮（连播关时） */}
+        {ended && !locked && isDrama && selectedEpisode < (item.episodes || 1) ? (
+          <View style={styles.centerMask}>
+            <Pressable
+              style={styles.nextBigBtn}
+              onPress={() => {
+                setEnded(false);
+                playNextEpisode();
+              }}
+            >
+              <Text style={styles.nextBigText}>⏭ {t("nextEp")}</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* 手势 HUD：亮度/音量/拖进度 */}
+        {gestureHud ? (
+          <View pointerEvents="none" style={styles.hudWrap}>
+            <View style={styles.hudPill}>
+              <Text style={styles.hudText}>
+                {gestureHud.type === "scrub"
+                  ? tf("scrubTimeDelta", { v0: gestureHud.value, v1: gestureHud.delta >= 0 ? "+" : "", v2: gestureHud.delta })
+                  : `${gestureHud.type === "brightness" ? t("brightnessLabel") : t("volumeLabel")} ${gestureHud.value}%`}
+              </Text>
+            </View>
+          </View>
+        ) : null}
+
+        {/* 拖动进度条时的中央时间 */}
+        {scrubbing ? (
+          <View pointerEvents="none" style={styles.hudWrap}>
+            <View style={styles.hudPill}>
+              <Text style={styles.hudText}>
+                {formatPlayerTime(scrubTime)} / {formatPlayerTime(duration)}
+              </Text>
+            </View>
+          </View>
+        ) : null}
+
+        {/* 双击快进/快退指示 */}
+        {seekIndicator ? (
+          <View pointerEvents="none" style={[styles.seekInd, seekIndicator.dir === "back" ? styles.seekBack : styles.seekFwd]}>
+            <View style={styles.hudPill}>
+              <Text style={styles.hudText}>{seekIndicator.dir === "back" ? tf("seekMinusSec", { v0: seekIndicator.seconds }) : tf("seekPlusSec", { v0: seekIndicator.seconds })}</Text>
+            </View>
+          </View>
+        ) : null}
+
+        {/* 暂停态：中央大播放钮 */}
+        {!isPlaying && !ended && !locked && !error ? (
+          <View pointerEvents="none" style={styles.centerMask}>
+            <View style={styles.pausedBtn}>
+              <Text style={styles.pausedBtnText}>▶</Text>
+            </View>
+          </View>
+        ) : null}
+
+        {/* 加载中：转圈 + 正在缓冲 + 已缓冲秒数；慢缓冲提示换源 */}
+        {((!hasFrame && isPlaying) || buffering) && !locked && !error ? (
+          <View style={styles.bufferingWrap}>
+            <ActivityIndicator color="#FFFFFF" size="large" />
+            <Text style={styles.bufferingText}>
+              {t("buffering")}
+              {duration > 0 && bufferedPos - currentTime > 1 ? tf("bufferedSuffix", { v0: Math.round(bufferedPos - currentTime) }) : ""}
+            </Text>
+            {slowBuffer ? (
+              <View style={styles.slowRow}>
+                <Text style={styles.slowText}>{t("slowBufferHint")}</Text>
+                <Pressable style={styles.slowBtn} onPress={() => setSheet("sources")}>
+                  <Text style={styles.slowBtnText}>{t("switchResource")}</Text>
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        {/* 播放失败错误层：重试 + 一键切最快源 + 返回 */}
+        {error ? (
+          <View style={styles.errorMask}>
+            <Pressable style={styles.errorBack} onPress={onClose} accessibilityLabel={t("back")}>
+              <Text style={styles.errorBackText}>←</Text>
+            </Pressable>
+            <Text style={styles.errorTitle}>{t("playbackFailed")}</Text>
+            <Text style={styles.errorDesc}>{t("playFailedDesc")}</Text>
+            <View style={styles.errorActions}>
+              <Pressable
+                style={styles.errorBtn}
+                onPress={() => {
+                  setError(false);
+                  setRetryTick((n) => n + 1);
+                }}
+              >
+                <Text style={styles.errorBtnText}>↻ {t("retry")}</Text>
+              </Pressable>
+              {fastest ? (
+                <Pressable style={styles.errorBtn} onPress={() => onSwitchSource(fastest.src)}>
+                  <Text style={styles.errorBtnText}>⇄ {tf("switchFastBtn", { v0: fastest.src.name, v1: fastest.pr.ms })}</Text>
+                </Pressable>
+              ) : null}
+              <Pressable style={styles.errorGhost} onPress={() => setSheet("sources")}>
+                <Text style={styles.errorGhostText}>{t("sourceSheetTitle")}</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+
+        {/* 顶栏：返回 + 标题 + 音量/投屏/画中画（带微标签） */}
+        {showUi ? (
+          <View style={styles.topbar} pointerEvents="box-none">
+            <Pressable style={styles.topBtn} onPress={onClose} accessibilityLabel={t("back")}>
+              <Text style={styles.topBtnText}>←</Text>
+            </Pressable>
+            <Text style={styles.topTitle} numberOfLines={1}>
+              {item.title}
+              {isDrama ? tf("epSuffixDot", { v0: selectedEpisode }) : ""}
+            </Text>
+            <Pressable
+              style={styles.topIconBtn}
+              accessibilityLabel={t("volumeLabel")}
+              onPress={() => {
+                const next = !muted;
+                setMuted(next);
+                try {
+                  player.muted = next;
+                } catch {
+                  /* 忽略 */
+                }
+                resetHideTimer();
+              }}
+            >
+              <Text style={styles.topIconText}>{muted ? "🔇" : "🔊"}</Text>
+              <Text style={styles.topIconLabel}>{t("volumeLabel")}</Text>
+            </Pressable>
+            <Pressable style={styles.topIconBtn} accessibilityLabel={t("cast")} onPress={() => showToast(t("castUnsupported"))}>
+              <Text style={styles.topIconText}>🖥</Text>
+              <Text style={styles.topIconLabel}>{t("cast")}</Text>
+            </Pressable>
+            {pipSupported ? (
+              <Pressable
+                style={styles.topIconBtn}
+                accessibilityLabel={t("pip")}
+                onPress={() => {
+                  try {
+                    videoViewRef.current?.startPictureInPicture?.();
+                  } catch {
+                    showToast(t("pipUnsupported"));
+                  }
+                }}
+              >
+                <Text style={styles.topIconText}>▣</Text>
+                <Text style={styles.topIconLabel}>{t("pip")}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+
+        {/* 锁屏按钮（右边缘） */}
+        {controlsVisible && !locked && !error ? (
+          <Pressable style={styles.lockBtn} onPress={lockPlayer} accessibilityLabel={t("lockBtn")}>
+            <Text style={styles.lockBtnText}>🔒</Text>
+          </Pressable>
+        ) : null}
+        {locked ? (
+          <View pointerEvents="none" style={styles.lockedBadge}>
+            <Text style={styles.lockBtnText}>🔒</Text>
+          </View>
+        ) : null}
+
+        {/* 底部：进度条 + 控制行 */}
+        {controlsVisible && !locked ? (
+          <View style={styles.bottom} pointerEvents="box-none">
+            {!isLive ? (
+              <View style={styles.progressRow}>
+                <Text style={styles.timeText}>{formatPlayerTime(scrubbing ? scrubTime : currentTime)}</Text>
+                <View
+                  style={styles.track}
+                  accessibilityLabel={t("playbackProgress")}
+                  onLayout={(e) => setTrackWidth(e.nativeEvent.layout.width)}
+                  {...trackResponder.panHandlers}
+                >
+                  <View style={[styles.trackBuffered, { width: `${bufferedFrac * 100}%` }]} />
+                  <View style={[styles.trackPlayed, { width: `${progress}%` }]} />
+                  <View style={[styles.trackThumb, { left: `${progress}%` }]} />
+                </View>
+                <Text style={styles.timeText}>{formatPlayerTime(duration)}</Text>
+              </View>
+            ) : null}
+            <View style={styles.controls} pointerEvents="box-none">
+              <Pressable style={styles.ctlBtn} onPress={togglePlay} accessibilityLabel={isPlaying ? t("pause") : t("play")}>
+                <Text style={styles.ctlText}>{isPlaying ? "⏸" : "▶"}</Text>
+              </Pressable>
+              {isDrama ? (
+                <Pressable style={styles.ctlBtn} onPress={playPrevEpisode} accessibilityLabel={t("prevEp")} disabled={selectedEpisode <= 1}>
+                  <Text style={[styles.ctlText, selectedEpisode <= 1 ? styles.ctlDisabled : null]}>⏮</Text>
+                </Pressable>
+              ) : null}
+              {isDrama ? (
+                <Pressable style={styles.ctlBtn} onPress={() => playNextEpisode()} accessibilityLabel={t("nextEp")} disabled={selectedEpisode >= (item.episodes || 1)}>
+                  <Text style={[styles.ctlText, selectedEpisode >= (item.episodes || 1) ? styles.ctlDisabled : null]}>⏭</Text>
+                </Pressable>
+              ) : null}
+              <View style={styles.ctlSpacer} />
+              <Pressable style={styles.ctlTextBtn} onPress={() => setSheet("quality")} accessibilityLabel={t("quality")}>
+                <Text style={styles.ctlTextSmall}>{effectiveQuality === "AUTO" ? t("qualityAuto") : effectiveQuality}</Text>
+              </Pressable>
+              <Pressable style={styles.ctlTextBtn} onPress={() => setSheet("speed")} accessibilityLabel={t("speed")}>
+                <Text style={styles.ctlTextSmall}>{formatSpeedLabel(prefs.speed)}</Text>
+              </Pressable>
+              {isDrama ? (
+                <Pressable style={styles.ctlBtn} onPress={() => setSheet("episodes")} accessibilityLabel={t("episodes")}>
+                  <Text style={styles.ctlText}>☰</Text>
+                </Pressable>
+              ) : null}
+              {!isLive ? (
+                <Pressable style={styles.ctlBtn} onPress={() => setSheet("sources")} accessibilityLabel={t("sourcesBtn")}>
+                  <Text style={styles.ctlText}>⇄</Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                style={styles.ctlBtn}
+                accessibilityLabel={t("fullscreen")}
+                onPress={() => {
+                  try {
+                    if (fullscreen) videoViewRef.current?.exitFullscreen?.();
+                    else videoViewRef.current?.enterFullscreen?.();
+                  } catch {
+                    showToast(t("noFullscreen"));
+                  }
+                }}
+              >
+                <Text style={styles.ctlText}>{fullscreen ? "⤡" : "⛶"}</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+      </View>
+
+      {/* 视频下方内容区 */}
+      <ScrollView style={styles.flex} contentContainerStyle={styles.content}>
+        <Text style={styles.contentTitle}>{item.title}</Text>
+        <Text style={styles.contentMeta}>
+          {[item.year, ...((item.genre || []) as string[]), item.area, item.currentUpdate].filter(Boolean).join(" · ")}
+        </Text>
+        {!isLive && enabledCount >= 1 ? (
+          <View style={styles.sourceCard}>
+            <Text style={styles.sourceIcon}>▦</Text>
+            <View style={styles.sourceMain}>
+              <Text style={styles.sourceName} numberOfLines={1}>
+                {item.cmsSourceName || videoSources.find((s) => s.api === item.cmsSourceApi)?.name || t("localRecord")}
+              </Text>
+              <Text style={styles.sourceSub}>
+                {item.episodes || 1} {t("epSuffix")}
+              </Text>
+            </View>
+            {enabledCount > 1 ? (
+              <Pressable style={styles.sourceSwitch} onPress={() => setSheet("sources")}>
+                <Text style={styles.sourceSwitchText}>⇄ {t("switchResource")}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+        {description.length > 0 ? (
+          <View style={styles.synopsis}>
+            <Text style={styles.synopsisText}>{descExpanded || description.length <= 80 ? description : `${description.slice(0, 80)}…`}</Text>
+            {description.length > 80 ? (
+              <Pressable style={styles.synopsisToggle} onPress={() => setDescExpanded(!descExpanded)}>
+                <Text style={styles.synopsisToggleText}>{descExpanded ? t("descLess") : t("descMore")}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+        {isDrama ? (
+          <View style={styles.section}>
+            <View style={styles.episodesHead}>
+              <Text style={styles.sectionTitle}>{tf("episodesTotal", { v0: item.episodes || 1 })}</Text>
+              <Pressable
+                onPress={() => {
+                  setEpisodeDesc(!episodeDesc);
+                  setEpisodePage(0);
+                }}
+                accessibilityLabel={episodeDesc ? t("asc") : t("desc")}
+                style={styles.epOrderBtn}
+              >
+                <Text style={styles.epOrderText}>{episodeDesc ? t("desc") : t("asc")}</Text>
+              </Pressable>
+            </View>
+            {episodeGrid((n) => {
+              setSelectedEpisode(n);
+              setCurrentTime(0);
+              setIsPlaying(true);
+            }, selectedEpisode)}
+          </View>
+        ) : null}
+        {related.length > 0 ? (
+          <View style={styles.section}>
+            <Text style={styles.relatedTitle}>{t("relatedTitle")}</Text>
+            <View style={styles.gridWrap}>
+              {related.map((it) => (
+                <View key={`prel-${it.id}`} style={styles.gridCell}>
+                  <PosterCard
+                    item={it}
+                    fluid
+                    onPress={() => {
+                      onClose();
+                      onOpenRelated(it);
+                    }}
+                  />
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : null}
+      </ScrollView>
+
+      {/* 四个底部抽屉（同时只开一个） */}
+      <Sheet visible={sheet === "sources"} title={t("sourceSheetTitle")} closeLabel={t("close")} onClose={() => setSheet(null)}>
+        <SourcesSheetBody
+          cur={item}
+          videoSources={videoSources}
+          adultFilter={adultFilter}
+          hideAdultSource={hideAdultSource}
+          probes={probes}
+          onRetest={() => item.title && probe(item.title, true)}
+          onPick={(src) => {
+            setSheet(null);
+            onSwitchSource(src);
+          }}
+          t={t}
+          tf={tf}
+        />
+      </Sheet>
+      <Sheet visible={sheet === "quality"} title={t("quality")} closeLabel={t("close")} onClose={() => setSheet(null)}>
+        {trackHeights.length <= 1 ? <Text style={styles.sheetNote}>{t("qualitySingleNote2")}</Text> : null}
+        {["AUTO", "1080P", "720P", "480P", "360P"].map((q) => {
+          const tierH = q === "1080P" ? 1080 : q === "720P" ? 720 : q === "480P" ? 480 : 360;
+          const available = q === "AUTO" || trackHeights.length === 0 || trackHeights.some((h) => h > 0 && h <= tierH);
+          return (
+            <Pressable
+              key={q}
+              style={[styles.sheetOption, effectiveQuality === q ? styles.sheetOptionOn : null, !available ? styles.sheetOptionDisabled : null]}
+              disabled={!available}
+              onPress={() => selectQuality(q)}
+              accessibilityLabel={q === "AUTO" ? t("qualityAuto") : q}
+            >
+              <Text style={[styles.sheetOptionText, !available ? styles.sheetOptionTextDisabled : null]}>{q === "AUTO" ? t("qualityAuto") : q}</Text>
+              {effectiveQuality === q ? <Text style={styles.sheetCheck}>✓</Text> : null}
+            </Pressable>
+          );
+        })}
+      </Sheet>
+      <Sheet visible={sheet === "speed"} title={t("speed")} closeLabel={t("close")} onClose={() => setSheet(null)}>
+        {[0.5, 0.75, 1, 1.25, 1.5, 2].map((s) => (
+          <Pressable
+            key={s}
+            style={[styles.sheetOption, prefs.speed === s ? styles.sheetOptionOn : null]}
+            onPress={() => {
+              setSpeed(s);
+              setSheet(null);
+            }}
+            accessibilityLabel={formatSpeedLabel(s)}
+          >
+            <Text style={styles.sheetOptionText}>{formatSpeedLabel(s)}</Text>
+            {prefs.speed === s ? <Text style={styles.sheetCheck}>✓</Text> : null}
+          </Pressable>
+        ))}
+      </Sheet>
+      <Sheet visible={sheet === "episodes"} title={t("episodes")} closeLabel={t("close")} onClose={() => setSheet(null)}>
+        {episodeGrid((n) => {
+          setSelectedEpisode(n);
+          setCurrentTime(0);
+          setIsPlaying(true);
+          setSheet(null);
+        }, selectedEpisode)}
+      </Sheet>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  layer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "#0B0F2A", zIndex: 30 },
+  flex: { flex: 1 },
+  videoZone: { width: "100%", aspectRatio: 16 / 9, backgroundColor: C.bg, position: "relative" },
+  video: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
+  brightnessMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
+  subtitleWrap: { position: "absolute", left: 16, right: 16, bottom: 64, alignItems: "center" },
+  subtitleText: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    lineHeight: 21,
+    textAlign: "center",
+    backgroundColor: "rgba(0,0,0,0.55)",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    overflow: "hidden",
+  },
+  centerMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
+  nextBigBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 28, paddingVertical: 14, minHeight: 52, justifyContent: "center" },
+  nextBigText: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },
+  hudWrap: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
+  hudPill: { backgroundColor: "rgba(0,0,0,0.65)", borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
+  hudText: { color: "#FFFFFF", fontSize: 14 },
+  seekInd: { position: "absolute", top: 0, bottom: 0, width: "50%", alignItems: "center", justifyContent: "center" },
+  seekBack: { left: 0 },
+  seekFwd: { right: 0 },
+  pausedBtn: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: "rgba(0,0,0,0.55)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  pausedBtnText: { color: "#FFFFFF", fontSize: 26 },
+  bufferingWrap: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", gap: 10 },
+  bufferingText: { color: "#FFFFFF", fontSize: 13 },
+  slowRow: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 4 },
+  slowText: { color: C.text2, fontSize: 13 },
+  slowBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
+  slowBtnText: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
+  errorMask: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: "rgba(0,0,0,0.78)",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 24,
+  },
+  errorBack: { position: "absolute", top: 8, left: 8, width: 40, height: 40, alignItems: "center", justifyContent: "center" },
+  errorBackText: { color: "#FFFFFF", fontSize: 20 },
+  errorTitle: { color: "#FFFFFF", fontSize: 17, fontWeight: "700" },
+  errorDesc: { color: C.text2, fontSize: 13, marginTop: 8, textAlign: "center" },
+  errorActions: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 16, justifyContent: "center" },
+  errorBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center" },
+  errorBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  errorGhost: { borderWidth: 1, borderColor: C.muted, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center" },
+  errorGhostText: { color: C.text2, fontSize: 14 },
+  topbar: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 6,
+    paddingTop: 6,
+    backgroundColor: "rgba(0,0,0,0.35)",
+  },
+  topBtn: { width: 40, height: 44, alignItems: "center", justifyContent: "center" },
+  topBtnText: { color: "#FFFFFF", fontSize: 20 },
+  topTitle: { flex: 1, color: "#FFFFFF", fontSize: 15, fontWeight: "600" },
+  topIconBtn: { width: 48, height: 44, alignItems: "center", justifyContent: "center" },
+  topIconText: { fontSize: 16 },
+  topIconLabel: { color: "#FFFFFF", fontSize: 10, marginTop: 1 },
+  lockBtn: {
+    position: "absolute",
+    right: 8,
+    top: "45%",
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  lockedBadge: {
+    position: "absolute",
+    right: 8,
+    top: "45%",
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  lockBtnText: { fontSize: 16 },
+  bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.35)", paddingHorizontal: 10, paddingBottom: 6 },
+  progressRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 },
+  timeText: { color: "#FFFFFF", fontSize: 12, minWidth: 40, textAlign: "center" },
+  track: { flex: 1, height: 24, justifyContent: "center" },
+  trackBuffered: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.45)" },
+  trackPlayed: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: C.purple },
+  trackThumb: { position: "absolute", width: 14, height: 14, borderRadius: 7, backgroundColor: "#FFFFFF", marginLeft: -7 },
+  controls: { flexDirection: "row", alignItems: "center" },
+  ctlBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  ctlText: { color: "#FFFFFF", fontSize: 19 },
+  ctlDisabled: { opacity: 0.35 },
+  ctlSpacer: { flex: 1 },
+  ctlTextBtn: { minWidth: 52, height: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 6 },
+  ctlTextSmall: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
+  content: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 32 },
+  contentTitle: { color: C.text, fontSize: 18, fontWeight: "700" },
+  contentMeta: { color: C.muted, fontSize: 12, marginTop: 5 },
+  sourceCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: C.surface,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: 14,
+    gap: 10,
+  },
+  sourceIcon: { color: C.purpleBright, fontSize: 18 },
+  sourceMain: { flex: 1 },
+  sourceName: { color: C.text, fontSize: 14, fontWeight: "600" },
+  sourceSub: { color: C.muted, fontSize: 12, marginTop: 2 },
+  sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8, minHeight: 36, justifyContent: "center" },
+  sourceSwitchText: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
+  synopsis: { marginTop: 14 },
+  synopsisText: { color: C.text2, fontSize: 14, lineHeight: 21 },
+  synopsisToggle: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center" },
+  synopsisToggleText: { color: C.purpleBright, fontSize: 13 },
+  section: { marginTop: 18 },
+  sectionTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
+  episodesHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  epOrderBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 32, justifyContent: "center" },
+  epOrderText: { color: C.purpleBright, fontSize: 13 },
+  rangeRow: { gap: 8, flexDirection: "row", marginBottom: 10 },
+  chip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
+  chipActive: { backgroundColor: C.purple },
+  chipText: { color: C.text2, fontSize: 13 },
+  chipTextActive: { color: "#FFFFFF" },
+  epGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  epBtn: { width: 52, height: 44, borderRadius: 10, backgroundColor: C.surface2, alignItems: "center", justifyContent: "center" },
+  epBtnCurrent: { backgroundColor: C.purple },
+  epBtnText: { color: C.text2, fontSize: 14 },
+  epBtnTextCurrent: { color: "#FFFFFF", fontWeight: "700" },
+  relatedTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
+  gridWrap: { flexDirection: "row", flexWrap: "wrap", marginHorizontal: -5 },
+  gridCell: { width: "33.333%", paddingHorizontal: 5, marginBottom: 14 },
+  sheetNote: { color: C.muted, fontSize: 13, marginBottom: 10 },
+  sheetOption: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: C.surface2,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    marginBottom: 8,
+    minHeight: 48,
+  },
+  sheetOptionOn: { borderWidth: 1, borderColor: C.purple },
+  sheetOptionDisabled: { opacity: 0.4 },
+  sheetOptionText: { color: C.text, fontSize: 14 },
+  sheetOptionTextDisabled: { color: C.muted },
+  sheetCheck: { color: C.purpleBright, fontSize: 15 },
+});

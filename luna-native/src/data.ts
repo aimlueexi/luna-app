@@ -503,6 +503,74 @@ export async function fetchDouban(
   return subs.map((s: any) => mapDoubanSubject(s, displayType));
 }
 
+// 取 CMS 详情（集数/播放地址）：先 ac=videolist&ids=，无结果时回落 ac=detail&ids=（两种都是苹果 CMS 标准）
+export async function fetchCmsDetail(item: any): Promise<any | null> {
+  const base = `${(item.cmsDetailUrl || item.cmsSourceApi).replace(/\/+$/, "")}/`;
+  const id = encodeURIComponent(item.cmsId);
+  try {
+    const d = await fetchJson(`${base}?ac=videolist&ids=${id}`);
+    const v = Array.isArray(d?.list) && d.list[0];
+    if (v) return v;
+  } catch {
+    /* 回落 detail */
+  }
+  const d2 = await fetchJson(`${base}?ac=detail&ids=${id}`);
+  return (Array.isArray(d2?.list) && d2.list[0]) || null;
+}
+
+// 选集分页：每页 30 集，支持倒序；页码超出范围时自动钳制
+export function getEpisodePage(total: number, page: number, desc: boolean): { list: number[]; pages: number; page: number } {
+  const pages = Math.max(1, Math.ceil(total / 30));
+  const p = Math.min(Math.max(0, page), pages - 1);
+  const ordered = Array.from({ length: total }, (_, i) => i + 1);
+  if (desc) ordered.reverse();
+  return { list: ordered.slice(p * 30, p * 30 + 30), pages, page: p };
+}
+export function episodeRangeLabel(p: number, total: number, desc: boolean): string {
+  const ordered = Array.from({ length: total }, (_, i) => i + 1);
+  if (desc) ordered.reverse();
+  const slice = ordered.slice(p * 30, p * 30 + 30);
+  if (!slice.length) return "";
+  return `${Math.min(...slice)}-${Math.max(...slice)}`;
+}
+
+// 播放器时间/倍速文案
+export function formatPlayerTime(s: number): string {
+  if (!isFinite(s) || s <= 0) return "00:00";
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+export const formatSpeedLabel = (v: number) => (Number.isInteger(v) ? `${v}.0×` : `${v}×`);
+
+// WebVTT 字幕解析（原生端自渲染字幕覆盖层用）：返回 [{start,end,text}]（秒）
+export type SubtitleCue = { start: number; end: number; text: string };
+export function parseVttCues(vtt: string): SubtitleCue[] {
+  if (!vtt || typeof vtt !== "string") return [];
+  const parseTime = (s: string): number => {
+    const m = s.trim().match(/(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/);
+    if (!m) return -1;
+    return (m[1] ? parseInt(m[1], 10) : 0) * 3600 + parseInt(m[2], 10) * 60 + parseInt(m[3], 10) + parseInt(m[4].padEnd(3, "0"), 10) / 1000;
+  };
+  const cues: SubtitleCue[] = [];
+  for (const block of vtt.replace(/^﻿/, "").replace(/\r\n?/g, "\n").split(/\n[ \t]*\n/)) {
+    const lines = block.split("\n");
+    const ti = lines.findIndex((l) => l.includes("-->"));
+    if (ti < 0) continue;
+    const [a, b] = lines[ti].split("-->");
+    const start = parseTime(a || "");
+    const end = parseTime(b || "");
+    if (start < 0 || end < 0) continue;
+    const text = lines
+      .slice(ti + 1)
+      .join("\n")
+      .replace(/<[^>]+>/g, "")
+      .trim();
+    if (text) cues.push({ start, end, text });
+  }
+  return cues;
+}
+
 // 取一个直播订阅并解析频道：返回频道数组（单路媒体清单时返回源本身一个频道）；读不到抛错
 export async function fetchLiveChannels(s: LiveSource): Promise<LiveChannel[]> {
   const res = await fetchWithTimeout(s.m3u);

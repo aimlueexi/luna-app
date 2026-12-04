@@ -1,9 +1,10 @@
-// Luna TV 原生 App（批次 1：数据层 + 首页；批次 2：分类 + 搜索）
+// Luna TV 原生 App（批次 1：数据层 + 首页；批次 2：分类 + 搜索；批次 3：详情 + 播放器）
 // 逻辑移植自 luna-prototype（源自 Luna TV v171）：导航保持状态切换，存储用
-// AsyncStorage，fetch 原生直连。详情/播放器、追剧/设置在后续批次。
+// AsyncStorage，fetch 原生直连。追剧/设置在后续批次。
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  BackHandler,
   FlatList,
   Image,
   Modal,
@@ -19,6 +20,8 @@ import {
 import {
   DEFAULT_DOUBAN_ENDPOINT,
   DEFAULT_DOUBAN_MOVIE_TAGS,
+  enrichCmsVod,
+  fetchCmsDetail,
   fetchDouban,
   fetchJson,
   fetchLiveChannels,
@@ -31,6 +34,10 @@ import {
   type VideoItem,
   type VideoSource,
 } from "./src/data";
+import { DetailPage } from "./src/Detail";
+import { PlayerPage } from "./src/Player";
+import { PosterCard } from "./src/PosterCard";
+import { useSourceProbes } from "./src/probe";
 import { catLabel, resolveLang, tr, trf, type LangCode, type LangSetting } from "./src/i18n";
 import {
   DEMO_IDS,
@@ -38,15 +45,19 @@ import {
   K_DOUBAN_DISPLAY_TYPE,
   K_DOUBAN_ENDPOINT,
   K_DOUBAN_MOVIE_TAGS,
+  K_GESTURE_HINT_COUNT,
   K_LIVE_SOURCES,
+  K_PLAYBACK_SETTINGS,
   K_RECOMMEND_SETTINGS,
   K_SEARCH_HISTORY,
+  K_SUBTITLE_URL,
   K_VIDEO_SOURCES,
   K_WATCH_HISTORY,
   K_WATCHLIST,
   LANG_STORAGE_KEY,
   getItem,
   loadJsonArray,
+  loadPlaybackPrefs,
   removeItem,
   safeSet,
   setStorageFailHandler,
@@ -73,47 +84,6 @@ type TabId = "home" | "category" | "watchlist" | "profile";
 // 分类页固定六个（源站 class 表有时才显示，源站其他分类跟在后面）
 const PINNED_CATS = ["全部", "电影", "电视剧", "动漫", "综艺", "纪录片"];
 
-function PosterCard({
-  item,
-  showProgress,
-  subText,
-  fluid,
-  onPress,
-}: {
-  item: VideoItem;
-  showProgress?: boolean;
-  subText?: string;
-  fluid?: boolean;
-  onPress?: () => void;
-}) {
-  const [imgFail, setImgFail] = useState(false);
-  const progress = typeof item.progress === "number" ? Math.min(100, Math.max(0, item.progress)) : 0;
-  return (
-    <Pressable style={fluid ? styles.cardFluid : styles.card} onPress={onPress} accessibilityLabel={item.title}>
-      <View style={fluid ? styles.posterWrapFluid : styles.posterWrap}>
-        {item.poster && !imgFail ? (
-          <Image source={{ uri: item.poster }} style={styles.poster} onError={() => setImgFail(true)} />
-        ) : (
-          <View style={[styles.poster, styles.posterFallback]}>
-            <Text style={styles.posterFallbackText}>▶</Text>
-          </View>
-        )}
-        {showProgress && progress > 0 ? (
-          <View style={styles.progressTrack}>
-            <View style={[styles.progressFill, { width: `${progress}%` }]} />
-          </View>
-        ) : null}
-      </View>
-      <Text style={styles.cardTitle} numberOfLines={1}>
-        {item.title}
-      </Text>
-      <Text style={styles.cardSub} numberOfLines={1}>
-        {subText !== undefined ? subText : item.currentUpdate || item.year || ""}
-      </Text>
-    </Pressable>
-  );
-}
-
 function SectionTitle({ title, color }: { title: string; color?: string }) {
   return (
     <View style={styles.sectionHead}>
@@ -137,6 +107,21 @@ export default function App() {
   const [liveSources, setLiveSources] = useState<LiveSource[]>([]);
   const [watchHistory, setWatchHistory] = useState<VideoItem[]>([]);
   const [watchlist, setWatchlist] = useState<VideoItem[]>([]);
+  // 追剧 id 列表（原型格式：luna-watchlist 存 id 字符串数组）
+  const [myWatchlist, setMyWatchlist] = useState<string[]>([]);
+  // 播放偏好（key: luna-playback-settings / luna-subtitle-url / luna-gesture-hint-count）
+  const [autoPlay, setAutoPlay] = useState(false);
+  const [loopSingle, setLoopSingle] = useState(false);
+  const [quality, setQuality] = useState("1080P");
+  const [speed, setSpeed] = useState(1.0);
+  const [subtitlesOn, setSubtitlesOn] = useState(true);
+  const [subtitleUrl, setSubtitleUrl] = useState("");
+  const [gestureHintCount, setGestureHintCount] = useState(0);
+  // 详情/播放器层状态
+  const [activeDetailItem, setActiveDetailItem] = useState<VideoItem | null>(null);
+  const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
+  const [activePlayerItem, setActivePlayerItem] = useState<VideoItem | null>(null);
+  const [selectedEpisode, setSelectedEpisode] = useState(1);
   const [recommendOn, setRecommendOn] = useState(true);
   const [adultFilter, setAdultFilter] = useState(true);
   const [hideAdultSource, setHideAdultSource] = useState(false);
@@ -152,15 +137,259 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(""), 2600);
   }, []);
 
-  // 卡片点按入口：批次 3 接详情页，本批先留空操作
-  const openItem = useCallback((_item: VideoItem) => {}, []);
+  // 换源测速（详情与播放器共用）
+  const { probes: sourceProbes, probe: probeSourcesByTitle } = useSourceProbes(videoSources, adultFilter, hideAdultSource);
+
+  // 卡片点按入口：豆瓣条目走搜索（与原型一致），其余开详情
+  const openItem = useCallback(
+    (item: VideoItem) => {
+      if (String(item.id || "").startsWith("douban-")) {
+        setSearchQuery(item.title);
+        setShowSearch(true);
+        return;
+      }
+      openCmsDetail(item);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  // CMS 影片：先开详情页，再异步取详情（集数/播放地址）回填；无 cmsSourceApi 的历史/导入条目直接用本地数据开详情
+  const openCmsDetail = useCallback((item: VideoItem) => {
+    setActiveDetailItem(item);
+    if (!item.cmsId || !item.cmsSourceApi || typeof fetch !== "function") return;
+    setDetailLoadingId(item.id);
+    fetchCmsDetail(item)
+      .then((v) => {
+        setDetailLoadingId((prev) => (prev === item.id ? null : prev));
+        if (!v) return;
+        setActiveDetailItem((prev) => (prev && prev.id === item.id ? enrichCmsVod(prev, v) : prev));
+      })
+      .catch(() => {
+        setDetailLoadingId((prev) => (prev === item.id ? null : prev));
+      });
+  }, []);
+
+  // 详情换源：优先用测速命中的条目，否则去目标源按片名搜索，命中后用该源数据重开详情
+  const switchDetailSource = useCallback(
+    (src: VideoSource) => {
+      const cur = activeDetailItem;
+      if (!cur || !cur.title) return;
+      if (src.api === cur.cmsSourceApi) return;
+      const probeHit = sourceProbes[src.id];
+      if (probeHit && probeHit.status === "ok" && probeHit.hit) {
+        openCmsDetail(probeHit.hit);
+        return;
+      }
+      if (typeof fetch !== "function") {
+        showToast(t("sourceTitleNotFound"));
+        return;
+      }
+      fetchJson(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`)
+        .then((d) => {
+          const list = Array.isArray(d?.list) ? d.list : [];
+          const hit = list.find((v: any) => (v.vod_name || "").trim() === cur.title.trim());
+          if (!hit) {
+            showToast(t("sourceTitleNotFound"));
+            return;
+          }
+          openCmsDetail(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""));
+        })
+        .catch(() => showToast(t("sourceTitleNotFound")));
+    },
+    [activeDetailItem, sourceProbes, openCmsDetail, showToast, t],
+  );
+
+  // ---- 启动播放 ----
+  const launchPlayer = useCallback(
+    (item: VideoItem, episodeNum = 1) => {
+      // 无播放地址不开播放器：提示后直接返回
+      const urls = (item && item.episodeUrls) || [];
+      if (!((item && item.videoUrl) || urls[episodeNum - 1])) {
+        showToast(t("noPlayUrl"));
+        return;
+      }
+      setSelectedEpisode(episodeNum);
+      setActivePlayerItem(item);
+      // 直播不写入观看历史
+      if (!item || String(item.id || "").startsWith("live-") || item.category === "直播") return;
+      setWatchHistory((prev) => {
+        const exists = prev.find((i) => i.id === item.id);
+        const now = Date.now();
+        const base = exists
+          ? {
+              ...exists,
+              currentEpisode: episodeNum,
+              watchedAt: now,
+              cmsSourceApi: exists.cmsSourceApi || item.cmsSourceApi,
+              cmsSourceName: exists.cmsSourceName || item.cmsSourceName,
+              cmsId: exists.cmsId || item.cmsId,
+              cmsDetailUrl: exists.cmsDetailUrl || item.cmsDetailUrl,
+              episodeUrls: item.episodeUrls || exists.episodeUrls,
+              episodeNames: item.episodeNames || exists.episodeNames,
+            }
+          : {
+              ...item,
+              progress: 0,
+              lastPositionSeconds: 0,
+              currentEpisode: episodeNum,
+              watchedAt: now,
+              timeLeft: (item.episodes || 1) > 1 ? tf("epJustStarted", { v0: episodeNum }) : t("justStarted"),
+            };
+        return [base, ...prev.filter((i) => i.id !== item.id)].slice(0, 50);
+      });
+    },
+    [showToast, t, tf],
+  );
+  // CMS 条目播放：先取详情（播放地址）再开播放器；已有 episodeUrls 的直接开
+  const playCmsItem = useCallback(
+    (item: VideoItem, ep = 1) => {
+      if (!item.cmsId || !item.cmsSourceApi || typeof fetch !== "function") {
+        showToast(t("sourceNoPlayUrl"));
+        return;
+      }
+      fetchCmsDetail(item)
+        .then((v) => {
+          if (!v) {
+            showToast(t("noPlayUrl"));
+            return;
+          }
+          launchPlayer(enrichCmsVod(item, v), ep);
+        })
+        .catch(() => showToast(t("noPlayUrl")));
+    },
+    [launchPlayer, showToast, t],
+  );
+  const playItemWithDetail = useCallback(
+    (item: VideoItem, ep: number) => {
+      if (item && item.cmsId && item.cmsSourceApi && !item.episodeUrls) {
+        playCmsItem(item, ep);
+        return;
+      }
+      launchPlayer(item, ep);
+    },
+    [playCmsItem, launchPlayer],
+  );
+  const closePlayer = useCallback(() => {
+    setActivePlayerItem(null);
+  }, []);
+  // 直播频道点按：以直播模式开播放器（隐藏选集/上下集，不写历史）
+  const launchLivePlayer = useCallback(
+    (ch: LiveChannel & { sourceId?: string; sourceName?: string }) => {
+      launchPlayer(
+        {
+          id: `live-${ch.sourceId || "src"}-${ch.url}`,
+          title: ch.name,
+          poster: ch.logo || "",
+          category: "直播",
+          rating: "",
+          year: "",
+          currentUpdate: ch.group || "",
+          description: "",
+          episodes: 1,
+          currentEpisode: 1,
+          videoUrl: ch.url,
+          cmsSourceName: ch.sourceName || "",
+        } as VideoItem,
+        1,
+      );
+    },
+    [launchPlayer],
+  );
+
+  // 播放器内换源：用探测命中的条目在目标源重开当前集
+  const switchPlayerSource = useCallback(
+    (src: VideoSource) => {
+      const cur = activePlayerItem;
+      if (!cur) return;
+      if (src.api === cur.cmsSourceApi) return;
+      const probeHit = sourceProbes[src.id];
+      if (probeHit && probeHit.status === "ok" && probeHit.hit) {
+        playCmsItem(probeHit.hit, selectedEpisode);
+        return;
+      }
+      if (typeof fetch !== "function") {
+        showToast(t("sourceTitleNotFound"));
+        return;
+      }
+      fetchJson(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`)
+        .then((d) => {
+          const list = Array.isArray(d?.list) ? d.list : [];
+          const hit = list.find((v: any) => (v.vod_name || "").trim() === cur.title.trim());
+          if (!hit) {
+            showToast(t("sourceTitleNotFound"));
+            return;
+          }
+          playCmsItem(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""), selectedEpisode);
+        })
+        .catch(() => showToast(t("sourceTitleNotFound")));
+    },
+    [activePlayerItem, sourceProbes, selectedEpisode, playCmsItem, showToast, t],
+  );
+
+  // 追剧切换（id 列表落盘，与原型格式一致）
+  const toggleWatchlist = useCallback(
+    (id: string) => {
+      setMyWatchlist((prev) => {
+        const adding = !prev.includes(id);
+        showToast(adding ? t("addedWatchlist") : t("removedWatchlist"));
+        return adding ? [...prev, id] : prev.filter((x) => x !== id);
+      });
+    },
+    [showToast, t],
+  );
+
+  // 播放器历史回调：进度（Player 内已节流）/ 播完标记 / 换集
+  const onPlayerProgress = useCallback(
+    (pct: number, current: number, minutesLeft: number) => {
+      const pid = activePlayerItem?.id;
+      if (!pid) return;
+      const now = Date.now();
+      setWatchHistory((prev) => {
+        const entry = prev.find((i) => i.id === pid);
+        if (!entry) return prev;
+        const next = {
+          ...entry,
+          progress: pct,
+          lastPositionSeconds: current,
+          watchedAt: now,
+          timeLeft: (entry.episodes || 1) > 1 ? tf("epMinutesLeft", { v0: entry.currentEpisode || 1, v1: minutesLeft }) : tf("minutesLeft", { v0: minutesLeft }),
+        };
+        return prev.map((i) => (i.id === pid ? next : i));
+      });
+    },
+    [activePlayerItem?.id, tf],
+  );
+  const onPlayerEndedMark = useCallback(() => {
+    const pid = activePlayerItem?.id;
+    if (!pid) return;
+    setWatchHistory((prev) => prev.map((i) => (i.id === pid ? { ...i, progress: 100, timeLeft: t("finishedWatching") } : i)));
+  }, [activePlayerItem?.id, t]);
+  const onPlayerEpisodePlayed = useCallback(
+    (ep: number) => {
+      const pid = activePlayerItem?.id;
+      if (!pid) return;
+      setWatchHistory((prev) =>
+        prev.map((i) => (i.id === pid ? { ...i, currentEpisode: ep, progress: 0, lastPositionSeconds: 0, watchedAt: Date.now() } : i)),
+      );
+    },
+    [activePlayerItem?.id],
+  );
+
+  // 打开详情时预探测（多源时），源卡摘要与抽屉直接用
+  useEffect(() => {
+    if (activeDetailItem && activeDetailItem.title && videoSources.filter((x) => x.enabled).length > 1) probeSourcesByTitle(activeDetailItem.title);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDetailItem?.id]);
+
+
 
   // 启动加载：声明、语言、源、历史、豆瓣与推荐设置
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setStorageFailHandler(() => showToast(tr(resolveLang("system"), "storageFullToast")));
-      const [disc, langV, vs, ls, hist, wl, sh, rec, ep, dt, tags] = await Promise.all([
+      const [disc, langV, vs, ls, hist, wl, sh, rec, ep, dt, tags, prefs, subUrl, hintCount] = await Promise.all([
         getItem(K_DISCLAIMER),
         getItem(LANG_STORAGE_KEY),
         loadJsonArray(K_VIDEO_SOURCES),
@@ -172,6 +401,9 @@ export default function App() {
         getItem(K_DOUBAN_ENDPOINT),
         getItem(K_DOUBAN_DISPLAY_TYPE),
         loadJsonArray(K_DOUBAN_MOVIE_TAGS),
+        loadPlaybackPrefs(),
+        getItem(K_SUBTITLE_URL),
+        getItem(K_GESTURE_HINT_COUNT),
       ]);
       if (cancelled) return;
       setDisclaimerAccepted(disc === "1");
@@ -186,6 +418,19 @@ export default function App() {
       setWatchlist(
         wl.filter((it: any) => it && typeof it === "object" && typeof it.id === "string" && !DEMO_IDS.has(it.id)),
       );
+      // 追剧 id 列表归一：原型存 id 字符串数组，旧数据可能是对象数组，两种都认
+      setMyWatchlist(
+        wl
+          .map((it: any) => (typeof it === "string" ? it : it && typeof it.id === "string" ? it.id : ""))
+          .filter((id: string) => id && !DEMO_IDS.has(id)),
+      );
+      setAutoPlay(prefs.autoPlay);
+      setLoopSingle(prefs.loopSingle);
+      setQuality(prefs.quality);
+      setSpeed(prefs.speed);
+      setSubtitlesOn(prefs.subtitles);
+      if (subUrl) setSubtitleUrl(subUrl);
+      setGestureHintCount(parseInt(hintCount || "0", 10) || 0);
       // 搜索历史归一（兼容旧版纯字符串数组）：去重、封顶 50 条
       const seenKw = new Set<string>();
       const histNorm: { keyword: string; searchedAt: number }[] = [];
@@ -223,6 +468,31 @@ export default function App() {
     void safeSet(K_DISCLAIMER, "1");
   }, []);
 
+  // 历史持久化：CMS 条目落盘时剥掉 episodeUrls/episodeNames（地址可能失效，重播时按 cmsId 重新取详情回填）
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(
+      K_WATCH_HISTORY,
+      JSON.stringify(
+        watchHistory.map((it: any) => {
+          if (!it || !it.cmsSourceApi) return it;
+          const { episodeUrls, episodeNames, ...rest } = it;
+          return rest;
+        }),
+      ),
+    );
+  }, [ready, watchHistory]);
+  // 追剧 id 列表持久化
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_WATCHLIST, JSON.stringify(myWatchlist));
+  }, [ready, myWatchlist]);
+  // 播放偏好持久化
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_PLAYBACK_SETTINGS, JSON.stringify({ autoPlay, subtitles: subtitlesOn, quality, loopSingle, speed }));
+  }, [ready, autoPlay, subtitlesOn, quality, loopSingle, speed]);
+
   // ---- 最新上映（默认源优先，失败自动回退）；同时记录实际数据源与分类表供分类页共用 ----
   const [sourceLatest, setSourceLatest] = useState<VideoItem[]>([]);
   const [sourceLatestState, setSourceLatestState] = useState<"idle" | "loading" | "ok" | "fail">("idle");
@@ -248,6 +518,18 @@ export default function App() {
       cancelled = true;
     };
   }, [ready, videoSources, adultFilter, hideAdultSource, showToast, tf]);
+
+  // 相关推荐：同源最新里排除当前项，同类优先，前 6（详情与播放器共用逻辑）
+  const relatedFor = useCallback(
+    (cur: VideoItem | null) => {
+      if (!cur) return [];
+      const pool = sourceLatest.filter((i) => i.id !== cur.id);
+      const sameCat = pool.filter((i) => i.category === cur.category);
+      const rest = pool.filter((i) => i.category !== cur.category);
+      return [...sameCat, ...rest].slice(0, 6);
+    },
+    [sourceLatest],
+  );
 
   // ---- 豆瓣热门 ----
   const [doubanItems, setDoubanItems] = useState<VideoItem[]>([]);
@@ -430,6 +712,26 @@ export default function App() {
     setShowSearch(false);
     setSearchQuery("");
   }, []);
+
+  // 安卓返回键分层关闭：播放器 → 详情 → 搜索层
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (activePlayerItem) {
+        closePlayer();
+        return true;
+      }
+      if (activeDetailItem) {
+        setActiveDetailItem(null);
+        return true;
+      }
+      if (showSearch) {
+        closeSearch();
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [activePlayerItem, activeDetailItem, showSearch, closePlayer, closeSearch]);
 
   // 源站搜索：输入后防抖 500ms，向所有启用源并行发 ac=videolist&wd=，按片名+年份去重合并；
   // 相关性排序：标题精确匹配 > 前缀匹配 > 其余；竞态守卫：旧请求结果不覆盖新查询（searchSeqRef）。
@@ -655,7 +957,7 @@ export default function App() {
             ) : null}
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
               {liveRowChannels.map((ch, i) => (
-                <Pressable key={`${ch.sourceId}-${i}`} style={styles.liveCard} accessibilityLabel={ch.name}>
+                <Pressable key={`${ch.sourceId}-${i}`} style={styles.liveCard} accessibilityLabel={ch.name} onPress={() => launchLivePlayer(ch)}>
                   {ch.logo ? (
                     <Image source={{ uri: ch.logo }} style={styles.liveLogo} />
                   ) : (
@@ -949,6 +1251,76 @@ export default function App() {
           </Pressable>
         ))}
       </View>
+
+      {/* 详情层 */}
+      {activeDetailItem ? (
+        <DetailPage
+          item={activeDetailItem}
+          loading={detailLoadingId === activeDetailItem.id}
+          lang={lang}
+          t={t}
+          tf={tf}
+          histEntry={watchHistory.find((x) => x.id === activeDetailItem.id) || null}
+          myWatchlist={myWatchlist}
+          onToggleWatchlist={toggleWatchlist}
+          videoSources={videoSources}
+          adultFilter={adultFilter}
+          hideAdultSource={hideAdultSource}
+          probes={sourceProbes}
+          probe={probeSourcesByTitle}
+          related={relatedFor(activeDetailItem)}
+          onClose={() => setActiveDetailItem(null)}
+          onPlay={playItemWithDetail}
+          onCastSearch={(name) => {
+            setActiveDetailItem(null);
+            setSearchQuery(name);
+            openSearch();
+          }}
+          onSwitchSource={switchDetailSource}
+          onOpenRelated={openCmsDetail}
+        />
+      ) : null}
+
+      {/* 播放器层 */}
+      {activePlayerItem ? (
+        <PlayerPage
+          item={activePlayerItem}
+          selectedEpisode={selectedEpisode}
+          setSelectedEpisode={setSelectedEpisode}
+          lang={lang}
+          t={t}
+          tf={tf}
+          prefs={{ autoPlay, loopSingle, quality, speed, subtitles: subtitlesOn, subtitleUrl }}
+          setQuality={setQuality}
+          setSpeed={setSpeed}
+          videoSources={videoSources}
+          adultFilter={adultFilter}
+          hideAdultSource={hideAdultSource}
+          probes={sourceProbes}
+          probe={probeSourcesByTitle}
+          resumePosition={(() => {
+            const entry = watchHistory.find((x) => x.id === activePlayerItem.id);
+            return entry && typeof entry.lastPositionSeconds === "number" && entry.lastPositionSeconds > 5 && entry.currentEpisode === selectedEpisode
+              ? entry.lastPositionSeconds
+              : 0;
+          })()}
+          related={relatedFor(activePlayerItem)}
+          onClose={closePlayer}
+          onSwitchSource={switchPlayerSource}
+          onProgress={onPlayerProgress}
+          onEndedMark={onPlayerEndedMark}
+          onEpisodePlayed={onPlayerEpisodePlayed}
+          onOpenRelated={openCmsDetail}
+          onGestureHintShown={() => {
+            setGestureHintCount((c) => {
+              const next = c + 1;
+              void safeSet(K_GESTURE_HINT_COUNT, String(next));
+              return next;
+            });
+          }}
+          showToast={showToast}
+        />
+      ) : null}
 
       {toast ? (
         <View style={styles.toast}>
