@@ -20,6 +20,10 @@ import {
 import {
   DEFAULT_DOUBAN_ENDPOINT,
   DEFAULT_DOUBAN_MOVIE_TAGS,
+  DEFAULT_DOUBAN_TV_TAGS,
+  DEFAULT_GENERAL_PROXY,
+  QOS_ZERO,
+  displayTimeLeft,
   enrichCmsVod,
   fetchCmsDetail,
   fetchDouban,
@@ -28,9 +32,12 @@ import {
   fetchSourceLatest,
   formatHistTime,
   getDataSource,
+  hashLockPassword,
   mapCmsVod,
+  parseQosStats,
   type LiveChannel,
   type LiveSource,
+  type QosStats,
   type VideoItem,
   type VideoSource,
 } from "./src/data";
@@ -38,19 +45,47 @@ import { DetailPage } from "./src/Detail";
 import { PlayerPage } from "./src/Player";
 import { PosterCard } from "./src/PosterCard";
 import { useSourceProbes } from "./src/probe";
+import { HubPage } from "./src/Hub";
+import {
+  AboutPage,
+  LanguagePage,
+  LockPage,
+  NetworkPage,
+  PlaybackPage,
+  ProfileHome,
+  RecommendPage,
+  SubpageShell,
+  type ProfilePageId,
+} from "./src/Profile";
+import { LiveSourcePage, TvboxPage, VideoSourcePage } from "./src/Sources";
+import { DEFAULT_FILTER_RULES, DataPage } from "./src/DataConfig";
+import { Sheet } from "./src/Sheet";
+import type { AdRule, AppCtx, NetworkProxy, TvboxSub } from "./src/ctx";
 import { catLabel, resolveLang, tr, trf, type LangCode, type LangSetting } from "./src/i18n";
 import {
   DEMO_IDS,
+  K_ACCESS_LOCK,
+  K_AUTO_SKIP,
   K_DISCLAIMER,
   K_DOUBAN_DISPLAY_TYPE,
   K_DOUBAN_ENDPOINT,
   K_DOUBAN_MOVIE_TAGS,
+  K_DOUBAN_TV_TAGS,
   K_GESTURE_HINT_COUNT,
+  K_IMPORTED_ITEMS,
+  K_LIVE_FAVORITES,
+  K_LIVE_RECENT,
   K_LIVE_SOURCES,
+  K_NETWORK_PROXY,
   K_PLAYBACK_SETTINGS,
+  K_QOS_ENABLED,
+  K_QOS_STATS,
+  K_RECENT_SUBTITLE_URLS,
   K_RECOMMEND_SETTINGS,
   K_SEARCH_HISTORY,
   K_SUBTITLE_URL,
+  K_THEME_MODE,
+  K_TVBOX_SUBS,
   K_VIDEO_SOURCES,
   K_WATCH_HISTORY,
   K_WATCHLIST,
@@ -128,6 +163,28 @@ export default function App() {
   const [doubanEndpoint, setDoubanEndpoint] = useState(DEFAULT_DOUBAN_ENDPOINT);
   const [doubanDisplayType, setDoubanDisplayType] = useState<"movie" | "tv">("movie");
   const [doubanTag, setDoubanTag] = useState("热门");
+  // 批次 4 状态：主题/自动跳过/字幕最近/豆瓣标签全表/代理/访问锁/QoS/直播收藏最近/导入影片/TVBox 订阅/广告过滤数据
+  const [themeMode, setThemeMode] = useState<"system" | "light" | "dark">("system");
+  const [autoSkip, setAutoSkip] = useState(true);
+  const [recentSubtitleUrls, setRecentSubtitleUrls] = useState<string[]>([]);
+  const [doubanMovieTags, setDoubanMovieTags] = useState<string[]>(DEFAULT_DOUBAN_MOVIE_TAGS);
+  const [doubanTvTags, setDoubanTvTags] = useState<string[]>(DEFAULT_DOUBAN_TV_TAGS);
+  const [networkProxy, setNetworkProxy] = useState<NetworkProxy>({ general: DEFAULT_GENERAL_PROXY, hls: "", auth: false });
+  const [lockHash, setLockHash] = useState<string | null>(null);
+  const [qosEnabled, setQosEnabled] = useState(false);
+  const [qosStats, setQosStats] = useState<QosStats>(QOS_ZERO);
+  const [liveFavorites, setLiveFavorites] = useState<any[]>([]);
+  const [liveRecent, setLiveRecent] = useState<any[]>([]);
+  const [importedItems, setImportedItems] = useState<any[]>([]);
+  const [tvboxSubs, setTvboxSubs] = useState<TvboxSub[]>([]);
+  const [adFilter, setAdFilter] = useState(true);
+  const [filterRules, setFilterRules] = useState<AdRule[]>(DEFAULT_FILTER_RULES);
+  const [profilePage, setProfilePage] = useState<ProfilePageId | null>(null);
+  const [notifyDrawerOpen, setNotifyDrawerOpen] = useState(false);
+  const [unreadNotice, setUnreadNotice] = useState(true);
+  const lockVerifyRef = useRef<(() => void) | null>(null);
+  const [lockVerifyOpen, setLockVerifyOpen] = useState(false);
+  const [lockVerifyInput, setLockVerifyInput] = useState("");
   const [toast, setToast] = useState("");
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -135,6 +192,39 @@ export default function App() {
     setToast(msg);
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(""), 2600);
+  }, []);
+
+  // 访问保护校验门：无密码直接执行，有密码先弹验证层（哈希比对，不记失败次数，与原型一致）
+  const requireUnlock = useCallback(
+    (action: () => void) => {
+      if (!lockHash) {
+        action();
+        return;
+      }
+      lockVerifyRef.current = action;
+      setLockVerifyInput("");
+      setLockVerifyOpen(true);
+    },
+    [lockHash],
+  );
+  const confirmLockVerify = useCallback(() => {
+    if (hashLockPassword(lockVerifyInput) !== lockHash) {
+      showToast(t("pwdWrong"));
+      return;
+    }
+    setLockVerifyOpen(false);
+    const act = lockVerifyRef.current;
+    lockVerifyRef.current = null;
+    if (act) act();
+  }, [lockVerifyInput, lockHash, showToast, t]);
+
+  // QoS 事件（播放器上报：起播耗时/缓冲/错误）
+  const onQosEvent = useCallback((kind: "start" | "buffer" | "error", ms?: number) => {
+    setQosStats((prev) => {
+      if (kind === "start") return { ...prev, startCount: prev.startCount + 1, startTotalMs: prev.startTotalMs + (ms || 0) };
+      if (kind === "buffer") return { ...prev, bufferCount: prev.bufferCount + 1, bufferTotalMs: prev.bufferTotalMs + (ms || 0) };
+      return { ...prev, errors: prev.errors + 1 };
+    });
   }, []);
 
   // 换源测速（详情与播放器共用）
@@ -211,6 +301,8 @@ export default function App() {
       }
       setSelectedEpisode(episodeNum);
       setActivePlayerItem(item);
+      // QoS：每次启动播放计一次会话（起播/缓冲/错误由播放器事件补）
+      if (qosEnabled) setQosStats((prev) => ({ ...prev, sessions: prev.sessions + 1 }));
       // 直播不写入观看历史
       if (!item || String(item.id || "").startsWith("live-") || item.category === "直播") return;
       setWatchHistory((prev) => {
@@ -239,7 +331,7 @@ export default function App() {
         return [base, ...prev.filter((i) => i.id !== item.id)].slice(0, 50);
       });
     },
-    [showToast, t, tf],
+    [showToast, t, tf, qosEnabled],
   );
   // CMS 条目播放：先取详情（播放地址）再开播放器；已有 episodeUrls 的直接开
   const playCmsItem = useCallback(
@@ -296,7 +388,18 @@ export default function App() {
     },
     [launchPlayer],
   );
-
+  // 直播最近记录（按 m3u 去重，封顶 14 条）
+  const recordLiveRecent = useCallback((ch: LiveChannel) => {
+    setLiveRecent((prev) => [{ name: ch.name, m3u: ch.url, logo: ch.logo || "", group: ch.group || "" }, ...prev.filter((x: any) => x.m3u !== ch.url)].slice(0, 14));
+  }, []);
+  // 直播频道点按：记最近 + 开播放器（首页直播行与源管理页共用）
+  const playLiveChannel = useCallback(
+    (ch: LiveChannel & { sourceId?: string; sourceName?: string }) => {
+      recordLiveRecent(ch);
+      launchLivePlayer(ch);
+    },
+    [recordLiveRecent, launchLivePlayer],
+  );
   // 播放器内换源：用探测命中的条目在目标源重开当前集
   const switchPlayerSource = useCallback(
     (src: VideoSource) => {
@@ -389,7 +492,7 @@ export default function App() {
     let cancelled = false;
     (async () => {
       setStorageFailHandler(() => showToast(tr(resolveLang("system"), "storageFullToast")));
-      const [disc, langV, vs, ls, hist, wl, sh, rec, ep, dt, tags, prefs, subUrl, hintCount] = await Promise.all([
+      const [disc, langV, vs, ls, hist, wl, sh, rec, ep, dt, tags, tvTags, prefs, subUrl, hintCount, themeV, autoSkipV, recentSubs, proxyV, lockV, qosOnV, qosStatsV, liveFavs, liveRecents, imported, subs] = await Promise.all([
         getItem(K_DISCLAIMER),
         getItem(LANG_STORAGE_KEY),
         loadJsonArray(K_VIDEO_SOURCES),
@@ -401,9 +504,21 @@ export default function App() {
         getItem(K_DOUBAN_ENDPOINT),
         getItem(K_DOUBAN_DISPLAY_TYPE),
         loadJsonArray(K_DOUBAN_MOVIE_TAGS),
+        loadJsonArray(K_DOUBAN_TV_TAGS),
         loadPlaybackPrefs(),
         getItem(K_SUBTITLE_URL),
         getItem(K_GESTURE_HINT_COUNT),
+        getItem(K_THEME_MODE),
+        getItem(K_AUTO_SKIP),
+        loadJsonArray(K_RECENT_SUBTITLE_URLS),
+        getItem(K_NETWORK_PROXY),
+        getItem(K_ACCESS_LOCK),
+        getItem(K_QOS_ENABLED),
+        getItem(K_QOS_STATS),
+        loadJsonArray(K_LIVE_FAVORITES),
+        loadJsonArray(K_LIVE_RECENT),
+        loadJsonArray(K_IMPORTED_ITEMS),
+        loadJsonArray(K_TVBOX_SUBS),
       ]);
       if (cancelled) return;
       setDisclaimerAccepted(disc === "1");
@@ -446,8 +561,19 @@ export default function App() {
         try {
           const p = JSON.parse(rec);
           if (typeof p?.recommendOn === "boolean") setRecommendOn(p.recommendOn);
+          if (typeof p?.doubanHotEnabled === "boolean") setRecommendOn(p.doubanHotEnabled);
           if (typeof p?.adultFilter === "boolean") setAdultFilter(p.adultFilter);
+          if (typeof p?.adultFilterEnabled === "boolean") setAdultFilter(p.adultFilterEnabled);
           if (typeof p?.hideAdultSource === "boolean") setHideAdultSource(p.hideAdultSource);
+          if (typeof p?.adFilter === "boolean") setAdFilter(p.adFilter);
+          else if (typeof p?.adFilterEnabled === "boolean") setAdFilter(p.adFilterEnabled);
+          const rulesRaw = Array.isArray(p?.filterRules) && p.filterRules.length > 0 ? p.filterRules : Array.isArray(p?.adRules) && p.adRules.length > 0 ? p.adRules : null;
+          if (rulesRaw) {
+            const rules = rulesRaw
+              .map((r: any) => (r && typeof r.content === "string" && r.content ? { content: r.content, type: typeof r.type === "string" && r.type ? r.type : "域名", enabled: r.enabled !== false } : null))
+              .filter(Boolean);
+            if (rules.length > 0) setFilterRules(rules);
+          }
         } catch {
           /* 坏数据用默认 */
         }
@@ -455,7 +581,32 @@ export default function App() {
       if (ep) setDoubanEndpoint(ep);
       if (dt === "tv" || dt === "movie") setDoubanDisplayType(dt);
       const tagList = tags.filter((x: any) => typeof x === "string");
+      if (tagList.length > 0) setDoubanMovieTags(tagList);
       setDoubanTag(tagList[0] || DEFAULT_DOUBAN_MOVIE_TAGS[0]);
+      const tvTagList = tvTags.filter((x: any) => typeof x === "string");
+      if (tvTagList.length > 0) setDoubanTvTags(tvTagList);
+      if (themeV === "system" || themeV === "light" || themeV === "dark") setThemeMode(themeV);
+      if (autoSkipV !== null) setAutoSkip(autoSkipV !== "0");
+      setRecentSubtitleUrls(recentSubs.filter((x: any) => typeof x === "string").slice(0, 8));
+      if (proxyV) {
+        try {
+          const p = JSON.parse(proxyV);
+          setNetworkProxy({
+            general: typeof p?.general === "string" ? p.general : DEFAULT_GENERAL_PROXY,
+            hls: typeof p?.hls === "string" ? p.hls : "",
+            auth: p?.auth === true,
+          });
+        } catch {
+          /* 坏数据用默认 */
+        }
+      }
+      if (lockV) setLockHash(lockV);
+      setQosEnabled(qosOnV === "1");
+      setQosStats(parseQosStats(qosStatsV));
+      setLiveFavorites(liveFavs.filter((x: any) => x && typeof x.m3u === "string").slice(0, 50));
+      setLiveRecent(liveRecents.filter((x: any) => x && typeof x.m3u === "string").slice(0, 14));
+      setImportedItems(imported.filter((x: any) => x && typeof x.id === "string").slice(-200));
+      setTvboxSubs(subs.filter((x: any) => x && typeof x.url === "string" && x.url));
       setReady(true);
     })();
     return () => {
@@ -492,6 +643,96 @@ export default function App() {
     if (!ready) return;
     void safeSet(K_PLAYBACK_SETTINGS, JSON.stringify({ autoPlay, subtitles: subtitlesOn, quality, loopSingle, speed }));
   }, [ready, autoPlay, subtitlesOn, quality, loopSingle, speed]);
+  // 批次 4 持久化（键名与原型一致）
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_VIDEO_SOURCES, JSON.stringify(videoSources));
+  }, [ready, videoSources]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_LIVE_SOURCES, JSON.stringify(liveSources));
+  }, [ready, liveSources]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(LANG_STORAGE_KEY, langSetting);
+  }, [ready, langSetting]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_SUBTITLE_URL, subtitleUrl);
+  }, [ready, subtitleUrl]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_RECENT_SUBTITLE_URLS, JSON.stringify(recentSubtitleUrls));
+  }, [ready, recentSubtitleUrls]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_THEME_MODE, themeMode);
+  }, [ready, themeMode]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_AUTO_SKIP, autoSkip ? "1" : "0");
+  }, [ready, autoSkip]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_DOUBAN_ENDPOINT, doubanEndpoint);
+  }, [ready, doubanEndpoint]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_DOUBAN_DISPLAY_TYPE, doubanDisplayType);
+  }, [ready, doubanDisplayType]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_DOUBAN_MOVIE_TAGS, JSON.stringify(doubanMovieTags));
+  }, [ready, doubanMovieTags]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_DOUBAN_TV_TAGS, JSON.stringify(doubanTvTags));
+  }, [ready, doubanTvTags]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(
+      K_RECOMMEND_SETTINGS,
+      JSON.stringify({ doubanHotEnabled: recommendOn, recommendOn, adultFilterEnabled: adultFilter, adultFilter, hideAdultSource, adFilter, adFilterEnabled: adFilter, filterRules, adRules: filterRules }),
+    );
+  }, [ready, recommendOn, adultFilter, hideAdultSource, adFilter, filterRules]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_NETWORK_PROXY, JSON.stringify(networkProxy));
+  }, [ready, networkProxy]);
+  useEffect(() => {
+    if (!ready) return;
+    if (lockHash) void safeSet(K_ACCESS_LOCK, lockHash);
+    else void removeItem(K_ACCESS_LOCK);
+  }, [ready, lockHash]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_QOS_ENABLED, qosEnabled ? "1" : "0");
+  }, [ready, qosEnabled]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_QOS_STATS, JSON.stringify(qosStats));
+  }, [ready, qosStats]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_LIVE_FAVORITES, JSON.stringify(liveFavorites));
+  }, [ready, liveFavorites]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_LIVE_RECENT, JSON.stringify(liveRecent));
+  }, [ready, liveRecent]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_IMPORTED_ITEMS, JSON.stringify(importedItems));
+  }, [ready, importedItems]);
+  useEffect(() => {
+    if (!ready) return;
+    void safeSet(K_TVBOX_SUBS, JSON.stringify(tvboxSubs));
+  }, [ready, tvboxSubs]);
+  // 豆瓣当前标签不在当前类型标签表里时回落到第一个
+  useEffect(() => {
+    const list = doubanDisplayType === "movie" ? doubanMovieTags : doubanTvTags;
+    if (list.length > 0 && !list.includes(doubanTag)) setDoubanTag(list[0]);
+  }, [doubanDisplayType, doubanMovieTags, doubanTvTags, doubanTag]);
 
   // ---- 最新上映（默认源优先，失败自动回退）；同时记录实际数据源与分类表供分类页共用 ----
   const [sourceLatest, setSourceLatest] = useState<VideoItem[]>([]);
@@ -580,6 +821,15 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, liveSources]);
+  // 直播源行点按播放：优先播该源已解析的第一个频道，否则把源本身当频道
+  const playLiveSource = useCallback(
+    (s: LiveSource) => {
+      const chans = liveChannels[s.id];
+      if (chans && chans.length > 0) playLiveChannel({ ...chans[0], sourceId: s.id, sourceName: s.name });
+      else playLiveChannel({ name: s.name, url: s.m3u, logo: "", group: "", tvgId: "", sourceId: s.id, sourceName: s.name });
+    },
+    [liveChannels, playLiveChannel],
+  );
 
   // ---- 分类页：按分类向 CMS 取数（?ac=videolist&t=，全部用 ?ac=list）；数据源与首页共用
   // activeDataSource（首页取数成功后记录的源，含失败自动回退后的实际源），无匹配的分类名直接空态，不猜 id。
@@ -713,7 +963,7 @@ export default function App() {
     setSearchQuery("");
   }, []);
 
-  // 安卓返回键分层关闭：播放器 → 详情 → 搜索层
+  // 安卓返回键分层关闭：播放器 → 详情 → 设置子页 → 搜索层
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
       if (activePlayerItem) {
@@ -724,6 +974,10 @@ export default function App() {
         setActiveDetailItem(null);
         return true;
       }
+      if (profilePage) {
+        setProfilePage(null);
+        return true;
+      }
       if (showSearch) {
         closeSearch();
         return true;
@@ -731,7 +985,7 @@ export default function App() {
       return false;
     });
     return () => sub.remove();
-  }, [activePlayerItem, activeDetailItem, showSearch, closePlayer, closeSearch]);
+  }, [activePlayerItem, activeDetailItem, profilePage, showSearch, closePlayer, closeSearch]);
 
   // 源站搜索：输入后防抖 500ms，向所有启用源并行发 ac=videolist&wd=，按片名+年份去重合并；
   // 相关性排序：标题精确匹配 > 前缀匹配 > 其余；竞态守卫：旧请求结果不覆盖新查询（searchSeqRef）。
@@ -865,7 +1119,13 @@ export default function App() {
           </View>
           <Text style={styles.emptyTitle}>{t("emptyTitle")}</Text>
           <Text style={styles.emptyDesc}>{t("emptyDesc")}</Text>
-          <Pressable style={styles.primaryBtn} onPress={() => setTab("profile")}>
+          <Pressable
+            style={styles.primaryBtn}
+            onPress={() => {
+              setTab("profile");
+              setProfilePage("data");
+            }}
+          >
             <Text style={styles.primaryBtnText}>{t("emptyBtn")}</Text>
           </Pressable>
         </View>
@@ -957,7 +1217,7 @@ export default function App() {
             ) : null}
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
               {liveRowChannels.map((ch, i) => (
-                <Pressable key={`${ch.sourceId}-${i}`} style={styles.liveCard} accessibilityLabel={ch.name} onPress={() => launchLivePlayer(ch)}>
+                <Pressable key={`${ch.sourceId}-${i}`} style={styles.liveCard} accessibilityLabel={ch.name} onPress={() => playLiveChannel(ch)}>
                   {ch.logo ? (
                     <Image source={{ uri: ch.logo }} style={styles.liveLogo} />
                   ) : (
@@ -999,7 +1259,10 @@ export default function App() {
         items={categoryItems}
         state={categoryState}
         onRetry={() => setCategoryRetryNonce((n) => n + 1)}
-        onGoConfig={() => setTab("profile")}
+        onGoConfig={() => {
+          setTab("profile");
+          setProfilePage("data");
+        }}
         hasMore={categoryPage < categoryPageCount}
         loadingMore={categoryLoadingMore}
         onLoadMore={loadMoreCategory}
@@ -1158,6 +1421,152 @@ export default function App() {
     );
   };
 
+  // ---- 批次 4：共享上下文 / 通知列表 / 追剧候选池 / 恢复出厂 ----
+  const ctx: AppCtx = {
+    lang,
+    t,
+    tf,
+    showToast,
+    videoSources,
+    setVideoSources,
+    liveSources,
+    setLiveSources,
+    liveChannels,
+    setLiveChannels,
+    watchHistory,
+    setWatchHistory,
+    myWatchlist,
+    setMyWatchlist,
+    importedItems,
+    setImportedItems,
+    searchHistory,
+    setSearchHistory,
+    liveFavorites,
+    setLiveFavorites,
+    liveRecent,
+    setLiveRecent,
+    autoPlay,
+    setAutoPlay,
+    loopSingle,
+    setLoopSingle,
+    quality,
+    setQuality,
+    speed,
+    setSpeed,
+    subtitlesOn,
+    setSubtitlesOn,
+    subtitleUrl,
+    setSubtitleUrl,
+    recentSubtitleUrls,
+    setRecentSubtitleUrls,
+    themeMode,
+    setThemeMode,
+    autoSkip,
+    setAutoSkip,
+    recommendOn,
+    setRecommendOn,
+    adultFilter,
+    setAdultFilter,
+    hideAdultSource,
+    setHideAdultSource,
+    adFilter,
+    setAdFilter,
+    filterRules,
+    setFilterRules,
+    doubanEndpoint,
+    setDoubanEndpoint,
+    doubanDisplayType,
+    setDoubanDisplayType,
+    doubanMovieTags,
+    setDoubanMovieTags,
+    doubanTvTags,
+    setDoubanTvTags,
+    networkProxy,
+    setNetworkProxy,
+    lockHash,
+    setLockHash,
+    requireUnlock,
+    qosEnabled,
+    setQosEnabled,
+    qosStats,
+    setQosStats,
+    tvboxSubs,
+    setTvboxSubs,
+    langSetting,
+    setLangSetting,
+    openCmsDetail,
+    playItemWithDetail,
+    playLiveChannel,
+    playLiveSource,
+    goHome: () => setTab("home"),
+  };
+
+  // 通知列表：由观看历史生成（与原型一致：历史第 3 条的更新提醒 + 第 1 条的继续观看）
+  const noticeList: { item: VideoItem; text: string }[] = [];
+  if (watchHistory[2]) {
+    const h = watchHistory[2];
+    noticeList.push({ item: h, text: `${h.title} ${h.currentUpdate || ""}`.trim() });
+  }
+  if (watchHistory[0] && (!watchHistory[2] || watchHistory[0].id !== watchHistory[2].id)) {
+    const h = watchHistory[0];
+    noticeList.push({ item: h, text: `${t("homeContinue")} ${h.title} · ${displayTimeLeft(lang, h.timeLeft || "")}` });
+  }
+
+  // 追剧候选池：历史 + 导入影片 + 最新 + 搜索 + 分类 + 豆瓣（按 id 去重）
+  const hubPool = (() => {
+    const seen = new Set<string>();
+    return [...watchHistory, ...importedItems, ...sourceLatest, ...sourceSearchResults, ...categoryItems, ...doubanItems].filter((it: any) => {
+      if (!it || typeof it.id !== "string" || seen.has(it.id)) return false;
+      seen.add(it.id);
+      return true;
+    });
+  })();
+  const freshPool = [...sourceLatest, ...categoryItems, ...sourceSearchResults];
+
+  // 恢复出厂：内存状态全部回默认（存储清理由 DataPage 先行执行，声明回到未接受）
+  const handleFactoryReset = useCallback(() => {
+    setVideoSources([]);
+    setLiveSources([]);
+    setLiveChannels({});
+    setWatchHistory([]);
+    setWatchlist([]);
+    setMyWatchlist([]);
+    setImportedItems([]);
+    setSearchHistory([]);
+    setAutoPlay(false);
+    setLoopSingle(false);
+    setQuality("1080P");
+    setSpeed(1.0);
+    setSubtitlesOn(true);
+    setSubtitleUrl("");
+    setRecentSubtitleUrls([]);
+    setGestureHintCount(0);
+    setThemeMode("system");
+    setAutoSkip(true);
+    setRecommendOn(true);
+    setAdultFilter(true);
+    setHideAdultSource(false);
+    setAdFilter(true);
+    setFilterRules(DEFAULT_FILTER_RULES);
+    setDoubanEndpoint(DEFAULT_DOUBAN_ENDPOINT);
+    setDoubanDisplayType("movie");
+    setDoubanMovieTags(DEFAULT_DOUBAN_MOVIE_TAGS);
+    setDoubanTvTags(DEFAULT_DOUBAN_TV_TAGS);
+    setDoubanTag(DEFAULT_DOUBAN_MOVIE_TAGS[0]);
+    setNetworkProxy({ general: DEFAULT_GENERAL_PROXY, hls: "", auth: false });
+    setLockHash(null);
+    setQosEnabled(false);
+    setQosStats(QOS_ZERO);
+    setLiveFavorites([]);
+    setLiveRecent([]);
+    setTvboxSubs([]);
+    setDisclaimerAccepted(false);
+    setProfilePage(null);
+    setActiveDetailItem(null);
+    setActivePlayerItem(null);
+    setTab("home");
+  }, []);
+
   const tabs: Array<{ id: TabId; label: string; icon: string }> = [
     { id: "home", label: t("navHome"), icon: "⌂" },
     { id: "category", label: t("navCategory"), icon: "▦" },
@@ -1220,8 +1629,16 @@ export default function App() {
             <Text style={styles.logo}>
               Luna <Text style={{ color: C.blue }}>TV</Text>
             </Text>
-            <Pressable style={styles.bellBtn} accessibilityLabel={t("notifications")}>
+            <Pressable
+              style={styles.bellBtn}
+              accessibilityLabel={t("notifications")}
+              onPress={() => {
+                setNotifyDrawerOpen(true);
+                setUnreadNotice(false);
+              }}
+            >
               <Text style={styles.bellText}>🔔</Text>
+              {unreadNotice && noticeList.length > 0 ? <View style={styles.bellDot} /> : null}
             </Pressable>
           </View>
           <Pressable style={styles.searchEntry} accessibilityLabel={t("searchPlaceholder")} onPress={openSearch}>
@@ -1229,10 +1646,10 @@ export default function App() {
           </Pressable>
           {tab === "home" ? renderHome() : renderCategory()}
         </>
+      ) : tab === "watchlist" ? (
+        <HubPage ctx={ctx} pool={hubPool} freshPool={freshPool} />
       ) : (
-        <View style={[styles.flex, styles.placeholderWrap]}>
-          <Text style={styles.placeholderText}>{tabs.find((x) => x.id === tab)?.label}</Text>
-        </View>
+        <ProfileHome ctx={ctx} onOpenPage={setProfilePage} />
       )}
 
       <View style={styles.tabBar}>
@@ -1251,6 +1668,57 @@ export default function App() {
           </Pressable>
         ))}
       </View>
+
+      {/* 设置子页层 */}
+      {profilePage ? (
+        <SubpageShell
+          title={
+            profilePage === "playback"
+              ? t("menuPlayback")
+              : profilePage === "recommend"
+                ? t("menuRecommend")
+                : profilePage === "language"
+                  ? t("menuLanguage")
+                  : profilePage === "liveSource"
+                    ? t("menuLive")
+                    : profilePage === "videoSource"
+                      ? t("menuVideo")
+                      : profilePage === "tvbox"
+                        ? t("menuTvbox")
+                        : profilePage === "lock"
+                          ? t("menuLock")
+                          : profilePage === "network"
+                            ? t("menuNetwork")
+                            : profilePage === "data"
+                              ? t("menuData")
+                              : t("menuAbout")
+          }
+          backLabel={t("back")}
+          onBack={() => setProfilePage(null)}
+        >
+          {profilePage === "playback" ? (
+            <PlaybackPage ctx={ctx} />
+          ) : profilePage === "recommend" ? (
+            <RecommendPage ctx={ctx} />
+          ) : profilePage === "language" ? (
+            <LanguagePage ctx={ctx} />
+          ) : profilePage === "liveSource" ? (
+            <LiveSourcePage ctx={ctx} />
+          ) : profilePage === "videoSource" ? (
+            <VideoSourcePage ctx={ctx} />
+          ) : profilePage === "tvbox" ? (
+            <TvboxPage ctx={ctx} />
+          ) : profilePage === "lock" ? (
+            <LockPage ctx={ctx} />
+          ) : profilePage === "network" ? (
+            <NetworkPage ctx={ctx} />
+          ) : profilePage === "data" ? (
+            <DataPage ctx={ctx} onFactoryReset={handleFactoryReset} />
+          ) : (
+            <AboutPage ctx={ctx} />
+          )}
+        </SubpageShell>
+      ) : null}
 
       {/* 详情层 */}
       {activeDetailItem ? (
@@ -1318,9 +1786,49 @@ export default function App() {
               return next;
             });
           }}
+          qosEnabled={qosEnabled}
+          onQosEvent={onQosEvent}
           showToast={showToast}
         />
       ) : null}
+
+      {/* 访问密码验证层 */}
+      <Sheet visible={lockVerifyOpen} title={t("verifyAccessPwd")} closeLabel={t("close")} onClose={() => setLockVerifyOpen(false)}>
+        <TextInput
+          style={styles.textInputFull}
+          value={lockVerifyInput}
+          onChangeText={setLockVerifyInput}
+          placeholder={t("accessPwd")}
+          placeholderTextColor={C.muted}
+          accessibilityLabel={t("accessPwd")}
+          secureTextEntry
+        />
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("verifyAndContinue")} onPress={confirmLockVerify}>
+          <Text style={styles.primaryBtnText}>{t("verifyAndContinue")}</Text>
+        </Pressable>
+      </Sheet>
+
+      {/* 通知抽屉 */}
+      <Sheet visible={notifyDrawerOpen} title={t("notifyTitle")} closeLabel={t("close")} onClose={() => setNotifyDrawerOpen(false)}>
+        {noticeList.length === 0 ? (
+          <Text style={styles.noticeEmpty}>{t("notifyEmpty")}</Text>
+        ) : (
+          noticeList.map((n, i) => (
+            <Pressable
+              key={`${n.item.id}-${i}`}
+              style={styles.noticeRow}
+              accessibilityLabel={n.text}
+              onPress={() => {
+                setNotifyDrawerOpen(false);
+                openCmsDetail(n.item);
+              }}
+            >
+              <Text style={styles.noticeText}>{n.text}</Text>
+              <Text style={styles.noticeArrow}>›</Text>
+            </Pressable>
+          ))
+        )}
+      </Sheet>
 
       {toast ? (
         <View style={styles.toast}>
@@ -1545,6 +2053,12 @@ const styles = StyleSheet.create({
   logo: { color: C.text, fontSize: 20, fontWeight: "700" },
   bellBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   bellText: { fontSize: 18 },
+  bellDot: { position: "absolute", top: 8, right: 9, width: 9, height: 9, borderRadius: 5, backgroundColor: C.red },
+  textInputFull: { backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10 },
+  noticeRow: { flexDirection: "row", alignItems: "center", paddingVertical: 12, gap: 8 },
+  noticeText: { color: C.text2, fontSize: 14, flex: 1 },
+  noticeArrow: { color: C.muted, fontSize: 18 },
+  noticeEmpty: { color: C.muted, fontSize: 14, textAlign: "center", paddingVertical: 24 },
   searchEntry: {
     marginHorizontal: 16,
     marginVertical: 8,

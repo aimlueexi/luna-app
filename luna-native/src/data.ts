@@ -578,3 +578,66 @@ export async function fetchLiveChannels(s: LiveSource): Promise<LiveChannel[]> {
   const parsed = parseM3u(await res.text());
   return parsed.length > 0 ? parsed : [{ name: s.name, url: s.m3u, tvgId: "", logo: "", group: "" }];
 }
+
+// QoS 统计（key: luna-qos-stats）：会话数、首帧启动耗时、缓冲次数/时长、错误数
+export type QosStats = { sessions: number; startTotalMs: number; startCount: number; bufferCount: number; bufferTotalMs: number; errors: number };
+export const QOS_ZERO: QosStats = { sessions: 0, startTotalMs: 0, startCount: 0, bufferCount: 0, bufferTotalMs: 0, errors: 0 };
+export function parseQosStats(raw: string | null): QosStats {
+  if (!raw) return { ...QOS_ZERO };
+  try {
+    const p = JSON.parse(raw);
+    return {
+      sessions: p.sessions || 0,
+      startTotalMs: p.startTotalMs || 0,
+      startCount: p.startCount || 0,
+      bufferCount: p.bufferCount || 0,
+      bufferTotalMs: p.bufferTotalMs || 0,
+      errors: p.errors || 0,
+    };
+  } catch {
+    return { ...QOS_ZERO };
+  }
+}
+
+// EPG 节目单（XMLTV）解析：RN 无 DOMParser，用正则提取 channel/programme；
+// 列出从现在起（容忍 1 小时内刚结束）的节目，最多 30 条，按开始时间排序
+export type EpgProgram = { channel: string; title: string; start: number; stop: number };
+export function parseEpgXml(xml: string, now: number = Date.now()): EpgProgram[] {
+  if (!xml || typeof xml !== "string") return [];
+  const channels: Record<string, string> = {};
+  const decode = (s: string) =>
+    s
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&amp;/g, "&")
+      .trim();
+  const chanRe = /<channel[^>]*\bid="([^"]*)"[^>]*>([\s\S]*?)<\/channel>/g;
+  let m: RegExpExecArray | null;
+  while ((m = chanRe.exec(xml)) !== null) {
+    const nameM = /<display-name[^>]*>([\s\S]*?)<\/display-name>/.exec(m[2]);
+    if (m[1]) channels[m[1]] = nameM ? decode(nameM[1]) : m[1];
+  }
+  const parseT = (tv: string) => {
+    const mm = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(tv || "");
+    if (!mm) return 0;
+    return Date.UTC(+mm[1], +mm[2] - 1, +mm[3], +mm[4], +mm[5], +mm[6]);
+  };
+  const attr = (tag: string, key: string) => {
+    const mm = new RegExp(key + '="([^"]*)"').exec(tag);
+    return mm ? mm[1] : "";
+  };
+  const programs: EpgProgram[] = [];
+  const progRe = /<programme\b([^>]*)>([\s\S]*?)<\/programme>/g;
+  while ((m = progRe.exec(xml)) !== null) {
+    const start = parseT(attr(m[1], "start"));
+    const stop = parseT(attr(m[1], "stop"));
+    if (!start || stop < now - 3600 * 1000) continue;
+    const titleM = /<title[^>]*>([\s\S]*?)<\/title>/.exec(m[2]);
+    const chanId = attr(m[1], "channel");
+    programs.push({ channel: channels[chanId] || chanId, title: titleM ? decode(titleM[1]) : "", start, stop });
+  }
+  programs.sort((a, b) => a.start - b.start);
+  return programs.slice(0, 30);
+}

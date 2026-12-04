@@ -73,6 +73,8 @@ export function PlayerPage({
   onEpisodePlayed,
   onOpenRelated,
   onGestureHintShown,
+  qosEnabled,
+  onQosEvent,
   showToast,
 }: {
   item: VideoItem;
@@ -98,6 +100,8 @@ export function PlayerPage({
   onEpisodePlayed: (ep: number) => void;
   onOpenRelated: (item: VideoItem) => void;
   onGestureHintShown: () => void;
+  qosEnabled?: boolean;
+  onQosEvent?: (kind: "start" | "buffer" | "error", ms?: number) => void;
   showToast: (msg: string) => void;
 }) {
   const player = useVideoPlayer(null, (p: any) => {
@@ -151,6 +155,10 @@ export function PlayerPage({
   const gestureEngagedRef = useRef(false);
   const resumeAppliedRef = useRef(false);
   const historyWriteRef = useRef<{ ts: number; pct: number }>({ ts: 0, pct: -1 });
+  // QoS 计时：换源/换集时记启动时刻，sourceLoad 记一次起播耗时，loading→playing 记缓冲
+  const qosLaunchTsRef = useRef(0);
+  const qosStartRecordedRef = useRef(false);
+  const qosWaitingSinceRef = useRef(0);
 
   // 事件回调里要读的最新值（避免闭包过期）
   const stateRef = useRef<any>({});
@@ -168,6 +176,8 @@ export function PlayerPage({
     isPlaying,
     sheet,
     scrubbing,
+    qosEnabled,
+    onQosEvent,
   };
 
   const pipSupported = (() => {
@@ -240,6 +250,9 @@ export function PlayerPage({
   // 换源地址：episode 切换/重试时 replace 并播放
   useEffect(() => {
     if (!streamUrl) return;
+    qosLaunchTsRef.current = Date.now();
+    qosStartRecordedRef.current = false;
+    qosWaitingSinceRef.current = 0;
     try {
       player.replace({ uri: streamUrl, contentType: isM3u8Url(streamUrl) ? "hls" : "auto" } as any);
       player.play();
@@ -309,8 +322,10 @@ export function PlayerPage({
         setError(true);
         setIsPlaying(false);
         setBuffering(false);
+        if (stateRef.current.qosEnabled && stateRef.current.onQosEvent) stateRef.current.onQosEvent("error");
       } else if (p.status === "loading") {
         setBuffering(true);
+        if (qosWaitingSinceRef.current === 0) qosWaitingSinceRef.current = Date.now();
         if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
         slowBufferTimerRef.current = setTimeout(() => setSlowBuffer(true), 8000);
       } else if (p.status === "readyToPlay") {
@@ -318,6 +333,10 @@ export function PlayerPage({
         setSlowBuffer(false);
         if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
         setHasFrame(true);
+        if (stateRef.current.qosEnabled && stateRef.current.onQosEvent && qosWaitingSinceRef.current > 0) {
+          stateRef.current.onQosEvent("buffer", Date.now() - qosWaitingSinceRef.current);
+          qosWaitingSinceRef.current = 0;
+        }
       }
     });
     on("playingChange", (p: any) => {
@@ -327,6 +346,10 @@ export function PlayerPage({
         setSlowBuffer(false);
         if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
         setEnded(false);
+        if (stateRef.current.qosEnabled && stateRef.current.onQosEvent && qosWaitingSinceRef.current > 0) {
+          stateRef.current.onQosEvent("buffer", Date.now() - qosWaitingSinceRef.current);
+          qosWaitingSinceRef.current = 0;
+        }
       }
     });
     on("timeUpdate", (p: any) => {
@@ -348,6 +371,11 @@ export function PlayerPage({
     on("sourceLoad", () => {
       setDuration(player.duration || 0);
       setHasFrame(true);
+      // QoS：起播耗时只记一次（换源地址 → 首次 sourceLoad）
+      if (stateRef.current.qosEnabled && stateRef.current.onQosEvent && !qosStartRecordedRef.current && qosLaunchTsRef.current > 0) {
+        qosStartRecordedRef.current = true;
+        stateRef.current.onQosEvent("start", Date.now() - qosLaunchTsRef.current);
+      }
       try {
         const tracks = (player as any).availableVideoTracks || [];
         setTrackHeights(tracks.map((tr: any) => tr?.size?.height || 0));

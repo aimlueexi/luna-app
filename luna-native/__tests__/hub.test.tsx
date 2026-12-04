@@ -1,0 +1,120 @@
+import { fireEvent, render, waitFor } from "@testing-library/react-native";
+import { beforeEach, describe, expect, it, jest } from "@jest/globals";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import App from "../App";
+
+jest.mock("@react-native-async-storage/async-storage", () =>
+  require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
+);
+
+// expo-video mock（与 player.test.tsx 同款）：继续看点按进播放器时断言 replace 被调用
+const mockPlayer: any = {
+  currentTime: 0,
+  duration: 100,
+  bufferedPosition: 0,
+  volume: 1,
+  muted: false,
+  playbackRate: 1,
+  loop: false,
+  maxResolution: null,
+  subtitleTrack: null,
+  availableVideoTracks: [],
+  availableSubtitleTracks: [],
+  play: jest.fn(),
+  pause: jest.fn(),
+  replace: jest.fn(),
+  replay: jest.fn(),
+  seekBy: jest.fn(),
+  addListener: jest.fn(() => ({ remove: jest.fn() })),
+};
+jest.mock("expo-video", () => {
+  const React = require("react");
+  const { View } = require("react-native");
+  return {
+    useVideoPlayer: jest.fn((_src: any, setup?: any) => {
+      if (setup) setup(mockPlayer);
+      return mockPlayer;
+    }),
+    VideoView: React.forwardRef((props: any, ref: any) => {
+      React.useImperativeHandle(ref, () => ({
+        enterFullscreen: jest.fn(),
+        exitFullscreen: jest.fn(),
+        startPictureInPicture: jest.fn(),
+        stopPictureInPicture: jest.fn(),
+      }));
+      return <View {...props} />;
+    }),
+    isPictureInPictureSupported: () => false,
+  };
+});
+
+const mockFetch = jest.fn(async (url: string) => {
+  const u = String(url);
+  if (u.includes("search_subjects")) {
+    return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
+  }
+  return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
+});
+
+const histItem = {
+  id: "h1",
+  title: "历史剧",
+  poster: "",
+  category: "电视剧",
+  progress: 40,
+  currentEpisode: 2,
+  episodes: 10,
+  watchedAt: Date.now(),
+  timeLeft: "",
+  episodeUrls: ["https://a.com/1.m3u8", "https://a.com/2.m3u8"],
+};
+
+beforeEach(async () => {
+  await AsyncStorage.clear();
+  await AsyncStorage.setItem("luna-language", "zh-CN");
+  await AsyncStorage.setItem("luna-disclaimer-accepted", "1");
+  await AsyncStorage.setItem("luna-watch-history", JSON.stringify([histItem]));
+  await AsyncStorage.setItem("luna-watchlist", JSON.stringify(["h1"]));
+  (globalThis as any).fetch = mockFetch;
+  mockFetch.mockClear();
+  mockPlayer.replace.mockClear();
+});
+
+describe("追剧 hub（批次 4）", () => {
+  it("追剧 tab 显示追剧条目，编辑模式取消追剧后消失并落盘", async () => {
+    const { getByLabelText, getByText, queryByText } = await render(<App />);
+    await waitFor(() => expect(getByLabelText("追剧")).toBeTruthy());
+    await fireEvent.press(getByLabelText("追剧"));
+    await waitFor(() => expect(getByText("历史剧")).toBeTruthy());
+    await fireEvent.press(getByLabelText("编辑"));
+    await fireEvent.press(getByLabelText("历史剧"));
+    await fireEvent.press(getByLabelText("取消追剧"));
+    await waitFor(() => expect(getByLabelText("确认取消追剧")).toBeTruthy());
+    await fireEvent.press(getByLabelText("确认取消追剧"));
+    await waitFor(() => expect(queryByText("历史剧")).toBeNull());
+    await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem("luna-watchlist")) || "[]")).toEqual([]));
+  });
+
+  it("继续看 tab 点按条目进播放器续播", async () => {
+    const { getByLabelText, getByText } = await render(<App />);
+    await waitFor(() => expect(getByLabelText("追剧")).toBeTruthy());
+    await fireEvent.press(getByLabelText("追剧"));
+    await waitFor(() => expect(getByText("历史剧")).toBeTruthy());
+    await fireEvent.press(getByLabelText("继续看"));
+    await waitFor(() => expect(getByText("历史剧")).toBeTruthy());
+    await fireEvent.press(getByLabelText("历史剧"));
+    await waitFor(() => expect(mockPlayer.replace).toHaveBeenCalled());
+  });
+
+  it("历史 tab 按天分组，单条删除后消失", async () => {
+    const { getByLabelText, getByText, queryByText } = await render(<App />);
+    await waitFor(() => expect(getByLabelText("追剧")).toBeTruthy());
+    await fireEvent.press(getByLabelText("追剧"));
+    await waitFor(() => expect(getByText("历史剧")).toBeTruthy());
+    await fireEvent.press(getByLabelText("历史"));
+    await waitFor(() => expect(getByText("今天")).toBeTruthy());
+    await fireEvent.press(getByLabelText("删除记录"));
+    await waitFor(() => expect(queryByText("历史剧")).toBeNull());
+    await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem("luna-watch-history")) || "[]")).toEqual([]));
+  });
+});

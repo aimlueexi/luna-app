@@ -1,0 +1,522 @@
+// 数据与配置（移植自 luna-prototype 批次 4）：
+// 导入三路（选文件自动导入 / URL / 粘贴）兼容 Luna v2 / TVBox / ChiTV 三种格式；
+// accessPasswordHash/Salt 绝不导入。导出 v2 JSON 用系统分享。分类清除与恢复出厂走校验门。
+
+import { useState } from "react";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { Pressable, Share, StyleSheet, Text, TextInput, View } from "react-native";
+import {
+  DEFAULT_DOUBAN_MOVIE_TAGS,
+  DEFAULT_DOUBAN_TV_TAGS,
+  extractTvboxSources,
+  extractVideoSources,
+  fetchWithTimeout,
+  mapImportedVideo,
+  parseImportJson,
+  type VideoItem,
+  type VideoSource,
+} from "./data";
+import { pickTextFile } from "./files";
+import { Sheet } from "./Sheet";
+import type { AppCtx } from "./ctx";
+
+const C = {
+  surface: "#0F172A",
+  surface2: "#1E293B",
+  text: "#F1F5F9",
+  text2: "#CBD5E1",
+  muted: "#94A3B8",
+  purple: "#7A3BFF",
+  red: "#EF4444",
+  border: "rgba(30,41,59,0.8)",
+};
+
+const newId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+// ---- 导出 v2 ----
+
+export function buildExportJson(ctx: AppCtx) {
+  return {
+    version: 2,
+    favorites: ctx.importedItems,
+    history: ctx.watchHistory,
+    searchHistory: ctx.searchHistory,
+    tvboxSubscriptions: ctx.tvboxSubs,
+    live: {
+      sources: ctx.videoSources,
+      favorites: ctx.myWatchlist,
+      recent: ctx.watchHistory.map((x) => x.id),
+      liveFavorites: ctx.liveFavorites,
+      liveRecent: ctx.liveRecent,
+    },
+    exportedAt: new Date().toISOString(),
+    settings: {
+      themeMode: ctx.themeMode,
+      appLocale: ctx.langSetting,
+      autoPlayNext: ctx.autoPlay,
+      loopPlayback: ctx.loopSingle,
+      autoSkipSegments: ctx.autoSkip,
+      subtitleEnabled: ctx.subtitlesOn,
+      quality: ctx.quality,
+      playbackSpeed: ctx.speed,
+      defaultSubtitleUrl: ctx.subtitleUrl,
+      recentSubtitleUrls: ctx.recentSubtitleUrls,
+      adultFilterEnabled: ctx.adultFilter,
+      hideAdultSource: ctx.hideAdultSource,
+      doubanHotEnabled: ctx.recommendOn,
+      doubanHotEndpoint: ctx.doubanEndpoint,
+      doubanDisplayType: ctx.doubanDisplayType,
+      doubanMovieTags: ctx.doubanMovieTags,
+      doubanTvTags: ctx.doubanTvTags,
+      adFilterEnabled: ctx.adFilter,
+      adRules: ctx.filterRules,
+      proxyBaseUrl: ctx.networkProxy.general,
+      hlsProxyBaseUrl: ctx.networkProxy.hls,
+      proxyAuthEnabled: ctx.networkProxy.auth,
+      qosEnabled: ctx.qosEnabled,
+    },
+  };
+}
+
+// ---- 导入兼容（Luna v2 / TVBox / ChiTV）----
+
+export function applyImportedConfig(ctx: AppCtx, parsed: any): boolean {
+  const isLuna = typeof parsed?.version === "number";
+  const isChiTV = Array.isArray(parsed?.sources);
+  const st = parsed?.settings;
+  if ((isLuna || isChiTV) && st && typeof st === "object") {
+    const theme = st.themeMode ?? st.appThemeMode;
+    if (theme === "system" || theme === "light" || theme === "dark") ctx.setThemeMode(theme);
+    const locale = st.appLocale ?? st.language;
+    if (typeof locale === "string") {
+      if (locale === "system" || locale === "zh-CN" || locale === "zh" || locale === "zh-Hans") ctx.setLangSetting("zh-CN");
+      else if (locale === "zh-TW" || locale === "zh-Hant") ctx.setLangSetting("zh-TW");
+      else if (locale === "en" || locale === "en-US") ctx.setLangSetting("en");
+    }
+    if (typeof st.autoPlayNext === "boolean") ctx.setAutoPlay(st.autoPlayNext);
+    if (typeof st.loopPlayback === "boolean") ctx.setLoopSingle(st.loopPlayback);
+    if (typeof st.autoSkipSegments === "boolean") ctx.setAutoSkip(st.autoSkipSegments);
+    if (typeof st.subtitleEnabled === "boolean") ctx.setSubtitlesOn(st.subtitleEnabled);
+    if (typeof st.quality === "string" && st.quality) ctx.setQuality(st.quality);
+    if (typeof st.playbackSpeed === "number" && st.playbackSpeed > 0) ctx.setSpeed(st.playbackSpeed);
+    if (typeof st.defaultSubtitleUrl === "string" && st.defaultSubtitleUrl) ctx.setSubtitleUrl(st.defaultSubtitleUrl);
+    if (Array.isArray(st.recentSubtitleUrls) && st.recentSubtitleUrls.length > 0) {
+      ctx.setRecentSubtitleUrls(st.recentSubtitleUrls.filter((x: any) => typeof x === "string").slice(0, 8));
+    }
+    if (typeof st.doubanHotEndpoint === "string" && st.doubanHotEndpoint) ctx.setDoubanEndpoint(st.doubanHotEndpoint);
+    if (st.doubanDisplayType === "movie" || st.doubanDisplayType === "tv") ctx.setDoubanDisplayType(st.doubanDisplayType);
+    if (Array.isArray(st.doubanMovieTags)) ctx.setDoubanMovieTags([...ctx.doubanMovieTags, ...st.doubanMovieTags.filter((x: any) => typeof x === "string" && x && !ctx.doubanMovieTags.includes(x))]);
+    if (Array.isArray(st.doubanTvTags)) ctx.setDoubanTvTags([...ctx.doubanTvTags, ...st.doubanTvTags.filter((x: any) => typeof x === "string" && x && !ctx.doubanTvTags.includes(x))]);
+    if (typeof st.adultFilterEnabled === "boolean") ctx.setAdultFilter(st.adultFilterEnabled);
+    if (typeof st.hideAdultSource === "boolean") ctx.setHideAdultSource(st.hideAdultSource);
+    else if (typeof st.hideBuiltInAdultSources === "boolean") ctx.setHideAdultSource(st.hideBuiltInAdultSources);
+    if (typeof st.doubanHotEnabled === "boolean") ctx.setRecommendOn(st.doubanHotEnabled);
+    if (typeof st.adFilterEnabled === "boolean") ctx.setAdFilter(st.adFilterEnabled);
+    else if (typeof st.hlsAdFilterEnabled === "boolean") ctx.setAdFilter(st.hlsAdFilterEnabled);
+    if (Array.isArray(st.adRules)) {
+      const rules = st.adRules
+        .map((r: any) => {
+          if (typeof r === "string") return r ? { content: r, type: "域名", enabled: true } : null;
+          if (r && typeof r.content === "string" && r.content) return { content: r.content, type: typeof r.type === "string" && r.type ? r.type : "域名", enabled: r.enabled !== false };
+          return null;
+        })
+        .filter((r: any): r is { content: string; type: string; enabled: boolean } => r !== null);
+      if (rules.length > 0) ctx.setFilterRules(rules);
+    }
+    if (Array.isArray(st.adFilters)) {
+      const rules: { content: string; type: string; enabled: boolean }[] = [];
+      st.adFilters.forEach((f: any) => {
+        if (!f || typeof f !== "object") return;
+        const pattern = f.pattern ?? f.value ?? f.content;
+        if (typeof pattern !== "string" || !pattern) return;
+        const type = f.type === "urlPattern" ? "URL 规则" : f.type === "keyword" ? "关键词" : "域名";
+        rules.push({ content: pattern, type, enabled: f.enabled !== false });
+      });
+      if (rules.length > 0) ctx.setFilterRules(rules);
+    }
+    const proxyGeneral = typeof st.proxyBaseUrl === "string" ? st.proxyBaseUrl : "";
+    const proxyHls = typeof st.hlsProxyBaseUrl === "string" ? st.hlsProxyBaseUrl : "";
+    if (proxyGeneral || proxyHls || typeof st.proxyAuthEnabled === "boolean") {
+      ctx.setNetworkProxy({
+        general: proxyGeneral || ctx.networkProxy.general,
+        hls: proxyHls || ctx.networkProxy.hls,
+        auth: typeof st.proxyAuthEnabled === "boolean" ? st.proxyAuthEnabled : ctx.networkProxy.auth,
+      });
+    }
+    if (typeof st.qosEnabled === "boolean") ctx.setQosEnabled(st.qosEnabled);
+    // accessPasswordHash / accessPasswordSalt 与本机哈希算法不兼容，绝不导入
+  }
+
+  // 搜索历史合并：同词取 searchedAt 新者
+  if (Array.isArray(parsed?.searchHistory)) {
+    const map = new Map<string, { keyword: string; searchedAt: number }>();
+    [...ctx.searchHistory, ...parsed.searchHistory].forEach((x: any) => {
+      if (x && typeof x.keyword === "string" && x.keyword) {
+        const at = typeof x.searchedAt === "number" ? x.searchedAt : 0;
+        const old = map.get(x.keyword);
+        if (!old || at > old.searchedAt) map.set(x.keyword, { keyword: x.keyword, searchedAt: at });
+      }
+    });
+    ctx.setSearchHistory([...map.values()].sort((a, b) => b.searchedAt - a.searchedAt).slice(0, 50));
+  }
+
+  // TVBox 订阅记录合并（按 URL）
+  if (Array.isArray(parsed?.tvboxSubscriptions)) {
+    const known = new Set(ctx.tvboxSubs.map((s) => s.url));
+    const merged = [...ctx.tvboxSubs];
+    parsed.tvboxSubscriptions.forEach((s: any) => {
+      if (s && typeof s.url === "string" && s.url && !known.has(s.url)) {
+        known.add(s.url);
+        merged.push({ id: typeof s.id === "string" ? s.id : `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, url: s.url, name: typeof s.name === "string" && s.name ? s.name : s.url, addedAt: typeof s.addedAt === "string" ? s.addedAt : new Date().toISOString() });
+      }
+    });
+    ctx.setTvboxSubs(merged);
+  }
+
+  // 视频源合并（按 api 去重，默认源互斥）
+  const found = extractVideoSources(parsed);
+  if (found.length > 0) {
+    const known = new Set(ctx.videoSources.map((s) => s.api));
+    const merged: VideoSource[] = [...ctx.videoSources];
+    let hasDefault = merged.some((s) => s.isDefault);
+    found.forEach((it) => {
+      if (known.has(it.api)) return;
+      known.add(it.api);
+      const isDefault = it.isDefault && !hasDefault;
+      if (it.isDefault) {
+        merged.forEach((m) => (m.isDefault = false));
+        hasDefault = true;
+      }
+      merged.push({ id: newId("video"), name: it.name, api: it.api, enabled: it.enabled, isDefault, isAdult: it.isAdult, detailUrl: it.detailUrl });
+    });
+    ctx.setVideoSources(merged);
+  }
+
+  // ChiTV 的 live.sources 是直播源（按 m3u 合并，保留启停状态）
+  if (isChiTV && Array.isArray(parsed.live?.sources)) {
+    const known = new Set(ctx.liveSources.map((s) => s.m3u));
+    const merged = [...ctx.liveSources];
+    parsed.live.sources.forEach((s: any) => {
+      const m3u = typeof s?.m3u === "string" ? s.m3u : typeof s?.url === "string" ? s.url : "";
+      if (!m3u || known.has(m3u)) return;
+      known.add(m3u);
+      merged.push({ id: newId("live"), name: typeof s.name === "string" && s.name ? s.name : "未命名直播源", m3u, epg: typeof s.epg === "string" ? s.epg : "", enabled: s.enabled !== false });
+    });
+    ctx.setLiveSources(merged);
+  }
+
+  // live.favorites：字符串 ID 列表 → 追剧 ID（非空才替换）；对象列表 → 直播收藏
+  if (Array.isArray(parsed?.live?.favorites) && parsed.live.favorites.length > 0) {
+    const favs = parsed.live.favorites;
+    if (favs.every((x: any) => typeof x === "string")) {
+      ctx.setMyWatchlist(favs.filter((x: any) => typeof x === "string" && x));
+    } else if (favs.every((x: any) => x && typeof x === "object")) {
+      ctx.setLiveFavorites(
+        favs
+          .filter((x: any) => typeof x.m3u === "string" && x.m3u)
+          .map((x: any) => ({ name: typeof x.name === "string" ? x.name : "未命名直播源", m3u: x.m3u, logo: typeof x.logo === "string" ? x.logo : "", group: typeof x.group === "string" ? x.group : "" }))
+          .slice(0, 50),
+      );
+    }
+  }
+  if (Array.isArray(parsed?.live?.recent) && parsed.live.recent.length > 0) {
+    const recent = parsed.live.recent;
+    if (recent.every((x: any) => x && typeof x === "object")) {
+      ctx.setLiveRecent(
+        recent
+          .filter((x: any) => typeof x.m3u === "string" && x.m3u)
+          .map((x: any) => ({ name: typeof x.name === "string" ? x.name : "未命名直播源", m3u: x.m3u, logo: typeof x.logo === "string" ? x.logo : "", group: typeof x.group === "string" ? x.group : "" }))
+          .slice(0, 14),
+      );
+    }
+  }
+  if (Array.isArray(parsed?.live?.liveFavorites) && parsed.live.liveFavorites.length > 0) ctx.setLiveFavorites(parsed.live.liveFavorites.slice(0, 50));
+  if (Array.isArray(parsed?.live?.liveRecent) && parsed.live.liveRecent.length > 0) ctx.setLiveRecent(parsed.live.liveRecent.slice(0, 14));
+
+  // 顶层 favorites（影片对象）→ 导入影片库 + 追剧 ID
+  if (Array.isArray(parsed?.favorites) && parsed.favorites.length > 0 && parsed.favorites.every((x: any) => x && typeof x === "object")) {
+    const mapped: VideoItem[] = parsed.favorites.map((v: any) => mapImportedVideo(v)).filter((v: VideoItem | null): v is VideoItem => v !== null);
+    if (mapped.length > 0) {
+      const byId = new Map(ctx.importedItems.map((x) => [x.id, x]));
+      mapped.forEach((v) => byId.set(v.id, v));
+      ctx.setImportedItems([...byId.values()].slice(-200));
+      const ids = mapped.map((v) => v.id).filter((id) => !ctx.myWatchlist.includes(id));
+      if (ids.length > 0) ctx.setMyWatchlist([...ids, ...ctx.myWatchlist]);
+    }
+  }
+
+  // 顶层 history（{video, watchedAt, lastPositionSeconds}）→ 观看历史
+  if (Array.isArray(parsed?.history) && parsed.history.length > 0) {
+    const byId = new Map(ctx.watchHistory.map((x) => [x.id, x]));
+    parsed.history.forEach((entry: any) => {
+      const video = entry?.video ?? entry;
+      const mapped = mapImportedVideo(video);
+      if (!mapped) return;
+      const watchedAt = typeof entry?.watchedAt === "number" ? entry.watchedAt : Date.now();
+      const old = byId.get(mapped.id);
+      if (!old || watchedAt >= (old.watchedAt || 0)) {
+        byId.set(mapped.id, {
+          ...mapped,
+          watchedAt,
+          lastPositionSeconds: typeof entry?.lastPositionSeconds === "number" ? entry.lastPositionSeconds : mapped.lastPositionSeconds || 0,
+          progress: typeof entry?.progress === "number" ? entry.progress : mapped.progress,
+          currentEpisode: typeof entry?.currentEpisode === "number" ? entry.currentEpisode : mapped.currentEpisode,
+          watchedMinutes: typeof entry?.watchedMinutes === "number" ? entry.watchedMinutes : mapped.watchedMinutes || 0,
+        });
+      }
+    });
+    ctx.setWatchHistory([...byId.values()].sort((a, b) => (b.watchedAt || 0) - (a.watchedAt || 0)).slice(0, 50));
+  }
+
+  // TVBox 形状（sites/lives）
+  const tvbox = extractTvboxSources(parsed);
+  if (tvbox.video.length > 0 || tvbox.live.length > 0) {
+    if (tvbox.video.length > 0) {
+      const known = new Set(ctx.videoSources.map((s) => s.api));
+      const merged = [...ctx.videoSources];
+      tvbox.video.forEach((it) => {
+        if (known.has(it.api)) return;
+        known.add(it.api);
+        merged.push({ id: newId("video"), name: it.name, api: it.api, enabled: it.enabled });
+      });
+      ctx.setVideoSources(merged);
+    }
+    if (tvbox.live.length > 0) {
+      const known = new Set(ctx.liveSources.map((s) => s.m3u));
+      const merged = [...ctx.liveSources];
+      tvbox.live.forEach((it) => {
+        if (known.has(it.m3u)) return;
+        known.add(it.m3u);
+        merged.push({ id: newId("live"), name: it.name, m3u: it.m3u, epg: it.epg, enabled: it.enabled });
+      });
+      ctx.setLiveSources(merged);
+    }
+    return true;
+  }
+
+  return isLuna || isChiTV || found.length > 0 || Array.isArray(parsed?.searchHistory) || Array.isArray(parsed?.favorites) || Array.isArray(parsed?.history) || !!st;
+}
+
+// ---- 数据与配置页 ----
+
+export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset: () => void }) {
+  const { t, tf, showToast, watchHistory, myWatchlist, searchHistory, requireUnlock } = ctx;
+  const [showImport, setShowImport] = useState(false);
+  const [showExport, setShowExport] = useState(false);
+  const [paste, setPaste] = useState("");
+  const [url, setUrl] = useState("");
+  const [clearTarget, setClearTarget] = useState<"watch" | "favorites" | "search" | null>(null);
+  const [factoryOpen, setFactoryOpen] = useState(false);
+
+  const importFromText = (rawText: string) => {
+    const raw = rawText.trim();
+    if (!raw) {
+      showToast(t("pasteJsonFirst"));
+      return;
+    }
+    try {
+      const parsed = parseImportJson(raw);
+      const ok = applyImportedConfig(ctx, parsed);
+      if (!ok) {
+        showToast(t("unknownConfigFormat"));
+        return;
+      }
+      setPaste("");
+      setShowImport(false);
+      showToast(t("configImported"));
+    } catch (e: any) {
+      showToast(tf("importFail", { v0: e.message || t("parseFail") }));
+    }
+  };
+
+  const importFromUrl = async () => {
+    const u = url.trim();
+    if (!u) {
+      showToast(t("enterConfigUrl"));
+      return;
+    }
+    try {
+      const res = await fetchWithTimeout(u);
+      if (!res.ok) {
+        showToast(t("importUrlFail"));
+        return;
+      }
+      importFromText(await res.text());
+      setUrl("");
+    } catch (e: any) {
+      showToast(tf("importFail", { v0: e.message || t("cannotReadLink") }));
+    }
+  };
+
+  const pickFile = async () => {
+    try {
+      const txt = await pickTextFile();
+      if (txt === null) return;
+      setPaste(txt);
+      importFromText(txt);
+    } catch (e: any) {
+      showToast(tf("importFail", { v0: e.message || t("parseFail") }));
+    }
+  };
+
+  const shareExport = async () => {
+    try {
+      await Share.share({ message: JSON.stringify(buildExportJson(ctx), null, 2) });
+      setShowExport(false);
+    } catch {
+      showToast(t("exportFailed"));
+    }
+  };
+
+  const doClear = (kind: "watch" | "favorites" | "search") => {
+    if (kind === "watch") {
+      ctx.setWatchHistory([]);
+      showToast(t("watchRecordsCleared"));
+    } else if (kind === "favorites") {
+      ctx.setMyWatchlist([]);
+      ctx.setImportedItems([]);
+      showToast(t("watchlistCleared"));
+    } else {
+      ctx.setSearchHistory([]);
+      showToast(t("searchHistCleared"));
+    }
+    setClearTarget(null);
+  };
+
+  const doFactoryReset = async () => {
+    try {
+      const keys = await AsyncStorage.getAllKeys();
+      const lunaKeys = keys.filter((k) => k.startsWith("luna-"));
+      if (lunaKeys.length > 0) await AsyncStorage.multiRemove(lunaKeys);
+    } catch {
+      /* 存储不可用时继续重置内存状态 */
+    }
+    onFactoryReset();
+    setFactoryOpen(false);
+    showToast(t("factoryResetDone"));
+  };
+
+  const exportJson = JSON.stringify(buildExportJson(ctx), null, 2);
+  const clearLabel = clearTarget === "watch" ? t("confirmClearWatch") : clearTarget === "favorites" ? t("confirmClearWatchlist") : t("confirmClearSearchHist");
+
+  return (
+    <View>
+      <Text style={styles.subpageSection}>{t("configMgmt")}</Text>
+      <View style={styles.card}>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("importConfig")} onPress={() => setShowImport(true)}>
+          <Text style={styles.menuRowLabel}>{t("importConfig")}</Text>
+          <Text style={styles.menuRowChevron}>›</Text>
+        </Pressable>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("exportConfigBtn")} onPress={() => setShowExport(true)}>
+          <Text style={styles.menuRowLabel}>{t("exportConfigBtn")}</Text>
+          <Text style={styles.menuRowChevron}>›</Text>
+        </Pressable>
+      </View>
+      <Text style={styles.subpageSection}>{t("dataMgmt")}</Text>
+      <View style={styles.card}>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("clearWatchRecords")} onPress={() => requireUnlock(() => setClearTarget("watch"))}>
+          <Text style={styles.menuRowLabel}>{t("clearWatchRecords")}</Text>
+          <Text style={styles.menuRowValue}>{tf("countRecords", { v0: watchHistory.length })}</Text>
+          <Text style={styles.menuRowChevron}>›</Text>
+        </Pressable>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("clearWatchlistAction")} onPress={() => requireUnlock(() => setClearTarget("favorites"))}>
+          <Text style={styles.menuRowLabel}>{t("clearWatchlistAction")}</Text>
+          <Text style={styles.menuRowValue}>{tf("countTitlesBadge", { v0: myWatchlist.length })}</Text>
+          <Text style={styles.menuRowChevron}>›</Text>
+        </Pressable>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("clearSearchHistory")} onPress={() => requireUnlock(() => setClearTarget("search"))}>
+          <Text style={styles.menuRowLabel}>{t("clearSearchHistory")}</Text>
+          <Text style={styles.menuRowValue}>{tf("countRecords", { v0: searchHistory.length })}</Text>
+          <Text style={styles.menuRowChevron}>›</Text>
+        </Pressable>
+      </View>
+      <Pressable style={styles.dangerBtn} accessibilityLabel={t("factoryReset")} onPress={() => requireUnlock(() => setFactoryOpen(true))}>
+        <Text style={styles.dangerBtnText}>{t("factoryReset")}</Text>
+      </Pressable>
+
+      <Sheet visible={showImport} title={t("importConfig")} closeLabel={t("close")} onClose={() => setShowImport(false)}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseFileImport")} onPress={() => void pickFile()}>
+          <Text style={styles.primaryBtnText}>{t("chooseFileImport")}</Text>
+        </Pressable>
+        <View style={styles.fieldRow}>
+          <TextInput style={styles.textInput} value={url} onChangeText={setUrl} placeholder={t("configUrl")} placeholderTextColor={C.muted} accessibilityLabel={t("configUrl")} autoCapitalize="none" autoCorrect={false} />
+          <Pressable style={styles.fieldBtn} accessibilityLabel={t("importFromUrl")} onPress={() => void importFromUrl()}>
+            <Text style={styles.fieldBtnText}>{t("importFromUrl")}</Text>
+          </Pressable>
+        </View>
+        <TextInput
+          style={[styles.textInputFull, styles.textArea]}
+          value={paste}
+          onChangeText={setPaste}
+          placeholder={t("pasteJsonText")}
+          placeholderTextColor={C.muted}
+          accessibilityLabel={t("pasteJsonText")}
+          multiline
+          autoCapitalize="none"
+          autoCorrect={false}
+        />
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("importJson")} onPress={() => importFromText(paste)}>
+          <Text style={styles.primaryBtnText}>{t("importJson")}</Text>
+        </Pressable>
+      </Sheet>
+
+      <Sheet visible={showExport} title={t("exportConfigBtn")} closeLabel={t("close")} onClose={() => setShowExport(false)}>
+        <Text style={styles.confirmText}>{t("exportJsonPreview")}</Text>
+        <Text style={styles.exportPreview}>{exportJson.slice(0, 800)}{exportJson.length > 800 ? "\n…" : ""}</Text>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("saveFile")} onPress={() => void shareExport()}>
+          <Text style={styles.primaryBtnText}>{t("saveFile")}</Text>
+        </Pressable>
+      </Sheet>
+
+      <Sheet visible={clearTarget !== null} title={t("clearData")} closeLabel={t("close")} onClose={() => setClearTarget(null)}>
+        <Text style={styles.confirmText}>{clearLabel}</Text>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmClear")} onPress={() => clearTarget && doClear(clearTarget)}>
+          <Text style={styles.primaryBtnText}>{t("confirmClear")}</Text>
+        </Pressable>
+        <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => setClearTarget(null)}>
+          <Text style={styles.ghostBtnText}>{t("cancel")}</Text>
+        </Pressable>
+      </Sheet>
+
+      <Sheet visible={factoryOpen} title={t("factoryReset")} closeLabel={t("close")} onClose={() => setFactoryOpen(false)}>
+        <Text style={styles.confirmText}>{t("factoryResetConfirm")}</Text>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmFactoryReset")} onPress={() => void doFactoryReset()}>
+          <Text style={styles.primaryBtnText}>{t("confirmFactoryReset")}</Text>
+        </Pressable>
+        <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => setFactoryOpen(false)}>
+          <Text style={styles.ghostBtnText}>{t("cancel")}</Text>
+        </Pressable>
+      </Sheet>
+    </View>
+  );
+}
+
+export const DEFAULT_FILTER_RULES = [
+  { content: "doubleclick", type: "域名", enabled: true },
+  { content: "googlesyndication", type: "域名", enabled: true },
+  { content: "adservice", type: "域名", enabled: true },
+  { content: "ad-", type: "URL 规则", enabled: true },
+];
+
+const styles = StyleSheet.create({
+  subpageSection: { color: C.muted, fontSize: 13, marginTop: 16, marginBottom: 8 },
+  card: { backgroundColor: C.surface, borderRadius: 14, overflow: "hidden" },
+  menuRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 14, minHeight: 52, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.border },
+  menuRowLabel: { color: C.text, fontSize: 15, flex: 1 },
+  menuRowValue: { color: C.muted, fontSize: 13 },
+  menuRowChevron: { color: C.muted, fontSize: 20 },
+  dangerBtn: { backgroundColor: "rgba(239,68,68,0.12)", borderRadius: 999, paddingVertical: 13, marginTop: 20, minHeight: 44, alignItems: "center", justifyContent: "center" },
+  dangerBtnText: { color: C.red, fontSize: 14, fontWeight: "600" },
+  primaryBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 12, minHeight: 44, justifyContent: "center", alignItems: "center" },
+  primaryBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  ghostBtn: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 10, minHeight: 44, justifyContent: "center", alignItems: "center" },
+  ghostBtnText: { color: C.text2, fontSize: 14, fontWeight: "600" },
+  textInput: { flex: 1, backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10 },
+  textInputFull: { backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10 },
+  textArea: { minHeight: 96, textAlignVertical: "top" },
+  fieldRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 10 },
+  fieldBtn: { backgroundColor: C.purple, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 11, minHeight: 44, justifyContent: "center" },
+  fieldBtnText: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
+  confirmText: { color: C.text2, fontSize: 14, lineHeight: 20 },
+  exportPreview: { color: C.muted, fontSize: 11, marginTop: 8, backgroundColor: C.surface2, borderRadius: 8, padding: 10 },
+});
