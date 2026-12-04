@@ -1,9 +1,10 @@
-// Luna TV 原生 App（批次 1：数据层 + 首页）
+// Luna TV 原生 App（批次 1：数据层 + 首页；批次 2：分类 + 搜索）
 // 逻辑移植自 luna-prototype（源自 Luna TV v171）：导航保持状态切换，存储用
-// AsyncStorage，fetch 原生直连。分类/搜索、详情/播放器、追剧/设置在后续批次。
+// AsyncStorage，fetch 原生直连。详情/播放器、追剧/设置在后续批次。
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  FlatList,
   Image,
   Modal,
   Pressable,
@@ -12,20 +13,25 @@ import {
   StatusBar,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from "react-native";
 import {
   DEFAULT_DOUBAN_ENDPOINT,
   DEFAULT_DOUBAN_MOVIE_TAGS,
   fetchDouban,
+  fetchJson,
   fetchLiveChannels,
   fetchSourceLatest,
+  formatHistTime,
+  getDataSource,
+  mapCmsVod,
   type LiveChannel,
   type LiveSource,
   type VideoItem,
   type VideoSource,
 } from "./src/data";
-import { resolveLang, tr, trf, type LangCode, type LangSetting } from "./src/i18n";
+import { catLabel, resolveLang, tr, trf, type LangCode, type LangSetting } from "./src/i18n";
 import {
   DEMO_IDS,
   K_DISCLAIMER,
@@ -34,11 +40,14 @@ import {
   K_DOUBAN_MOVIE_TAGS,
   K_LIVE_SOURCES,
   K_RECOMMEND_SETTINGS,
+  K_SEARCH_HISTORY,
   K_VIDEO_SOURCES,
   K_WATCH_HISTORY,
+  K_WATCHLIST,
   LANG_STORAGE_KEY,
   getItem,
   loadJsonArray,
+  removeItem,
   safeSet,
   setStorageFailHandler,
 } from "./src/storage";
@@ -61,20 +70,27 @@ const C = {
 
 type TabId = "home" | "category" | "watchlist" | "profile";
 
+// 分类页固定六个（源站 class 表有时才显示，源站其他分类跟在后面）
+const PINNED_CATS = ["全部", "电影", "电视剧", "动漫", "综艺", "纪录片"];
+
 function PosterCard({
   item,
   showProgress,
+  subText,
+  fluid,
   onPress,
 }: {
   item: VideoItem;
   showProgress?: boolean;
+  subText?: string;
+  fluid?: boolean;
   onPress?: () => void;
 }) {
   const [imgFail, setImgFail] = useState(false);
   const progress = typeof item.progress === "number" ? Math.min(100, Math.max(0, item.progress)) : 0;
   return (
-    <Pressable style={styles.card} onPress={onPress} accessibilityLabel={item.title}>
-      <View style={styles.posterWrap}>
+    <Pressable style={fluid ? styles.cardFluid : styles.card} onPress={onPress} accessibilityLabel={item.title}>
+      <View style={fluid ? styles.posterWrapFluid : styles.posterWrap}>
         {item.poster && !imgFail ? (
           <Image source={{ uri: item.poster }} style={styles.poster} onError={() => setImgFail(true)} />
         ) : (
@@ -92,7 +108,7 @@ function PosterCard({
         {item.title}
       </Text>
       <Text style={styles.cardSub} numberOfLines={1}>
-        {item.currentUpdate || item.year || ""}
+        {subText !== undefined ? subText : item.currentUpdate || item.year || ""}
       </Text>
     </Pressable>
   );
@@ -120,6 +136,7 @@ export default function App() {
   const [videoSources, setVideoSources] = useState<VideoSource[]>([]);
   const [liveSources, setLiveSources] = useState<LiveSource[]>([]);
   const [watchHistory, setWatchHistory] = useState<VideoItem[]>([]);
+  const [watchlist, setWatchlist] = useState<VideoItem[]>([]);
   const [recommendOn, setRecommendOn] = useState(true);
   const [adultFilter, setAdultFilter] = useState(true);
   const [hideAdultSource, setHideAdultSource] = useState(false);
@@ -135,17 +152,22 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(""), 2600);
   }, []);
 
+  // 卡片点按入口：批次 3 接详情页，本批先留空操作
+  const openItem = useCallback((_item: VideoItem) => {}, []);
+
   // 启动加载：声明、语言、源、历史、豆瓣与推荐设置
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setStorageFailHandler(() => showToast(tr(resolveLang("system"), "storageFullToast")));
-      const [disc, langV, vs, ls, hist, rec, ep, dt, tags] = await Promise.all([
+      const [disc, langV, vs, ls, hist, wl, sh, rec, ep, dt, tags] = await Promise.all([
         getItem(K_DISCLAIMER),
         getItem(LANG_STORAGE_KEY),
         loadJsonArray(K_VIDEO_SOURCES),
         loadJsonArray(K_LIVE_SOURCES),
         loadJsonArray(K_WATCH_HISTORY),
+        loadJsonArray(K_WATCHLIST),
+        loadJsonArray(K_SEARCH_HISTORY),
         getItem(K_RECOMMEND_SETTINGS),
         getItem(K_DOUBAN_ENDPOINT),
         getItem(K_DOUBAN_DISPLAY_TYPE),
@@ -161,6 +183,20 @@ export default function App() {
           (it: any) => it && typeof it === "object" && typeof it.id === "string" && (!DEMO_IDS.has(it.id) || typeof it.watchedAt === "number"),
         ),
       );
+      setWatchlist(
+        wl.filter((it: any) => it && typeof it === "object" && typeof it.id === "string" && !DEMO_IDS.has(it.id)),
+      );
+      // 搜索历史归一（兼容旧版纯字符串数组）：去重、封顶 50 条
+      const seenKw = new Set<string>();
+      const histNorm: { keyword: string; searchedAt: number }[] = [];
+      for (const x of sh) {
+        const kw = typeof x === "string" ? x.trim() : x && typeof x.keyword === "string" ? x.keyword.trim() : "";
+        if (!kw || seenKw.has(kw)) continue;
+        seenKw.add(kw);
+        histNorm.push({ keyword: kw, searchedAt: x && typeof x.searchedAt === "number" ? x.searchedAt : 0 });
+        if (histNorm.length >= 50) break;
+      }
+      setSearchHistory(histNorm);
       if (rec) {
         try {
           const p = JSON.parse(rec);
@@ -187,9 +223,11 @@ export default function App() {
     void safeSet(K_DISCLAIMER, "1");
   }, []);
 
-  // ---- 最新上映（默认源优先，失败自动回退） ----
+  // ---- 最新上映（默认源优先，失败自动回退）；同时记录实际数据源与分类表供分类页共用 ----
   const [sourceLatest, setSourceLatest] = useState<VideoItem[]>([]);
   const [sourceLatestState, setSourceLatestState] = useState<"idle" | "loading" | "ok" | "fail">("idle");
+  const [activeDataSourceId, setActiveDataSourceId] = useState<string | null>(null);
+  const [cmsClasses, setCmsClasses] = useState<any[]>([]);
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
@@ -198,6 +236,8 @@ export default function App() {
       .then((r) => {
         if (cancelled) return;
         setSourceLatest(r.items);
+        setCmsClasses(r.classes);
+        setActiveDataSourceId(r.source ? r.source.id : null);
         setSourceLatestState(r.items.length > 0 ? "ok" : "fail");
         if (r.fellBack && r.source) showToast(tf("srcFallback", { v0: r.source.name }));
       })
@@ -259,6 +299,239 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, liveSources]);
 
+  // ---- 分类页：按分类向 CMS 取数（?ac=videolist&t=，全部用 ?ac=list）；数据源与首页共用
+  // activeDataSource（首页取数成功后记录的源，含失败自动回退后的实际源），无匹配的分类名直接空态，不猜 id。
+  const [selectedCategory, setSelectedCategory] = useState("全部");
+  const [categoryItems, setCategoryItems] = useState<VideoItem[]>([]);
+  const [categoryState, setCategoryState] = useState<"idle" | "loading" | "ok" | "fail">("idle");
+  const [categoryRetryNonce, setCategoryRetryNonce] = useState(0);
+  const [categoryPage, setCategoryPage] = useState(1);
+  const [categoryPageCount, setCategoryPageCount] = useState(1);
+  const [categoryLoadingMore, setCategoryLoadingMore] = useState(false);
+
+  const categorySource = useCallback(
+    () => videoSources.find((x) => x.id === activeDataSourceId) || getDataSource(videoSources, adultFilter, hideAdultSource),
+    [videoSources, activeDataSourceId, adultFilter, hideAdultSource],
+  );
+  const fetchCategoryPage = useCallback(
+    (src: VideoSource, cat: string, pg: number): Promise<any> => {
+      const base = `${src.api.replace(/\/+$/, "")}/`;
+      if (cat === "全部") return fetchJson(`${base}?ac=list&pg=${pg}`);
+      const cls = cmsClasses.find((c: any) => c.type_name === cat);
+      if (!cls) return Promise.resolve(null);
+      return fetchJson(`${base}?ac=videolist&t=${encodeURIComponent(cls.type_id)}&pg=${pg}`);
+    },
+    [cmsClasses],
+  );
+  const categoryPageCountOf = (d: any, list: any[], pg: number) => {
+    const pc = typeof d?.pagecount === "number" ? d.pagecount : parseInt(String(d?.pagecount), 10);
+    if (pc > 0) return pc;
+    // 响应没给 pagecount 时：满页（CMS 默认 20 条/页）假定还有下一页，取到空页时自然停
+    return list.length >= 20 ? pg + 1 : pg;
+  };
+  useEffect(() => {
+    if (tab !== "category") {
+      setCategoryItems([]);
+      setCategoryState("idle");
+      return;
+    }
+    const src = categorySource();
+    if (!src) {
+      setCategoryItems([]);
+      setCategoryState("idle");
+      return;
+    }
+    if (selectedCategory !== "全部" && !cmsClasses.some((c: any) => c.type_name === selectedCategory)) {
+      setCategoryItems([]);
+      setCategoryState("ok");
+      return;
+    }
+    let cancelled = false;
+    setCategoryState("loading");
+    setCategoryPage(1);
+    fetchCategoryPage(src, selectedCategory, 1)
+      .then((d) => {
+        if (cancelled) return;
+        const list = Array.isArray(d?.list) ? d.list : [];
+        setCategoryItems(list.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")));
+        setCategoryPageCount(categoryPageCountOf(d, list, 1));
+        setCategoryState("ok");
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCategoryItems([]);
+          setCategoryState("fail");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, selectedCategory, videoSources, adultFilter, hideAdultSource, cmsClasses, categoryRetryNonce, activeDataSourceId]);
+  // 分类分页加载：取下一页追加（按 id 去重，避免源站翻页重复）
+  const loadMoreCategory = useCallback(() => {
+    const src = categorySource();
+    if (!src || categoryLoadingMore || categoryPage >= categoryPageCount) return;
+    const nextPage = categoryPage + 1;
+    setCategoryLoadingMore(true);
+    fetchCategoryPage(src, selectedCategory, nextPage)
+      .then((d) => {
+        const list = Array.isArray(d?.list) ? d.list : [];
+        const mapped = list.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
+        setCategoryItems((prev) => {
+          const seen = new Set(prev.map((i) => i.id));
+          return [...prev, ...mapped.filter((i: any) => !seen.has(i.id))];
+        });
+        setCategoryPage(nextPage);
+        setCategoryPageCount(categoryPageCountOf(d, list, nextPage));
+      })
+      .catch(() => {
+        showToast(t("loadFailedRetryLater"));
+      })
+      .finally(() => setCategoryLoadingMore(false));
+  }, [categorySource, categoryLoadingMore, categoryPage, categoryPageCount, fetchCategoryPage, selectedCategory, showToast, t]);
+
+  // ---- 搜索（批次 2） ----
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sourceSearchResults, setSourceSearchResults] = useState<VideoItem[]>([]);
+  const [searchSourceCount, setSearchSourceCount] = useState(0);
+  const [searchAllFailed, setSearchAllFailed] = useState(false);
+  const [searchRetryNonce, setSearchRetryNonce] = useState(0);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchProgress, setSearchProgress] = useState({ done: 0, total: 0 });
+  const searchSeqRef = useRef(0);
+  const [searchHistory, setSearchHistory] = useState<{ keyword: string; searchedAt: number }[]>([]);
+
+  const recordSearch = useCallback((q: string) => {
+    const query = q.trim();
+    if (!query) return;
+    setSearchHistory((prev) => {
+      // 同关键词不重复：移到最前并更新 searchedAt（秒）；最多保留 50 条
+      const next = [{ keyword: query, searchedAt: Math.floor(Date.now() / 1000) }, ...prev.filter((x) => x.keyword !== query)].slice(0, 50);
+      void safeSet(K_SEARCH_HISTORY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+  const deleteSearchHistoryItem = useCallback((keyword: string) => {
+    setSearchHistory((prev) => {
+      const next = prev.filter((x) => x.keyword !== keyword);
+      void safeSet(K_SEARCH_HISTORY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+  const clearSearchHistory = useCallback(() => {
+    setSearchHistory([]);
+    void removeItem(K_SEARCH_HISTORY);
+  }, []);
+
+  const openSearch = useCallback(() => setShowSearch(true), []);
+  const closeSearch = useCallback(() => {
+    setShowSearch(false);
+    setSearchQuery("");
+  }, []);
+
+  // 源站搜索：输入后防抖 500ms，向所有启用源并行发 ac=videolist&wd=，按片名+年份去重合并；
+  // 相关性排序：标题精确匹配 > 前缀匹配 > 其余；竞态守卫：旧请求结果不覆盖新查询（searchSeqRef）。
+  useEffect(() => {
+    const seq = ++searchSeqRef.current;
+    const q = searchQuery.trim();
+    setSearchAllFailed(false);
+    if (!q) {
+      setSourceSearchResults([]);
+      setSearchSourceCount(0);
+      setSearchLoading(false);
+      return;
+    }
+    const pool = videoSources.filter((s) => s.enabled && !((adultFilter || hideAdultSource) && s.isAdult));
+    if (pool.length === 0) {
+      setSourceSearchResults([]);
+      setSearchSourceCount(0);
+      setSearchLoading(false);
+      return;
+    }
+    const ordered = [...pool].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
+    const searchTimer = setTimeout(() => {
+      setSearchLoading(true);
+      setSearchProgress({ done: 0, total: ordered.length });
+      Promise.allSettled(
+        ordered.map((s) =>
+          fetchJson(`${s.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(q)}`)
+            .then((d) => (Array.isArray(d?.list) ? d.list : []).slice(0, 9).map((v: any) => mapCmsVod(v, s.name, s.api, s.detailUrl || "")))
+            .finally(() => {
+              if (seq === searchSeqRef.current) setSearchProgress((pr) => ({ ...pr, done: pr.done + 1 }));
+            }),
+        ),
+      )
+        .then((settled) => {
+          if (seq !== searchSeqRef.current) return;
+          const seenKeys = new Set<string>();
+          const seenTitles = new Set<string>();
+          const seenIds = new Set<string>();
+          const merged: any[] = [];
+          const srcCounts = new Map<string, number>();
+          let contributing = 0;
+          settled.forEach((r) => {
+            if (r.status !== "fulfilled" || r.value.length === 0) return;
+            contributing += 1;
+            r.value.forEach((it: any) => {
+              // 去重键 = 片名 + 年份：同名不同年（翻拍/新版）不误合并；无年份时按片名去重
+              const t2 = (it.title || "").trim().toLowerCase();
+              const y = (it.year || "").trim();
+              if (!t2) return;
+              const key2 = y ? `${t2}|${y}` : t2;
+              srcCounts.set(key2, (srcCounts.get(key2) || 0) + 1);
+              if (y ? seenKeys.has(`${t2}|${y}`) : seenTitles.has(t2)) return;
+              seenKeys.add(`${t2}|${y}`);
+              seenTitles.add(t2);
+              if (seenIds.has(it.id)) it.id = `${it.id}@${it.cmsSourceName || ""}`;
+              seenIds.add(it.id);
+              merged.push(it);
+            });
+          });
+          if (settled.length > 0 && settled.every((r) => r.status === "rejected")) {
+            setSearchAllFailed(true);
+            showToast(t("searchFailed"));
+          }
+          const qNorm = q.trim().toLowerCase();
+          const relTier = (title: string) => {
+            const x = (title || "").toLowerCase();
+            return x === qNorm ? 0 : x.startsWith(qNorm) ? 1 : 2;
+          };
+          merged.forEach((it: any) => {
+            const t3 = (it.title || "").trim().toLowerCase();
+            const y3 = (it.year || "").trim();
+            it.srcCount = srcCounts.get(y3 ? `${t3}|${y3}` : t3) || 1;
+          });
+          merged.sort((a: any, b: any) => relTier(a.title) - relTier(b.title));
+          setSourceSearchResults(merged.slice(0, 18));
+          setSearchSourceCount(contributing);
+          setSearchLoading(false);
+        })
+        .catch(() => {
+          if (seq !== searchSeqRef.current) return;
+          setSourceSearchResults([]);
+          setSearchSourceCount(0);
+          setSearchLoading(false);
+        });
+    }, 500);
+    return () => clearTimeout(searchTimer);
+  }, [searchQuery, videoSources, adultFilter, hideAdultSource, searchRetryNonce, showToast, t]);
+
+  // 搜索页本地结果：已在本地的数据（观看历史 + 追剧 + 最新上映）里按标题匹配，
+  // 与源站结果按 id 去重后单独成行展示
+  const searchLocalResults = (() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const remoteIds = new Set(sourceSearchResults.map((i) => i.id));
+    const seen = new Set<string>();
+    return [...watchHistory, ...watchlist, ...sourceLatest].filter((item) => {
+      if (!item || typeof item.id !== "string" || seen.has(item.id) || remoteIds.has(item.id)) return false;
+      seen.add(item.id);
+      return (item.title || "").toLowerCase().includes(q);
+    });
+  })();
+
   // ---- 首页派生数据 ----
   const unfinishedWatching = watchHistory.filter((i) => (i.progress || 0) > 0 && (i.progress || 0) < 100);
   const latestRowItems = (() => {
@@ -303,7 +576,7 @@ export default function App() {
             <SectionTitle title={t("homeContinue")} color={C.blue} />
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
               {unfinishedWatching.map((item) => (
-                <PosterCard key={item.id} item={item} showProgress />
+                <PosterCard key={item.id} item={item} showProgress onPress={() => openItem(item)} />
               ))}
             </ScrollView>
           </View>
@@ -311,7 +584,14 @@ export default function App() {
 
         {heroItem ? (
           <View>
-            <Pressable style={styles.heroCard} accessibilityLabel={heroItem.title}>
+            <Pressable
+              style={styles.heroCard}
+              accessibilityLabel={heroItem.title}
+              onPress={() => {
+                setSearchQuery(heroItem.title);
+                openSearch();
+              }}
+            >
               {heroItem.poster ? <Image source={{ uri: heroItem.poster }} style={styles.heroImg} /> : <View style={[styles.heroImg, styles.posterFallback]} />}
               <View style={styles.heroShade}>
                 <Text style={styles.heroLabel}>{t("doubanHeroLabel")}</Text>
@@ -334,7 +614,7 @@ export default function App() {
           ) : (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
               {latestRowItems.map((item) => (
-                <PosterCard key={item.id} item={item} />
+                <PosterCard key={item.id} item={item} onPress={() => openItem(item)} />
               ))}
             </ScrollView>
           )}
@@ -350,7 +630,7 @@ export default function App() {
             ) : (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
                 {doubanItems.map((item) => (
-                  <PosterCard key={item.id} item={item} />
+                  <PosterCard key={item.id} item={item} onPress={() => openItem(item)} />
                 ))}
               </ScrollView>
             )}
@@ -400,6 +680,182 @@ export default function App() {
     );
   };
 
+  const renderCategory = () => {
+    const classNames = [...new Set((cmsClasses || []).map((c: any) => String(c.type_name || "").trim()).filter(Boolean))];
+    const categoryList =
+      classNames.length === 0
+        ? PINNED_CATS
+        : [...PINNED_CATS.filter((k) => k === "全部" || classNames.includes(k)), ...classNames.filter((n) => !PINNED_CATS.includes(n))];
+
+    return (
+      <CategoryBody
+        lang={lang}
+        t={t}
+        categoryList={categoryList}
+        selectedCategory={selectedCategory}
+        setSelectedCategory={setSelectedCategory}
+        items={categoryItems}
+        state={categoryState}
+        onRetry={() => setCategoryRetryNonce((n) => n + 1)}
+        onGoConfig={() => setTab("profile")}
+        hasMore={categoryPage < categoryPageCount}
+        loadingMore={categoryLoadingMore}
+        onLoadMore={loadMoreCategory}
+        onOpen={openItem}
+      />
+    );
+  };
+
+  const renderSearch = () => {
+    const q = searchQuery.trim();
+    const loadingLine = (
+      <Text style={styles.searchLoading}>
+        {t("loadingText")}
+        {searchProgress.total > 1 ? tf("searchProgressText", { v0: searchProgress.done, v1: searchProgress.total }) : ""}
+      </Text>
+    );
+    if (q === "") {
+      // 发现面板：真实热搜（豆瓣热门标题前 8，无数据时整区隐藏）+ 搜索历史
+      if (searchHistory.length === 0 && doubanItems.length === 0) return <View style={styles.flex} />;
+      return (
+        <ScrollView style={styles.flex} contentContainerStyle={styles.searchPanel} keyboardShouldPersistTaps="handled">
+          {doubanItems.length > 0 ? (
+            <View style={styles.searchPanelSection}>
+              <Text style={styles.searchPanelTitle}>{t("hotSearch")}</Text>
+              <View style={styles.searchChipWrap}>
+                {doubanItems.slice(0, 8).map((it) => (
+                  <Pressable key={it.id} style={styles.searchChip} onPress={() => setSearchQuery(it.title)} accessibilityLabel={it.title}>
+                    <Text style={styles.searchChipText}>{it.title}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+          ) : null}
+          {searchHistory.length > 0 ? (
+            <View style={styles.searchPanelSection}>
+              <View style={styles.searchPanelHead}>
+                <Text style={styles.searchPanelTitle}>{t("searchHistory")}</Text>
+                <Pressable onPress={clearSearchHistory} accessibilityLabel={t("clear")}>
+                  <Text style={styles.searchClearBtn}>🗑 {t("clear")}</Text>
+                </Pressable>
+              </View>
+              <View style={styles.searchChipWrap}>
+                {searchHistory.map((h) => (
+                  <View key={h.keyword} style={styles.searchChipHistory}>
+                    <Pressable onPress={() => setSearchQuery(h.keyword)} accessibilityLabel={h.keyword}>
+                      <Text style={styles.searchChipText}>
+                        {h.keyword}
+                        {formatHistTime(lang, h.searchedAt) ? <Text style={styles.searchChipTime}> {formatHistTime(lang, h.searchedAt)}</Text> : null}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => deleteSearchHistoryItem(h.keyword)}
+                      accessibilityLabel={tf("ariaDelete", { v0: h.keyword })}
+                      style={styles.searchChipDel}
+                    >
+                      <Text style={styles.searchChipDelText}>✕</Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
+            </View>
+          ) : null}
+        </ScrollView>
+      );
+    }
+    const total = searchLocalResults.length + sourceSearchResults.length;
+    return (
+      <ScrollView style={styles.flex} contentContainerStyle={styles.searchResultsContent} keyboardShouldPersistTaps="handled">
+        {!(searchLocalResults.length === 0 && sourceSearchResults.length > 0) ? (
+          <View style={styles.searchResultsHead}>
+            <Text style={styles.searchResultsTitle}>
+              {t("searchResultsFor")}
+              <Text style={styles.searchResultsQuery}>“{searchQuery}”</Text>
+            </Text>
+            <Text style={styles.searchResultsCount}>
+              {total} {t("resultCount")}
+            </Text>
+          </View>
+        ) : null}
+
+        {total === 0 ? (
+          searchLoading ? (
+            loadingLine
+          ) : (
+            <View style={styles.searchEmpty}>
+              <View style={styles.searchEmptyMark}>
+                <Text style={styles.searchEmptyMarkText}>⌕</Text>
+              </View>
+              <Text style={styles.searchEmptyTitle}>{searchAllFailed ? t("searchUnavailable") : t("noResults")}</Text>
+              <Text style={styles.searchEmptyDesc}>{searchAllFailed ? t("searchUnavailableHint") : t("tryAnotherKeyword")}</Text>
+              {searchAllFailed ? (
+                <Pressable style={styles.primaryBtn} onPress={() => setSearchRetryNonce((n) => n + 1)}>
+                  <Text style={styles.primaryBtnText}>{t("retrySearch")}</Text>
+                </Pressable>
+              ) : (
+                <Pressable style={styles.secondaryBtn} onPress={() => setSearchQuery("")}>
+                  <Text style={styles.secondaryBtnText}>{t("changeKeyword")}</Text>
+                </Pressable>
+              )}
+              <Pressable
+                style={styles.primaryBtn}
+                onPress={() => {
+                  closeSearch();
+                  setTab("profile");
+                }}
+              >
+                <Text style={styles.primaryBtnText}>{t("emptyBtn")}</Text>
+              </Pressable>
+            </View>
+          )
+        ) : (
+          <>
+            {searchLocalResults.length > 0 ? (
+              <View style={styles.gridWrap}>
+                {searchLocalResults.map((item) => (
+                  <View key={item.id} style={styles.gridCell}>
+                    <PosterCard item={item} fluid onPress={() => openItem(item)} />
+                  </View>
+                ))}
+              </View>
+            ) : null}
+            {searchLoading && sourceSearchResults.length === 0 ? loadingLine : null}
+            {sourceSearchResults.length > 0 ? (
+              <View>
+                <View style={styles.searchResultsHead}>
+                  <Text style={styles.searchResultsTitle}>
+                    {tf("cmsResultsHead", {
+                      v0: searchSourceCount > 1 ? tf("cmsSourceCount", { v0: searchSourceCount }) : getDataSource(videoSources, adultFilter, hideAdultSource)?.name || "",
+                    })}
+                  </Text>
+                  <Text style={styles.searchResultsCount}>
+                    {sourceSearchResults.length} {t("resultCount")}
+                  </Text>
+                </View>
+                <View style={styles.gridWrap}>
+                  {sourceSearchResults.map((item) => (
+                    <View key={item.id} style={styles.gridCell}>
+                      <PosterCard
+                        item={item}
+                        fluid
+                        subText={
+                          (item as any).srcCount > 1
+                            ? tf("srcCountWithSuffix", { v0: (item as any).srcCount, v1: item.year ? ` · ${item.year}` : "" })
+                            : item.year || ""
+                        }
+                        onPress={() => openItem(item)}
+                      />
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+          </>
+        )}
+      </ScrollView>
+    );
+  };
+
   const tabs: Array<{ id: TabId; label: string; icon: string }> = [
     { id: "home", label: t("navHome"), icon: "⌂" },
     { id: "category", label: t("navCategory"), icon: "▦" },
@@ -425,7 +881,38 @@ export default function App() {
   return (
     <SafeAreaView style={styles.root}>
       <StatusBar barStyle="light-content" />
-      {tab === "home" ? (
+      {showSearch ? (
+        <>
+          <View style={styles.searchBarRow}>
+            <Pressable style={styles.searchBack} onPress={closeSearch} accessibilityLabel={t("back")}>
+              <Text style={styles.searchBackText}>←</Text>
+            </Pressable>
+            <View style={styles.searchField}>
+              <Text style={styles.searchFieldIcon}>⌕</Text>
+              <TextInput
+                style={styles.searchInput}
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                onBlur={() => {
+                  if (searchQuery.trim()) recordSearch(searchQuery);
+                }}
+                onSubmitEditing={() => recordSearch(searchQuery)}
+                placeholder={t("searchPlaceholder")}
+                placeholderTextColor={C.muted}
+                accessibilityLabel={t("searchPlaceholder")}
+                autoFocus
+                returnKeyType="search"
+              />
+              {searchQuery ? (
+                <Pressable onPress={() => setSearchQuery("")} accessibilityLabel={t("clearSearch")} style={styles.searchClearX}>
+                  <Text style={styles.searchClearXText}>✕</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+          {renderSearch()}
+        </>
+      ) : tab === "home" || tab === "category" ? (
         <>
           <View style={styles.header}>
             <Text style={styles.logo}>
@@ -435,10 +922,10 @@ export default function App() {
               <Text style={styles.bellText}>🔔</Text>
             </Pressable>
           </View>
-          <Pressable style={styles.searchEntry} accessibilityLabel={t("searchPlaceholder")}>
+          <Pressable style={styles.searchEntry} accessibilityLabel={t("searchPlaceholder")} onPress={openSearch}>
             <Text style={styles.searchEntryText}>⌕ {t("searchPlaceholder")}</Text>
           </Pressable>
-          {renderHome()}
+          {tab === "home" ? renderHome() : renderCategory()}
         </>
       ) : (
         <View style={[styles.flex, styles.placeholderWrap]}>
@@ -448,7 +935,15 @@ export default function App() {
 
       <View style={styles.tabBar}>
         {tabs.map((x) => (
-          <Pressable key={x.id} style={styles.tabItem} onPress={() => setTab(x.id)} accessibilityLabel={x.label}>
+          <Pressable
+            key={x.id}
+            style={styles.tabItem}
+            onPress={() => {
+              setShowSearch(false);
+              setTab(x.id);
+            }}
+            accessibilityLabel={x.label}
+          >
             <Text style={[styles.tabIcon, tab === x.id ? styles.tabActive : null]}>{x.icon}</Text>
             <Text style={[styles.tabLabel, tab === x.id ? styles.tabActive : null]}>{x.label}</Text>
           </Pressable>
@@ -487,6 +982,183 @@ export default function App() {
   );
 }
 
+// ---------------------------------------------------------------------------
+// 分类页（移植自 luna-prototype CategoryPage）：chips 读源站分类表（固定六个置顶，
+// 源站有时才显示，源站其他分类跟在后面；分类表未取到时回落固定六个）；
+// 题材/年份/地区筛选从当前列表聚合、本地 AND 组合（苹果 CMS 标准无筛选参数）；
+// 筛选空状态与分类空状态区分；卡片副行：无筛选时集数或年份，有筛选时「年份 · 地区」。
+// ---------------------------------------------------------------------------
+function CategoryBody({
+  lang,
+  t,
+  categoryList,
+  selectedCategory,
+  setSelectedCategory,
+  items: cmsItems,
+  state: cmsState,
+  onRetry,
+  onGoConfig,
+  hasMore,
+  loadingMore,
+  onLoadMore,
+  onOpen,
+}: {
+  lang: LangCode;
+  t: (key: string) => string;
+  categoryList: string[];
+  selectedCategory: string;
+  setSelectedCategory: (c: string) => void;
+  items: VideoItem[];
+  state: "idle" | "loading" | "ok" | "fail";
+  onRetry: () => void;
+  onGoConfig: () => void;
+  hasMore: boolean;
+  loadingMore: boolean;
+  onLoadMore: () => void;
+  onOpen: (item: VideoItem) => void;
+}) {
+  const [yearFilter, setYearFilter] = useState("");
+  const [areaFilter, setAreaFilter] = useState("");
+  const [genreFilter, setGenreFilter] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterYears = [...new Set((cmsItems || []).map((i) => String(i.year || "").trim()).filter(Boolean))].sort().reverse();
+  const filterAreas = [...new Set((cmsItems || []).map((i) => String(i.area || "").trim()).filter(Boolean))].sort();
+  const filterGenres = [...new Set((cmsItems || []).flatMap((i) => (Array.isArray(i.genre) ? i.genre : [])))].sort();
+  const effYear = filterYears.includes(yearFilter) ? yearFilter : "";
+  const effArea = filterAreas.includes(areaFilter) ? areaFilter : "";
+  const effGenre = filterGenres.includes(genreFilter) ? genreFilter : "";
+  const activeFilterCount = (effYear ? 1 : 0) + (effArea ? 1 : 0) + (effGenre ? 1 : 0);
+  const hasAnyFilter = activeFilterCount > 0;
+  const showFilterRows = filtersOpen || hasAnyFilter;
+  const hasFilterOptions = filterYears.length >= 2 || filterAreas.length >= 2 || filterGenres.length >= 2;
+
+  let items = cmsItems || [];
+  if (effYear) items = items.filter((i) => String(i.year || "") === effYear);
+  if (effArea) items = items.filter((i) => String(i.area || "") === effArea);
+  if (effGenre) items = items.filter((i) => (Array.isArray(i.genre) ? i.genre : []).includes(effGenre));
+
+  const filterRow = (label: string, values: string[], eff: string, set: (v: string) => void) => (
+    <View style={styles.filterRow}>
+      <Text style={styles.filterRowLabel}>{label}</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRowInner}>
+        {["", ...values].map((v) => (
+          <Pressable
+            key={v || "all"}
+            style={[styles.chip, eff === v ? styles.chipActive : null]}
+            onPress={() => set(v)}
+            accessibilityLabel={v || catLabel(lang, "全部")}
+          >
+            <Text style={[styles.chipText, eff === v ? styles.chipTextActive : null]}>{v || catLabel(lang, "全部")}</Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+    </View>
+  );
+
+  const header = (
+    <View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+        {categoryList.map((key) => (
+          <Pressable
+            key={key}
+            style={[styles.chip, selectedCategory === key ? styles.chipActive : null]}
+            onPress={() => setSelectedCategory(key)}
+            accessibilityLabel={catLabel(lang, key)}
+          >
+            <Text style={[styles.chipText, selectedCategory === key ? styles.chipTextActive : null]}>{catLabel(lang, key)}</Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+      <View style={styles.categoryHead}>
+        <Text style={styles.categoryName}>{catLabel(lang, selectedCategory)}</Text>
+        {hasFilterOptions ? (
+          <Pressable
+            style={[styles.filterToggle, filtersOpen || hasAnyFilter ? styles.filterToggleActive : null]}
+            onPress={() => setFiltersOpen((v) => !v)}
+            accessibilityLabel={t("filterToggle")}
+            accessibilityState={{ expanded: filtersOpen }}
+          >
+            <Text style={styles.filterToggleText}>
+              {t("filterToggle")}
+              {activeFilterCount > 0 ? ` · ${activeFilterCount}` : ""}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {showFilterRows && filterGenres.length >= 2 ? filterRow(t("filterGenre"), filterGenres, effGenre, setGenreFilter) : null}
+      {showFilterRows && filterYears.length >= 2 ? filterRow(t("filterYear"), filterYears, effYear, setYearFilter) : null}
+      {showFilterRows && filterAreas.length >= 2 ? filterRow(t("filterArea"), filterAreas, effArea, setAreaFilter) : null}
+      {filtersOpen && hasFilterOptions ? <Text style={styles.filterScopeNote}>{t("filterScopeNote")}</Text> : null}
+    </View>
+  );
+
+  const emptyView =
+    cmsState === "loading" ? (
+      <Text style={styles.categoryLoading}>{t("loadingText")}</Text>
+    ) : cmsState === "fail" ? (
+      <Pressable style={styles.retryBar} onPress={onRetry}>
+        <Text style={styles.retryBarText}>↻ {t("loadFailRetry")}</Text>
+      </Pressable>
+    ) : hasAnyFilter ? (
+      <View style={styles.categoryEmpty}>
+        <Text style={styles.categoryEmptyIcon}>▦</Text>
+        <Text style={styles.categoryEmptyText}>{t("filterEmpty")}</Text>
+        <Pressable
+          style={styles.primaryBtn}
+          onPress={() => {
+            setYearFilter("");
+            setAreaFilter("");
+            setGenreFilter("");
+          }}
+        >
+          <Text style={styles.primaryBtnText}>{t("clearFilters")}</Text>
+        </Pressable>
+      </View>
+    ) : (
+      <View style={styles.categoryEmpty}>
+        <Text style={styles.categoryEmptyIcon}>▦</Text>
+        <Text style={styles.categoryEmptyText}>{t("emptyCategory")}</Text>
+        <Pressable style={styles.primaryBtn} onPress={onGoConfig}>
+          <Text style={styles.primaryBtnText}>{t("emptyBtn")}</Text>
+        </Pressable>
+      </View>
+    );
+
+  return (
+    <FlatList
+      style={styles.flex}
+      data={cmsState === "ok" ? items : []}
+      keyExtractor={(item) => `cat-${item.id}`}
+      numColumns={3}
+      columnWrapperStyle={styles.gridRow}
+      contentContainerStyle={styles.categoryContent}
+      ListHeaderComponent={header}
+      ListEmptyComponent={emptyView}
+      ListFooterComponent={
+        cmsState === "ok" && items.length > 0 && hasMore ? (
+          <Pressable style={styles.loadMoreBtn} onPress={onLoadMore} disabled={loadingMore}>
+            <Text style={styles.loadMoreText}>{loadingMore ? t("loadingText") : t("loadMore")}</Text>
+          </Pressable>
+        ) : undefined
+      }
+      renderItem={({ item }) => (
+        <PosterCard
+          item={item}
+          fluid
+          subText={
+            hasAnyFilter
+              ? [item.year, item.area].filter(Boolean).join(" · ") || item.currentUpdate || ""
+              : (item.currentUpdate || "").includes("集")
+                ? item.currentUpdate
+                : item.year || item.currentUpdate || ""
+          }
+          onPress={() => onOpen(item)}
+        />
+      )}
+    />
+  );
+}
+
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
   flex: { flex: 1 },
@@ -516,7 +1188,9 @@ const styles = StyleSheet.create({
   sectionTitle: { color: C.text, fontSize: 16, fontWeight: "600" },
   rowContent: { paddingHorizontal: 16, gap: 10, flexDirection: "row" },
   card: { width: 112 },
+  cardFluid: { flex: 1 },
   posterWrap: { width: 112, height: 168, borderRadius: 10, overflow: "hidden", backgroundColor: C.surface2 },
+  posterWrapFluid: { width: "100%", aspectRatio: 2 / 3, borderRadius: 10, overflow: "hidden", backgroundColor: C.surface2 },
   poster: { width: "100%", height: "100%" },
   posterFallback: { alignItems: "center", justifyContent: "center", backgroundColor: C.surface2 },
   posterFallbackText: { color: C.purpleBright, fontSize: 24 },
@@ -532,6 +1206,7 @@ const styles = StyleSheet.create({
   heroTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "600", marginTop: 2 },
   retryText: { color: C.muted, fontSize: 13, paddingHorizontal: 16 },
   chipRow: { paddingHorizontal: 16, gap: 8, flexDirection: "row", marginBottom: 10 },
+  chipRowInner: { gap: 8, flexDirection: "row", paddingRight: 16 },
   chip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
   chipActive: { backgroundColor: C.purple },
   chipText: { color: C.text2, fontSize: 13 },
@@ -558,6 +1233,8 @@ const styles = StyleSheet.create({
   emptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
   primaryBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center" },
   primaryBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  secondaryBtn: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center" },
+  secondaryBtnText: { color: C.text2, fontSize: 14, fontWeight: "600" },
   tabBar: {
     flexDirection: "row",
     borderTopWidth: 1,
@@ -589,4 +1266,111 @@ const styles = StyleSheet.create({
   modalText: { color: C.text2, fontSize: 13, lineHeight: 20, marginBottom: 8 },
   modalActions: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 8 },
   modalExit: { color: C.muted, fontSize: 14, padding: 8 },
+  // ---- 分类页 ----
+  categoryContent: { paddingBottom: 24 },
+  categoryHead: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    marginTop: 6,
+    marginBottom: 10,
+  },
+  categoryName: { color: C.text, fontSize: 16, fontWeight: "600" },
+  filterToggle: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
+  filterToggleActive: { backgroundColor: C.purple },
+  filterToggleText: { color: C.text2, fontSize: 13 },
+  filterRow: { flexDirection: "row", alignItems: "center", paddingLeft: 16, marginBottom: 8 },
+  filterRowLabel: { color: C.muted, fontSize: 13, marginRight: 8 },
+  filterScopeNote: { color: C.muted, fontSize: 12, paddingHorizontal: 16, marginBottom: 8 },
+  gridRow: { paddingHorizontal: 16, gap: 10, marginBottom: 14 },
+  categoryLoading: { color: C.muted, fontSize: 14, textAlign: "center", marginTop: 48 },
+  retryBar: {
+    marginHorizontal: 16,
+    marginTop: 48,
+    backgroundColor: C.surface2,
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: "center",
+  },
+  retryBarText: { color: C.text2, fontSize: 14 },
+  categoryEmpty: { alignItems: "center", marginTop: 64, paddingHorizontal: 32 },
+  categoryEmptyIcon: { color: C.muted, fontSize: 36, marginBottom: 12 },
+  categoryEmptyText: { color: C.muted, fontSize: 14, textAlign: "center" },
+  loadMoreBtn: {
+    marginHorizontal: 16,
+    marginTop: 4,
+    backgroundColor: C.surface2,
+    borderRadius: 999,
+    paddingVertical: 12,
+    alignItems: "center",
+    minHeight: 44,
+    justifyContent: "center",
+  },
+  loadMoreText: { color: C.text2, fontSize: 14 },
+  // ---- 搜索页 ----
+  searchBarRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingTop: 8, paddingBottom: 4 },
+  searchBack: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  searchBackText: { color: C.text, fontSize: 20 },
+  searchField: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: C.surface2,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    marginRight: 8,
+  },
+  searchFieldIcon: { color: C.muted, fontSize: 15, marginRight: 6 },
+  searchInput: { flex: 1, color: C.text, fontSize: 15, paddingVertical: 10 },
+  searchClearX: { width: 32, height: 32, alignItems: "center", justifyContent: "center" },
+  searchClearXText: { color: C.muted, fontSize: 13 },
+  searchPanel: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 24 },
+  searchPanelSection: { marginBottom: 20 },
+  searchPanelHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  searchPanelTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
+  searchClearBtn: { color: C.muted, fontSize: 13 },
+  searchChipWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  searchChip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7 },
+  searchChipHistory: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: C.surface2,
+    borderRadius: 999,
+    paddingLeft: 12,
+    paddingRight: 4,
+    paddingVertical: 4,
+  },
+  searchChipText: { color: C.text2, fontSize: 13 },
+  searchChipTime: { color: C.muted, fontSize: 11 },
+  searchChipDel: { width: 28, height: 28, alignItems: "center", justifyContent: "center" },
+  searchChipDelText: { color: C.muted, fontSize: 11 },
+  searchResultsContent: { paddingBottom: 24 },
+  searchResultsHead: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    marginTop: 14,
+    marginBottom: 10,
+  },
+  searchResultsTitle: { color: C.text, fontSize: 15, fontWeight: "600", flex: 1 },
+  searchResultsQuery: { color: C.purpleBright },
+  searchResultsCount: { color: C.muted, fontSize: 12 },
+  searchLoading: { color: C.muted, fontSize: 14, textAlign: "center", marginTop: 48 },
+  searchEmpty: { alignItems: "center", marginTop: 64, paddingHorizontal: 32 },
+  searchEmptyMark: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: C.surface2,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 16,
+  },
+  searchEmptyMarkText: { color: C.muted, fontSize: 30 },
+  searchEmptyTitle: { color: C.text, fontSize: 16, fontWeight: "600", textAlign: "center" },
+  searchEmptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
+  gridWrap: { flexDirection: "row", flexWrap: "wrap", paddingHorizontal: 11 },
+  gridCell: { width: "33.333%", paddingHorizontal: 5, marginBottom: 14 },
 });
