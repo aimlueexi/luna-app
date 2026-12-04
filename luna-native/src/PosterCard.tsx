@@ -1,17 +1,10 @@
 // 海报卡片（首页/分类/搜索/详情相关推荐/播放器相关推荐共用）：
 // 点按开详情；继续观看行带进度条；无海报/加载失败时渐变占位。
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import type { VideoItem } from "./data";
-
-const C = {
-  surface2: "#1E293B",
-  text: "#F1F5F9",
-  muted: "#94A3B8",
-  purple: "#7A3BFF",
-  purpleBright: "#9D6BFF",
-};
+import { useThemeTokens, type ThemeTokens } from "./theme";
 
 export function PosterCard({
   item,
@@ -26,6 +19,8 @@ export function PosterCard({
   fluid?: boolean;
   onPress?: () => void;
 }) {
+  const C = useThemeTokens();
+  const styles = useMemo(() => makeStyles(C), [C]);
   const [imgFail, setImgFail] = useState(false);
   const progress = typeof item.progress === "number" ? Math.min(100, Math.max(0, item.progress)) : 0;
   return (
@@ -54,7 +49,8 @@ export function PosterCard({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (C: ThemeTokens) =>
+  StyleSheet.create({
   card: { width: 112 },
   cardFluid: { flex: 1 },
   posterWrap: { width: 112, height: 168, borderRadius: 10, overflow: "hidden", backgroundColor: C.surface2 },

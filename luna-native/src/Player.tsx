@@ -4,7 +4,7 @@
 // 直播模式、历史写入与续播、外挂字幕覆盖层（.srt 经 srtToVtt 转码后自渲染）。
 // 移植自 luna-prototype 播放器（hls.js 部分由 expo-video 原生 HLS 对应）。
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { isPictureInPictureSupported, useVideoPlayer, VideoView } from "expo-video";
 import {
@@ -25,17 +25,8 @@ import { PosterCard } from "./PosterCard";
 import { fastestOtherSource, type ProbeResult } from "./probe";
 import { Sheet } from "./Sheet";
 import { SourcesSheetBody } from "./SourcesSheet";
+import { useThemeTokens, type ThemeTokens } from "./theme";
 
-const C = {
-  bg: "#000000",
-  surface: "#0F172A",
-  surface2: "#1E293B",
-  text: "#F1F5F9",
-  text2: "#CBD5E1",
-  muted: "#94A3B8",
-  purple: "#7A3BFF",
-  purpleBright: "#9D6BFF",
-};
 
 // 首次打开播放器的手势提示：每个 App 会话只弹一次（与原型一致）
 let sessionHintShown = false;
@@ -104,6 +95,8 @@ export function PlayerPage({
   onQosEvent?: (kind: "start" | "buffer" | "error", ms?: number) => void;
   showToast: (msg: string) => void;
 }) {
+  const C = useThemeTokens();
+  const styles = useMemo(() => makeStyles(C), [C]);
   const player = useVideoPlayer(null, (p: any) => {
     p.timeUpdateEventInterval = 0.5;
   });
@@ -752,7 +745,7 @@ export function PlayerPage({
         />
         {/* 亮度遮罩（RN 无系统亮度 API：<1 黑色遮罩、>1 白色提亮近似） */}
         {brightness < 1 ? <View pointerEvents="none" style={[styles.brightnessMask, { backgroundColor: "#000000", opacity: (1 - brightness) * 0.7 }]} /> : null}
-        {brightness > 1 ? <View pointerEvents="none" style={[styles.brightnessMask, { backgroundColor: "#FFFFFF", opacity: (brightness - 1) * 0.25 }]} /> : null}
+        {brightness > 1 ? <View pointerEvents="none" style={[styles.brightnessMask, { backgroundColor: C.onPurple, opacity: (brightness - 1) * 0.25 }]} /> : null}
 
         {/* 外挂字幕覆盖层 */}
         {activeCue ? (
@@ -821,7 +814,7 @@ export function PlayerPage({
         {/* 加载中：转圈 + 正在缓冲 + 已缓冲秒数；慢缓冲提示换源 */}
         {((!hasFrame && isPlaying) || buffering) && !locked && !error ? (
           <View style={styles.bufferingWrap}>
-            <ActivityIndicator color="#FFFFFF" size="large" />
+            <ActivityIndicator color={C.onPurple} size="large" />
             <Text style={styles.bufferingText}>
               {t("buffering")}
               {duration > 0 && bufferedPos - currentTime > 1 ? tf("bufferedSuffix", { v0: Math.round(bufferedPos - currentTime) }) : ""}
@@ -1139,15 +1132,16 @@ export function PlayerPage({
   );
 }
 
-const styles = StyleSheet.create({
-  layer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "#0B0F2A", zIndex: 30 },
+const makeStyles = (C: ThemeTokens) =>
+  StyleSheet.create({
+  layer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.bg, zIndex: 30 },
   flex: { flex: 1 },
-  videoZone: { width: "100%", aspectRatio: 16 / 9, backgroundColor: C.bg, position: "relative" },
+  videoZone: { width: "100%", aspectRatio: 16 / 9, backgroundColor: C.playerBg, position: "relative" },
   video: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
   brightnessMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
   subtitleWrap: { position: "absolute", left: 16, right: 16, bottom: 64, alignItems: "center" },
   subtitleText: {
-    color: "#FFFFFF",
+    color: C.textOnMedia,
     fontSize: 15,
     lineHeight: 21,
     textAlign: "center",
@@ -1159,10 +1153,10 @@ const styles = StyleSheet.create({
   },
   centerMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
   nextBigBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 28, paddingVertical: 14, minHeight: 52, justifyContent: "center" },
-  nextBigText: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },
+  nextBigText: { color: C.onPurple, fontSize: 16, fontWeight: "700" },
   hudWrap: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
   hudPill: { backgroundColor: "rgba(0,0,0,0.65)", borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
-  hudText: { color: "#FFFFFF", fontSize: 14 },
+  hudText: { color: C.textOnMedia, fontSize: 14 },
   seekInd: { position: "absolute", top: 0, bottom: 0, width: "50%", alignItems: "center", justifyContent: "center" },
   seekBack: { left: 0 },
   seekFwd: { right: 0 },
@@ -1174,13 +1168,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  pausedBtnText: { color: "#FFFFFF", fontSize: 26 },
+  pausedBtnText: { color: C.textOnMedia, fontSize: 26 },
   bufferingWrap: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", gap: 10 },
-  bufferingText: { color: "#FFFFFF", fontSize: 13 },
+  bufferingText: { color: C.textOnMedia, fontSize: 13 },
   slowRow: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 4 },
-  slowText: { color: C.text2, fontSize: 13 },
+  slowText: { color: C.textOnMedia2, fontSize: 13 },
   slowBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
-  slowBtnText: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
+  slowBtnText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   errorMask: {
     position: "absolute",
     top: 0,
@@ -1193,14 +1187,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
   },
   errorBack: { position: "absolute", top: 8, left: 8, width: 40, height: 40, alignItems: "center", justifyContent: "center" },
-  errorBackText: { color: "#FFFFFF", fontSize: 20 },
-  errorTitle: { color: "#FFFFFF", fontSize: 17, fontWeight: "700" },
-  errorDesc: { color: C.text2, fontSize: 13, marginTop: 8, textAlign: "center" },
+  errorBackText: { color: C.textOnMedia, fontSize: 20 },
+  errorTitle: { color: C.textOnMedia, fontSize: 17, fontWeight: "700" },
+  errorDesc: { color: C.textOnMedia2, fontSize: 13, marginTop: 8, textAlign: "center" },
   errorActions: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 16, justifyContent: "center" },
   errorBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center" },
-  errorBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
-  errorGhost: { borderWidth: 1, borderColor: C.muted, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center" },
-  errorGhostText: { color: C.text2, fontSize: 14 },
+  errorBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
+  errorGhost: { borderWidth: 1, borderColor: C.textOnMedia2, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center" },
+  errorGhostText: { color: C.textOnMedia2, fontSize: 14 },
   topbar: {
     position: "absolute",
     top: 0,
@@ -1213,11 +1207,11 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.35)",
   },
   topBtn: { width: 40, height: 44, alignItems: "center", justifyContent: "center" },
-  topBtnText: { color: "#FFFFFF", fontSize: 20 },
-  topTitle: { flex: 1, color: "#FFFFFF", fontSize: 15, fontWeight: "600" },
+  topBtnText: { color: C.textOnMedia, fontSize: 20 },
+  topTitle: { flex: 1, color: C.textOnMedia, fontSize: 15, fontWeight: "600" },
   topIconBtn: { width: 48, height: 44, alignItems: "center", justifyContent: "center" },
   topIconText: { fontSize: 16 },
-  topIconLabel: { color: "#FFFFFF", fontSize: 10, marginTop: 1 },
+  topIconLabel: { color: C.textOnMedia, fontSize: 10, marginTop: 1 },
   lockBtn: {
     position: "absolute",
     right: 8,
@@ -1243,18 +1237,18 @@ const styles = StyleSheet.create({
   lockBtnText: { fontSize: 16 },
   bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.35)", paddingHorizontal: 10, paddingBottom: 6 },
   progressRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 },
-  timeText: { color: "#FFFFFF", fontSize: 12, minWidth: 40, textAlign: "center" },
+  timeText: { color: C.textOnMedia, fontSize: 12, minWidth: 40, textAlign: "center" },
   track: { flex: 1, height: 24, justifyContent: "center" },
   trackBuffered: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.45)" },
   trackPlayed: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: C.purple },
-  trackThumb: { position: "absolute", width: 14, height: 14, borderRadius: 7, backgroundColor: "#FFFFFF", marginLeft: -7 },
+  trackThumb: { position: "absolute", width: 14, height: 14, borderRadius: 7, backgroundColor: C.textOnMedia, marginLeft: -7 },
   controls: { flexDirection: "row", alignItems: "center" },
   ctlBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  ctlText: { color: "#FFFFFF", fontSize: 19 },
+  ctlText: { color: C.textOnMedia, fontSize: 19 },
   ctlDisabled: { opacity: 0.35 },
   ctlSpacer: { flex: 1 },
   ctlTextBtn: { minWidth: 52, height: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 6 },
-  ctlTextSmall: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
+  ctlTextSmall: { color: C.textOnMedia, fontSize: 13, fontWeight: "600" },
   content: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 32 },
   contentTitle: { color: C.text, fontSize: 18, fontWeight: "700" },
   contentMeta: { color: C.muted, fontSize: 12, marginTop: 5 },
@@ -1273,7 +1267,7 @@ const styles = StyleSheet.create({
   sourceName: { color: C.text, fontSize: 14, fontWeight: "600" },
   sourceSub: { color: C.muted, fontSize: 12, marginTop: 2 },
   sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8, minHeight: 36, justifyContent: "center" },
-  sourceSwitchText: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
+  sourceSwitchText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   synopsis: { marginTop: 14 },
   synopsisText: { color: C.text2, fontSize: 14, lineHeight: 21 },
   synopsisToggle: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center" },
@@ -1285,14 +1279,14 @@ const styles = StyleSheet.create({
   epOrderText: { color: C.purpleBright, fontSize: 13 },
   rangeRow: { gap: 8, flexDirection: "row", marginBottom: 10 },
   chip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
-  chipActive: { backgroundColor: C.purple },
+  chipActive: { backgroundColor: C.selected },
   chipText: { color: C.text2, fontSize: 13 },
-  chipTextActive: { color: "#FFFFFF" },
+  chipTextActive: { color: C.selectedText },
   epGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   epBtn: { width: 52, height: 44, borderRadius: 10, backgroundColor: C.surface2, alignItems: "center", justifyContent: "center" },
   epBtnCurrent: { backgroundColor: C.purple },
   epBtnText: { color: C.text2, fontSize: 14 },
-  epBtnTextCurrent: { color: "#FFFFFF", fontWeight: "700" },
+  epBtnTextCurrent: { color: C.onPurple, fontWeight: "700" },
   relatedTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
   gridWrap: { flexDirection: "row", flexWrap: "wrap", marginHorizontal: -5 },
   gridCell: { width: "33.333%", paddingHorizontal: 5, marginBottom: 14 },

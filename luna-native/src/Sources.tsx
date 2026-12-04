@@ -1,7 +1,7 @@
 // 源管理（移植自 luna-prototype 批次 4）：视频源 / 直播源 / TVBox 订阅三页与各自弹窗。
 // 导入三路：选文件自动导入 / URL / 粘贴；导出用系统分享 JSON 文本。
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, Share, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import {
   extractTvboxSources,
@@ -19,22 +19,8 @@ import { pickTextFile } from "./files";
 import { Sheet } from "./Sheet";
 import { SettingSwitch } from "./Profile";
 import type { AppCtx, TvboxSub } from "./ctx";
+import type { ThemeTokens } from "./theme";
 
-const C = {
-  bg: "#0B0F2A",
-  surface: "#0F172A",
-  surface2: "#1E293B",
-  text: "#F1F5F9",
-  text2: "#CBD5E1",
-  muted: "#94A3B8",
-  purple: "#7A3BFF",
-  purpleBright: "#9D6BFF",
-  blue: "#00C6FF",
-  red: "#EF4444",
-  green: "#22C55E",
-  amber: "#FBBF24",
-  border: "rgba(30,41,59,0.8)",
-};
 
 const newId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const shortSourceUrl = (u: string) => (u && u.length > 42 ? `${u.slice(0, 20)}…${u.slice(-14)}` : u || "");
@@ -50,6 +36,8 @@ async function shareJson(json: string, onFail: () => void) {
 // ================= 视频源管理 =================
 
 export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
+  const C = ctx.theme;
+  const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, videoSources, setVideoSources, showToast } = ctx;
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<VideoSource | null>(null);
@@ -244,8 +232,8 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                 <Switch
                   value={!!s.enabled}
                   onValueChange={() => setVideoSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, enabled: !x.enabled } : x)))}
-                  trackColor={{ false: "#334155", true: C.purple }}
-                  thumbColor="#FFFFFF"
+                  trackColor={{ false: C.switchOff, true: C.purple }}
+                  thumbColor={C.onPurple}
                   accessibilityLabel={tf("enableAria", { v0: s.name })}
                 />
                 <Pressable style={styles.iconBtn} accessibilityLabel={t("deleteVideoSource")} onPress={() => setDeleteTarget(s)}>
@@ -318,6 +306,8 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
 // ================= 直播源管理 =================
 
 export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
+  const C = ctx.theme;
+  const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, liveSources, setLiveSources, liveChannels, setLiveChannels, liveFavorites, setLiveFavorites, liveRecent, playLiveChannel, playLiveSource, showToast } = ctx;
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<LiveSource | null>(null);
@@ -550,8 +540,8 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
                   <Switch
                     value={!!s.enabled}
                     onValueChange={() => setLiveSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, enabled: !x.enabled } : x)))}
-                    trackColor={{ false: "#334155", true: C.purple }}
-                    thumbColor="#FFFFFF"
+                    trackColor={{ false: C.switchOff, true: C.purple }}
+                    thumbColor={C.onPurple}
                     accessibilityLabel={tf("enableAria", { v0: s.name })}
                   />
                   <Pressable style={styles.iconBtn} accessibilityLabel={t("deleteLiveSource")} onPress={() => setDeleteTarget(s)}>
@@ -687,6 +677,8 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
 // ================= TVBox 配置订阅 =================
 
 export function TvboxPage({ ctx }: { ctx: AppCtx }) {
+  const C = ctx.theme;
+  const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, videoSources, setVideoSources, liveSources, setLiveSources, tvboxSubs, setTvboxSubs, showToast } = ctx;
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -878,10 +870,11 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (C: ThemeTokens) =>
+  StyleSheet.create({
   ops: { flexDirection: "row", gap: 8, marginBottom: 12 },
   opPrimary: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9, minHeight: 44, justifyContent: "center" },
-  opPrimaryText: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
+  opPrimaryText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   opGhost: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9, minHeight: 44, justifyContent: "center" },
   opGhostText: { color: C.text2, fontSize: 13 },
   card: { backgroundColor: C.surface, borderRadius: 14, overflow: "hidden" },
@@ -891,8 +884,8 @@ const styles = StyleSheet.create({
   srcNameRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   srcName: { color: C.text, fontSize: 14, fontWeight: "600", flexShrink: 1 },
   badge: { fontSize: 11, borderRadius: 6, paddingHorizontal: 5, paddingVertical: 1, overflow: "hidden" },
-  badgeDefault: { backgroundColor: C.purple, color: "#FFFFFF" },
-  badgeAdult: { backgroundColor: C.red, color: "#FFFFFF" },
+  badgeDefault: { backgroundColor: C.purple, color: C.onPurple },
+  badgeAdult: { backgroundColor: C.red, color: C.onPurple },
   srcUrl: { color: C.muted, fontSize: 12, marginTop: 3 },
   srcMeta: { color: C.muted, fontSize: 12, marginTop: 3 },
   srcActions: { flexDirection: "row", alignItems: "center", gap: 2 },
@@ -906,7 +899,7 @@ const styles = StyleSheet.create({
   emptyTitle: { color: C.text, fontSize: 16, fontWeight: "600", textAlign: "center" },
   emptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
   primaryBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 12, minHeight: 44, justifyContent: "center", alignItems: "center" },
-  primaryBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   ghostBtn: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 10, minHeight: 44, justifyContent: "center", alignItems: "center" },
   ghostBtnText: { color: C.text2, fontSize: 14, fontWeight: "600" },
   textInput: { flex: 1, backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10 },
@@ -914,7 +907,7 @@ const styles = StyleSheet.create({
   textArea: { minHeight: 96, textAlignVertical: "top" },
   fieldRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 10 },
   fieldBtn: { backgroundColor: C.purple, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 11, minHeight: 44, justifyContent: "center" },
-  fieldBtnText: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
+  fieldBtnText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   confirmText: { color: C.text2, fontSize: 14, lineHeight: 20 },
   settingRowLabel: { color: C.text, fontSize: 15 },
   settingRowDesc: { color: C.muted, fontSize: 12, marginTop: 3, lineHeight: 17 },
@@ -929,5 +922,5 @@ const styles = StyleSheet.create({
   epgMain: { flex: 1 },
   epgTitle: { color: C.text, fontSize: 14 },
   epgChannel: { color: C.muted, fontSize: 12, marginTop: 2 },
-  epgNow: { color: C.blue, fontSize: 12 },
+  epgNow: { color: C.accentText, fontSize: 12 },
 });

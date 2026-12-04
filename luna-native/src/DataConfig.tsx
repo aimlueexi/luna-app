@@ -2,7 +2,7 @@
 // 导入三路（选文件自动导入 / URL / 粘贴）兼容 Luna v2 / TVBox / ChiTV 三种格式；
 // accessPasswordHash/Salt 绝不导入。导出 v2 JSON 用系统分享。分类清除与恢复出厂走校验门。
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Pressable, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import {
@@ -19,17 +19,8 @@ import {
 import { pickTextFile } from "./files";
 import { Sheet } from "./Sheet";
 import type { AppCtx } from "./ctx";
+import type { ThemeTokens } from "./theme";
 
-const C = {
-  surface: "#0F172A",
-  surface2: "#1E293B",
-  text: "#F1F5F9",
-  text2: "#CBD5E1",
-  muted: "#94A3B8",
-  purple: "#7A3BFF",
-  red: "#EF4444",
-  border: "rgba(30,41,59,0.8)",
-};
 
 const newId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -300,6 +291,8 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): boolean {
 // ---- 数据与配置页 ----
 
 export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset: () => void }) {
+  const C = ctx.theme;
+  const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, showToast, watchHistory, myWatchlist, searchHistory, requireUnlock } = ctx;
   const [showImport, setShowImport] = useState(false);
   const [showExport, setShowExport] = useState(false);
@@ -498,7 +491,8 @@ export const DEFAULT_FILTER_RULES = [
   { content: "ad-", type: "URL 规则", enabled: true },
 ];
 
-const styles = StyleSheet.create({
+const makeStyles = (C: ThemeTokens) =>
+  StyleSheet.create({
   subpageSection: { color: C.muted, fontSize: 13, marginTop: 16, marginBottom: 8 },
   card: { backgroundColor: C.surface, borderRadius: 14, overflow: "hidden" },
   menuRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 14, minHeight: 52, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.border },
@@ -508,7 +502,7 @@ const styles = StyleSheet.create({
   dangerBtn: { backgroundColor: "rgba(239,68,68,0.12)", borderRadius: 999, paddingVertical: 13, marginTop: 20, minHeight: 44, alignItems: "center", justifyContent: "center" },
   dangerBtnText: { color: C.red, fontSize: 14, fontWeight: "600" },
   primaryBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 12, minHeight: 44, justifyContent: "center", alignItems: "center" },
-  primaryBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   ghostBtn: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 10, minHeight: 44, justifyContent: "center", alignItems: "center" },
   ghostBtnText: { color: C.text2, fontSize: 14, fontWeight: "600" },
   textInput: { flex: 1, backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10 },
@@ -516,7 +510,7 @@ const styles = StyleSheet.create({
   textArea: { minHeight: 96, textAlignVertical: "top" },
   fieldRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 10 },
   fieldBtn: { backgroundColor: C.purple, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 11, minHeight: 44, justifyContent: "center" },
-  fieldBtnText: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
+  fieldBtnText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   confirmText: { color: C.text2, fontSize: 14, lineHeight: 20 },
   exportPreview: { color: C.muted, fontSize: 11, marginTop: 8, backgroundColor: C.surface2, borderRadius: 8, padding: 10 },
 });

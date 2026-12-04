@@ -5,7 +5,7 @@
     "version": "1.0.0",
     "icon": "./assets/luna-app-icon.png",
     "orientation": "portrait",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": false,

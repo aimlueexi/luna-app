@@ -2,7 +2,7 @@
 // 逻辑移植自 luna-prototype（源自 Luna TV v171）：导航保持状态切换，存储用
 // AsyncStorage，fetch 原生直连。追剧/设置在后续批次。
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BackHandler,
   FlatList,
@@ -60,6 +60,7 @@ import {
 import { LiveSourcePage, TvboxPage, VideoSourcePage } from "./src/Sources";
 import { DEFAULT_FILTER_RULES, DataPage } from "./src/DataConfig";
 import { Sheet } from "./src/Sheet";
+import { ThemeContext, getTokens, resolveTheme, useSystemColorScheme, useThemeTokens, type ThemeTokens } from "./src/theme";
 import type { AdRule, AppCtx, NetworkProxy, TvboxSub } from "./src/ctx";
 import { catLabel, resolveLang, tr, trf, type LangCode, type LangSetting } from "./src/i18n";
 import {
@@ -98,21 +99,7 @@ import {
   setStorageFailHandler,
 } from "./src/storage";
 
-// 品牌色（与 luna-prototype prototype.css 深色参数一致）
-const C = {
-  bg: "#0B0F2A",
-  surface: "#0F172A",
-  surface2: "#1E293B",
-  text: "#F1F5F9",
-  text2: "#CBD5E1",
-  muted: "#94A3B8",
-  purple: "#7A3BFF",
-  purpleBright: "#9D6BFF",
-  blue: "#00C6FF",
-  red: "#EF4444",
-  amber: "#FBBF24",
-  border: "rgba(30,41,59,0.8)",
-};
+// 品牌色 token 见 src/theme.ts（批次 5：深/浅两套，组件内 const C = theme）
 
 type TabId = "home" | "category" | "watchlist" | "profile";
 
@@ -120,6 +107,8 @@ type TabId = "home" | "category" | "watchlist" | "profile";
 const PINNED_CATS = ["全部", "电影", "电视剧", "动漫", "综艺", "纪录片"];
 
 function SectionTitle({ title, color }: { title: string; color?: string }) {
+  const C = useThemeTokens();
+  const styles = useMemo(() => makeStyles(C), [C]);
   return (
     <View style={styles.sectionHead}>
       <View style={[styles.sectionBar, color ? { backgroundColor: color } : null]} />
@@ -165,6 +154,12 @@ export default function App() {
   const [doubanTag, setDoubanTag] = useState("热门");
   // 批次 4 状态：主题/自动跳过/字幕最近/豆瓣标签全表/代理/访问锁/QoS/直播收藏最近/导入影片/TVBox 订阅/广告过滤数据
   const [themeMode, setThemeMode] = useState<"system" | "light" | "dark">("system");
+  // 批次 5：主题解析（跟随系统时监听 Appearance）+ 按主题生成样式
+  const systemScheme = useSystemColorScheme();
+  const resolvedTheme = resolveTheme(themeMode, systemScheme);
+  const theme = getTokens(resolvedTheme);
+  const C = theme;
+  const styles = useMemo(() => makeStyles(C), [C]);
   const [autoSkip, setAutoSkip] = useState(true);
   const [recentSubtitleUrls, setRecentSubtitleUrls] = useState<string[]>([]);
   const [doubanMovieTags, setDoubanMovieTags] = useState<string[]>(DEFAULT_DOUBAN_MOVIE_TAGS);
@@ -1461,6 +1456,8 @@ export default function App() {
     setRecentSubtitleUrls,
     themeMode,
     setThemeMode,
+    resolvedTheme,
+    theme,
     autoSkip,
     setAutoSkip,
     recommendOn,
@@ -1576,22 +1573,25 @@ export default function App() {
 
   if (disclaimerExited) {
     return (
-      <SafeAreaView style={styles.root}>
-        <StatusBar barStyle="light-content" />
-        <View style={styles.emptyWrap}>
-          <Text style={styles.emptyTitle}>{t("exitTitle")}</Text>
-          <Text style={styles.emptyDesc}>{t("exitDesc")}</Text>
-          <Pressable style={styles.primaryBtn} onPress={() => setDisclaimerExited(false)}>
-            <Text style={styles.primaryBtnText}>{t("reEnter")}</Text>
-          </Pressable>
-        </View>
-      </SafeAreaView>
+      <ThemeContext.Provider value={theme}>
+        <SafeAreaView style={styles.root} testID="app-root">
+          <StatusBar barStyle={resolvedTheme === "light" ? "dark-content" : "light-content"} />
+          <View style={styles.emptyWrap}>
+            <Text style={styles.emptyTitle}>{t("exitTitle")}</Text>
+            <Text style={styles.emptyDesc}>{t("exitDesc")}</Text>
+            <Pressable style={styles.primaryBtn} onPress={() => setDisclaimerExited(false)}>
+              <Text style={styles.primaryBtnText}>{t("reEnter")}</Text>
+            </Pressable>
+          </View>
+        </SafeAreaView>
+      </ThemeContext.Provider>
     );
   }
 
   return (
-    <SafeAreaView style={styles.root}>
-      <StatusBar barStyle="light-content" />
+    <ThemeContext.Provider value={theme}>
+    <SafeAreaView style={styles.root} testID="app-root">
+      <StatusBar barStyle={resolvedTheme === "light" ? "dark-content" : "light-content"} />
       {showSearch ? (
         <>
           <View style={styles.searchBarRow}>
@@ -1859,6 +1859,7 @@ export default function App() {
         </View>
       </Modal>
     </SafeAreaView>
+    </ThemeContext.Provider>
   );
 }
 
@@ -1897,6 +1898,8 @@ function CategoryBody({
   onLoadMore: () => void;
   onOpen: (item: VideoItem) => void;
 }) {
+  const C = useThemeTokens();
+  const styles = useMemo(() => makeStyles(C), [C]);
   const [yearFilter, setYearFilter] = useState("");
   const [areaFilter, setAreaFilter] = useState("");
   const [genreFilter, setGenreFilter] = useState("");
@@ -2039,7 +2042,8 @@ function CategoryBody({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (C: ThemeTokens) =>
+  StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
   flex: { flex: 1 },
   header: {
@@ -2087,16 +2091,16 @@ const styles = StyleSheet.create({
   skeleton: { height: 168, borderRadius: 10, backgroundColor: C.surface2, opacity: 0.6 },
   heroCard: { marginHorizontal: 16, borderRadius: 14, overflow: "hidden", backgroundColor: C.surface2 },
   heroImg: { width: "100%", aspectRatio: 16 / 9 },
-  heroShade: { position: "absolute", left: 0, right: 0, bottom: 0, padding: 12, backgroundColor: "rgba(11,15,42,0.55)" },
+  heroShade: { position: "absolute", left: 0, right: 0, bottom: 0, padding: 12, backgroundColor: C.heroShade },
   heroLabel: { color: C.blue, fontSize: 12 },
-  heroTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "600", marginTop: 2 },
+  heroTitle: { color: C.textOnMedia, fontSize: 16, fontWeight: "600", marginTop: 2 },
   retryText: { color: C.muted, fontSize: 13, paddingHorizontal: 16 },
   chipRow: { paddingHorizontal: 16, gap: 8, flexDirection: "row", marginBottom: 10 },
   chipRowInner: { gap: 8, flexDirection: "row", paddingRight: 16 },
   chip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
-  chipActive: { backgroundColor: C.purple },
+  chipActive: { backgroundColor: C.selected },
   chipText: { color: C.text2, fontSize: 13 },
-  chipTextActive: { color: "#FFFFFF" },
+  chipTextActive: { color: C.selectedText },
   liveCard: { width: 112, height: 84, borderRadius: 10, backgroundColor: C.surface2, padding: 8, justifyContent: "space-between" },
   liveLogo: { width: "100%", height: 44, resizeMode: "contain" },
   liveName: { color: C.text, fontSize: 14, fontWeight: "600" },
@@ -2114,24 +2118,24 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginBottom: 16,
   },
-  emptyMarkText: { color: "#FFFFFF", fontSize: 28 },
+  emptyMarkText: { color: C.onPurple, fontSize: 28 },
   emptyTitle: { color: C.text, fontSize: 17, fontWeight: "600", textAlign: "center" },
   emptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
   primaryBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center" },
-  primaryBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   secondaryBtn: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center" },
   secondaryBtnText: { color: C.text2, fontSize: 14, fontWeight: "600" },
   tabBar: {
     flexDirection: "row",
     borderTopWidth: 1,
     borderTopColor: C.border,
-    backgroundColor: C.surface,
+    backgroundColor: C.tabBarBg,
     paddingBottom: 4,
   },
   tabItem: { flex: 1, alignItems: "center", paddingVertical: 6, minHeight: 44 },
   tabIcon: { color: C.muted, fontSize: 18 },
   tabLabel: { color: C.muted, fontSize: 11, marginTop: 2 },
-  tabActive: { color: C.purpleBright },
+  tabActive: { color: C.tabActive },
   placeholderWrap: { alignItems: "center", justifyContent: "center" },
   placeholderText: { color: C.muted, fontSize: 16 },
   toast: {
@@ -2139,13 +2143,13 @@ const styles = StyleSheet.create({
     left: 24,
     right: 24,
     bottom: 80,
-    backgroundColor: "rgba(15,23,42,0.95)",
+    backgroundColor: C.toastBg,
     borderRadius: 10,
     padding: 12,
     alignItems: "center",
   },
-  toastText: { color: C.text, fontSize: 13 },
-  modalShade: { flex: 1, backgroundColor: "rgba(0,0,0,0.6)", alignItems: "center", justifyContent: "center", padding: 24 },
+  toastText: { color: C.toastText, fontSize: 13 },
+  modalShade: { flex: 1, backgroundColor: C.shade, alignItems: "center", justifyContent: "center", padding: 24 },
   modalCard: { width: "100%", maxHeight: "80%", backgroundColor: C.surface, borderRadius: 16, padding: 20 },
   modalTitle: { color: C.text, fontSize: 17, fontWeight: "700", marginBottom: 12 },
   modalBody: { marginBottom: 8 },
@@ -2164,7 +2168,7 @@ const styles = StyleSheet.create({
   },
   categoryName: { color: C.text, fontSize: 16, fontWeight: "600" },
   filterToggle: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
-  filterToggleActive: { backgroundColor: C.purple },
+  filterToggleActive: { backgroundColor: C.selected },
   filterToggleText: { color: C.text2, fontSize: 13 },
   filterRow: { flexDirection: "row", alignItems: "center", paddingLeft: 16, marginBottom: 8 },
   filterRowLabel: { color: C.muted, fontSize: 13, marginRight: 8 },

@@ -3,7 +3,7 @@
 // 相关推荐、追剧切换、播放按钮状态、分享、粘性迷你栏+背景视差。
 // 移植自 luna-prototype 详情层。
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Image, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
 import { displayTimeLeft, episodeRangeLabel, getEpisodePage, type VideoItem, type VideoSource } from "./data";
 import { catLabel, type LangCode } from "./i18n";
@@ -11,19 +11,8 @@ import { PosterCard } from "./PosterCard";
 import type { ProbeResult } from "./probe";
 import { Sheet } from "./Sheet";
 import { SourcesSheetBody } from "./SourcesSheet";
+import { useThemeTokens, type ThemeTokens } from "./theme";
 
-const C = {
-  bg: "#0B0F2A",
-  surface: "#0F172A",
-  surface2: "#1E293B",
-  text: "#F1F5F9",
-  text2: "#CBD5E1",
-  muted: "#94A3B8",
-  purple: "#7A3BFF",
-  purpleBright: "#9D6BFF",
-  blue: "#00C6FF",
-  amber: "#FBBF24",
-};
 
 export function DetailPage({
   item,
@@ -66,6 +55,8 @@ export function DetailPage({
   onSwitchSource: (src: VideoSource) => void;
   onOpenRelated: (item: VideoItem) => void;
 }) {
+  const C = useThemeTokens();
+  const styles = useMemo(() => makeStyles(C), [C]);
   const [descExpanded, setDescExpanded] = useState(false);
   const [sourceSheet, setSourceSheet] = useState(false);
   const [episodePage, setEpisodePage] = useState(0);
@@ -345,7 +336,8 @@ export function DetailPage({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (C: ThemeTokens) =>
+  StyleSheet.create({
   layer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.bg, zIndex: 20 },
   flex: { flex: 1 },
   content: { paddingBottom: 32 },
@@ -357,7 +349,7 @@ const styles = StyleSheet.create({
     zIndex: 5,
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(15,23,42,0.92)",
+    backgroundColor: C.miniBarBg,
     paddingHorizontal: 8,
     paddingVertical: 6,
   },
@@ -365,7 +357,7 @@ const styles = StyleSheet.create({
   miniBackText: { color: C.text, fontSize: 20 },
   miniTitle: { flex: 1, color: C.text, fontSize: 15, fontWeight: "600" },
   miniPlay: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8, minHeight: 36, justifyContent: "center" },
-  miniPlayText: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
+  miniPlayText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   backdrop: { width: "100%", aspectRatio: 16 / 9, backgroundColor: C.surface2, overflow: "hidden" },
   backdropImg: { position: "absolute", top: -60, left: 0, right: 0, bottom: 0, resizeMode: "cover" },
   backdropShade: { position: "absolute", left: 0, right: 0, bottom: 0, top: 0, backgroundColor: "rgba(11,15,42,0.35)" },
@@ -380,26 +372,26 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  backBtnText: { color: "#FFFFFF", fontSize: 20 },
+  backBtnText: { color: C.textOnMedia, fontSize: 20 },
   backdropInfo: { position: "absolute", left: 16, right: 16, bottom: 12 },
   chipRow: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 6 },
   catChip: { backgroundColor: C.purple, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3 },
-  catChipText: { color: "#FFFFFF", fontSize: 12, fontWeight: "600" },
+  catChipText: { color: C.onPurple, fontSize: 12, fontWeight: "600" },
   rating: { color: C.amber, fontSize: 13, fontWeight: "600" },
-  title: { color: "#FFFFFF", fontSize: 20, fontWeight: "700" },
-  meta: { color: C.text2, fontSize: 12, marginTop: 4 },
+  title: { color: C.textOnMedia, fontSize: 20, fontWeight: "700" },
+  meta: { color: C.textOnMedia2, fontSize: 12, marginTop: 4 },
   body: { paddingHorizontal: 16, paddingTop: 14 },
-  synopsis: { borderTopWidth: 1, borderTopColor: "rgba(30,41,59,0.8)", paddingTop: 12 },
+  synopsis: { borderTopWidth: 1, borderTopColor: C.border, paddingTop: 12 },
   synopsisText: { color: C.text2, fontSize: 14, lineHeight: 21 },
   synopsisToggle: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center" },
   synopsisToggleText: { color: C.purpleBright, fontSize: 13 },
   actions: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 14 },
   playBtn: { flex: 1, backgroundColor: C.purple, borderRadius: 999, minHeight: 48, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 },
-  playBtnText: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
+  playBtnText: { color: C.onPurple, fontSize: 15, fontWeight: "700" },
   sideBtn: { backgroundColor: C.surface2, borderRadius: 999, minHeight: 48, justifyContent: "center", paddingHorizontal: 14 },
   sideBtnOn: { backgroundColor: C.purple },
   sideBtnText: { color: C.text2, fontSize: 13, fontWeight: "600" },
-  sideBtnTextOn: { color: "#FFFFFF" },
+  sideBtnTextOn: { color: C.onPurple },
   progressRow: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 14 },
   progressTrack: { flex: 1, height: 4, borderRadius: 2, backgroundColor: C.surface2, overflow: "hidden" },
   progressFill: { height: 4, backgroundColor: C.purple },
@@ -424,16 +416,16 @@ const styles = StyleSheet.create({
   sourceName: { color: C.text, fontSize: 14, fontWeight: "600" },
   sourceSub: { color: C.muted, fontSize: 12, marginTop: 2 },
   sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8, minHeight: 36, justifyContent: "center" },
-  sourceSwitchText: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
+  sourceSwitchText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   episodesHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   epOrderBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 32, justifyContent: "center" },
   epOrderText: { color: C.purpleBright, fontSize: 13 },
   loadingText: { color: C.muted, fontSize: 14, marginTop: 8 },
   rangeRow: { gap: 8, flexDirection: "row", marginBottom: 10 },
   chip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
-  chipActive: { backgroundColor: C.purple },
+  chipActive: { backgroundColor: C.selected },
   chipText: { color: C.text2, fontSize: 13 },
-  chipTextActive: { color: "#FFFFFF" },
+  chipTextActive: { color: C.selectedText },
   epGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   epBtn: {
     width: 52,
@@ -445,8 +437,8 @@ const styles = StyleSheet.create({
   },
   epBtnCurrent: { backgroundColor: C.purple },
   epBtnText: { color: C.text2, fontSize: 14 },
-  epBtnTextCurrent: { color: "#FFFFFF", fontWeight: "700" },
-  relatedTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10, borderTopWidth: 1, borderTopColor: "rgba(30,41,59,0.8)", paddingTop: 14 },
+  epBtnTextCurrent: { color: C.onPurple, fontWeight: "700" },
+  relatedTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10, borderTopWidth: 1, borderTopColor: C.border, paddingTop: 14 },
   gridWrap: { flexDirection: "row", flexWrap: "wrap", marginHorizontal: -5 },
   gridCell: { width: "33.333%", paddingHorizontal: 5, marginBottom: 14 },
 });

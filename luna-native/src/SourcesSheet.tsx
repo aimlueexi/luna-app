@@ -1,10 +1,11 @@
 // 资源与测速抽屉内容（详情与播放器共用）：逐源状态 + 重新测速。
 // 移植自 luna-prototype renderSourcesSheetBody。
 
+import { useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { VideoSource } from "./data";
 import type { ProbeResult } from "./probe";
-import { SHEET_C } from "./Sheet";
+import { useThemeTokens, type ThemeTokens } from "./theme";
 
 export function SourcesSheetBody({
   cur,
@@ -27,9 +28,11 @@ export function SourcesSheetBody({
   t: (key: string) => string;
   tf: (key: string, vars: Record<string, any>) => string;
 }) {
+  const C = useThemeTokens();
+  const styles = useMemo(() => makeStyles(C), [C]);
   const pool = videoSources.filter((s) => s.enabled && !((adultFilter || hideAdultSource) && s.isAdult));
   const ordered = [...pool].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
-  const msColor = (ms: number) => (ms < 800 ? SHEET_C.green : ms < 2000 ? SHEET_C.amber : SHEET_C.red);
+  const msColor = (ms: number) => (ms < 800 ? C.green : ms < 2000 ? C.amber : C.red);
   return (
     <View>
       <View style={styles.head}>
@@ -77,26 +80,27 @@ export function SourcesSheetBody({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (C: ThemeTokens) =>
+  StyleSheet.create({
   head: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 6 },
-  count: { color: SHEET_C.muted, fontSize: 13 },
+  count: { color: C.muted, fontSize: 13 },
   retestBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 32, justifyContent: "center" },
-  retestText: { color: SHEET_C.purpleBright, fontSize: 13 },
+  retestText: { color: C.purpleBright, fontSize: 13 },
   row: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: SHEET_C.surface2,
+    backgroundColor: C.surface2,
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
     marginBottom: 8,
     minHeight: 52,
   },
-  rowCurrent: { borderWidth: 1, borderColor: SHEET_C.purple },
+  rowCurrent: { borderWidth: 1, borderColor: C.purple },
   main: { flex: 1 },
-  name: { color: SHEET_C.text, fontSize: 14, fontWeight: "600" },
-  sub: { color: SHEET_C.muted, fontSize: 12, marginTop: 2 },
-  badge: { backgroundColor: SHEET_C.purple, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3, marginRight: 8 },
-  badgeText: { color: "#FFFFFF", fontSize: 11 },
+  name: { color: C.text, fontSize: 14, fontWeight: "600" },
+  sub: { color: C.muted, fontSize: 12, marginTop: 2 },
+  badge: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3, marginRight: 8 },
+  badgeText: { color: C.onPurple, fontSize: 11 },
   ms: { fontSize: 13, fontWeight: "600" },
 });

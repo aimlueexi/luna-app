@@ -1,0 +1,149 @@
+// 主题系统（批次 5）：深/浅两套颜色 token + 系统跟随解析。
+// 深色 = 现有品牌参数；浅色 = 方案 A（与 luna-prototype prototype.css 一致）：
+// 背景 #F5F5F7、白卡、文字 #1D1D1F/#6E6E73/#AEAEB2、选中近黑胶囊、链接蓝
+// #0066CC、紫色保留于 Logo/开关/进度条/播放角标、主按钮品牌紫（RN 无内置
+// 渐变，用纯色紫，与批次 1 起的既有做法一致）。
+// 语义 token：selected=选中态（深紫/浅近黑）、tabActive=底部导航选中、
+// link=文字链接、accentText=深蓝/浅紫的强调文字、badge=中性徽标、
+// textOnMedia/textOnMedia2=图上/视频上恒白文字（dark-surface 语义，两主题不变）。
+
+import { createContext, useContext, useEffect, useState } from "react";
+import { Appearance } from "react-native";
+
+export type ThemeMode = "system" | "light" | "dark";
+export type ResolvedTheme = "light" | "dark";
+
+export type ThemeTokens = {
+  bg: string;
+  surface: string;
+  surface2: string;
+  text: string;
+  text2: string;
+  muted: string;
+  purple: string;
+  purpleBright: string;
+  blue: string;
+  red: string;
+  green: string;
+  amber: string;
+  border: string;
+  headerBg: string;
+  tabBarBg: string;
+  selected: string;
+  selectedText: string;
+  tabActive: string;
+  link: string;
+  accentText: string;
+  badge: string;
+  badgeText: string;
+  onPurple: string;
+  textOnMedia: string;
+  textOnMedia2: string;
+  shade: string;
+  toastBg: string;
+  toastText: string;
+  switchOff: string;
+  playerBg: string;
+  miniBarBg: string;
+  heroShade: string;
+};
+
+export const darkTokens: ThemeTokens = {
+  bg: "#0B0F2A",
+  surface: "#0F172A",
+  surface2: "#1E293B",
+  text: "#F1F5F9",
+  text2: "#CBD5E1",
+  muted: "#94A3B8",
+  purple: "#7A3BFF",
+  purpleBright: "#9D6BFF",
+  blue: "#00C6FF",
+  red: "#EF4444",
+  green: "#22C55E",
+  amber: "#FBBF24",
+  border: "rgba(30,41,59,0.8)",
+  headerBg: "rgba(11,15,42,0.92)",
+  tabBarBg: "#0F172A",
+  selected: "#7A3BFF",
+  selectedText: "#FFFFFF",
+  tabActive: "#9D6BFF",
+  link: "#9D6BFF",
+  accentText: "#00C6FF",
+  badge: "#1E293B",
+  badgeText: "#CBD5E1",
+  onPurple: "#FFFFFF",
+  textOnMedia: "#FFFFFF",
+  textOnMedia2: "#CBD5E1",
+  shade: "rgba(0,0,0,0.6)",
+  toastBg: "rgba(15,23,42,0.95)",
+  toastText: "#F1F5F9",
+  switchOff: "#334155",
+  playerBg: "#000000",
+  miniBarBg: "rgba(15,23,42,0.92)",
+  heroShade: "rgba(11,15,42,0.55)",
+};
+
+export const lightTokens: ThemeTokens = {
+  bg: "#F5F5F7",
+  surface: "#FFFFFF",
+  surface2: "#ECECF1",
+  text: "#1D1D1F",
+  text2: "#6E6E73",
+  muted: "#AEAEB2",
+  purple: "#7A3BFF",
+  // 浅底上 #9D6BFF 对比不足，强调文字改用品牌紫（原型浅色覆盖同此做法）
+  purpleBright: "#7A3BFF",
+  blue: "#00C6FF",
+  red: "#EF4444",
+  green: "#22C55E",
+  amber: "#FBBF24",
+  border: "#E8E8ED",
+  headerBg: "rgba(245,245,247,0.92)",
+  tabBarBg: "rgba(245,245,247,0.95)",
+  selected: "#1D1D1F",
+  selectedText: "#FFFFFF",
+  tabActive: "#1D1D1F",
+  link: "#0066CC",
+  accentText: "#7A3BFF",
+  badge: "#ECECF1",
+  badgeText: "#48484A",
+  onPurple: "#FFFFFF",
+  textOnMedia: "#FFFFFF",
+  textOnMedia2: "#CBD5E1",
+  shade: "rgba(0,0,0,0.6)",
+  toastBg: "#1D1D1F",
+  toastText: "#FFFFFF",
+  switchOff: "#D1D1D6",
+  playerBg: "#000000",
+  miniBarBg: "rgba(245,245,247,0.92)",
+  heroShade: "rgba(11,15,42,0.55)",
+};
+
+// themeMode（存 luna-theme-mode）+ 系统外观 → 实际渲染主题；系统未知时回深色
+export function resolveTheme(mode: ThemeMode, systemScheme: string | null | undefined): ResolvedTheme {
+  if (mode === "light") return "light";
+  if (mode === "dark") return "dark";
+  return systemScheme === "light" ? "light" : "dark";
+}
+
+export function getTokens(resolved: ResolvedTheme): ThemeTokens {
+  return resolved === "light" ? lightTokens : darkTokens;
+}
+
+// 系统外观：初值取 Appearance，订阅变化（跟随系统时实时切换）
+export function useSystemColorScheme(): string | null {
+  const [scheme, setScheme] = useState<string | null>(() => Appearance.getColorScheme());
+  useEffect(() => {
+    const sub = Appearance.addChangeListener(({ colorScheme }) => setScheme(colorScheme));
+    return () => sub.remove();
+  }, []);
+  return scheme;
+}
+
+// 叶子组件（Sheet/PosterCard 等无 ctx 的组件）经 Context 取 token；
+// 无 Provider 时回深色（单测直接渲染子组件不崩）
+export const ThemeContext = createContext<ThemeTokens>(darkTokens);
+
+export function useThemeTokens(): ThemeTokens {
+  return useContext(ThemeContext);
+}

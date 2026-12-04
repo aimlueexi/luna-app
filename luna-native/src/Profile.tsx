@@ -2,28 +2,15 @@
 // 主页 = 系统概览卡 + 常用六 + 系统与维护四；子页 = 全屏层（固定顶栏 + 独立滚动）。
 // 已定决策：广告过滤原生端不做，推荐页不设开关（adFilter/filterRules 只在数据层保留兼容）。
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Linking, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { DEFAULT_DOUBAN_ENDPOINT, fetchWithTimeout, hashLockPassword } from "./data";
 import { tagLabel, type LangSetting } from "./i18n";
 import { APP_VERSION } from "./storage";
 import { Sheet } from "./Sheet";
 import type { AppCtx } from "./ctx";
+import { useThemeTokens, type ThemeTokens } from "./theme";
 
-const C = {
-  bg: "#0B0F2A",
-  surface: "#0F172A",
-  surface2: "#1E293B",
-  text: "#F1F5F9",
-  text2: "#CBD5E1",
-  muted: "#94A3B8",
-  purple: "#7A3BFF",
-  purpleBright: "#9D6BFF",
-  blue: "#00C6FF",
-  red: "#EF4444",
-  green: "#22C55E",
-  border: "rgba(30,41,59,0.8)",
-};
 
 export type ProfilePageId = "playback" | "recommend" | "language" | "liveSource" | "videoSource" | "tvbox" | "lock" | "network" | "data" | "about";
 
@@ -43,6 +30,8 @@ export function SubpageShell({
   addLabel?: string;
   children: ReactNode;
 }) {
+  const C = useThemeTokens();
+  const styles = useMemo(() => makeStyles(C), [C]);
   return (
     <View style={styles.subpageLayer}>
       <View style={styles.subpageHead}>
@@ -67,6 +56,8 @@ export function SubpageShell({
 
 // 设置开关行：整行可点（RN Switch 仅作指示，点按整行切换）
 export function SettingSwitch({ label, desc, on, onToggle, disabled }: { label: string; desc?: string; on: boolean; onToggle: () => void; disabled?: boolean }) {
+  const C = useThemeTokens();
+  const styles = useMemo(() => makeStyles(C), [C]);
   return (
     <Pressable
       style={[styles.settingRow, disabled ? styles.settingRowDisabled : null]}
@@ -87,8 +78,8 @@ export function SettingSwitch({ label, desc, on, onToggle, disabled }: { label: 
         onValueChange={() => {
           if (!disabled) onToggle();
         }}
-        trackColor={{ false: "#334155", true: C.purple }}
-        thumbColor="#FFFFFF"
+        trackColor={{ false: C.switchOff, true: C.purple }}
+        thumbColor={C.onPurple}
         accessibilityLabel={label}
       />
     </Pressable>
@@ -96,6 +87,8 @@ export function SettingSwitch({ label, desc, on, onToggle, disabled }: { label: 
 }
 
 export function RadioRow({ label, checked, onPress }: { label: string; checked: boolean; onPress: () => void }) {
+  const C = useThemeTokens();
+  const styles = useMemo(() => makeStyles(C), [C]);
   return (
     <Pressable style={styles.radioRow} accessibilityRole="radio" accessibilityState={{ checked }} accessibilityLabel={label} onPress={onPress}>
       <Text style={styles.radioLabel}>{label}</Text>
@@ -105,6 +98,8 @@ export function RadioRow({ label, checked, onPress }: { label: string; checked: 
 }
 
 function MenuRow({ icon, label, badge, onPress }: { icon: string; label: string; badge?: string; onPress: () => void }) {
+  const C = useThemeTokens();
+  const styles = useMemo(() => makeStyles(C), [C]);
   return (
     <Pressable style={styles.menuRow} accessibilityLabel={label} onPress={onPress}>
       <Text style={styles.menuIcon}>{icon}</Text>
@@ -117,6 +112,8 @@ function MenuRow({ icon, label, badge, onPress }: { icon: string; label: string;
 
 // 我的主页：系统概览卡 + 常用/系统与维护菜单
 export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: ProfilePageId) => void }) {
+  const C = ctx.theme;
+  const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, videoSources, liveSources, myWatchlist, langSetting, networkProxy, lockHash, tvboxSubs } = ctx;
   const langBadge = langSetting === "system" ? t("langFollowSystem") : langSetting === "zh-CN" ? t("langZhCN") : langSetting === "zh-TW" ? t("langZhTW") : t("langEn");
   const networkBadge = networkProxy.general ? (networkProxy.hls ? t("proxyBoth") : t("generalProxyLabel")) : networkProxy.hls ? t("proxyHlsOnly") : t("notConfigured");
@@ -166,6 +163,8 @@ export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: 
 
 // 播放与外观：连播/单集循环/字幕开关、主题三选（先存值，浅色渲染批次 5）、字幕 URL（最近 8 条）、自动跳过灰显
 export function PlaybackPage({ ctx }: { ctx: AppCtx }) {
+  const C = ctx.theme;
+  const styles = useMemo(() => makeStyles(C), [C]);
   const { t, autoPlay, setAutoPlay, loopSingle, setLoopSingle, subtitlesOn, setSubtitlesOn, themeMode, setThemeMode, subtitleUrl, setSubtitleUrl, recentSubtitleUrls, setRecentSubtitleUrls, showToast } = ctx;
   const [draft, setDraft] = useState(subtitleUrl);
   useEffect(() => {
@@ -237,6 +236,8 @@ export function PlaybackPage({ ctx }: { ctx: AppCtx }) {
 
 // 推荐与过滤：豆瓣推荐/接口/标签、成人过滤、QoS（广告过滤原生端不设开关）
 export function RecommendPage({ ctx }: { ctx: AppCtx }) {
+  const C = ctx.theme;
+  const styles = useMemo(() => makeStyles(C), [C]);
   const {
     t,
     tf,
@@ -384,6 +385,8 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
 
 // 语言页：4 选项单选，即时生效
 export function LanguagePage({ ctx }: { ctx: AppCtx }) {
+  const C = ctx.theme;
+  const styles = useMemo(() => makeStyles(C), [C]);
   const { t, langSetting, setLangSetting } = ctx;
   const opts: { id: LangSetting; label: string }[] = [
     { id: "system", label: t("langFollowSystem") },
@@ -408,6 +411,8 @@ export function LanguagePage({ ctx }: { ctx: AppCtx }) {
 
 // 访问保护：设置/修改/关闭密码（只存 cyrb53 哈希，连错 5 次锁 30 秒）
 export function LockPage({ ctx }: { ctx: AppCtx }) {
+  const C = ctx.theme;
+  const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, lockHash, setLockHash, showToast } = ctx;
   const [showModal, setShowModal] = useState(false);
   const [mode, setMode] = useState<"set" | "change">("set");
@@ -514,6 +519,8 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
 
 // 网络与代理：通用代理 / HLS 代理（草稿保存，变更需访问密码）+ 代理鉴权（需先设访问密码）
 export function NetworkPage({ ctx }: { ctx: AppCtx }) {
+  const C = ctx.theme;
+  const styles = useMemo(() => makeStyles(C), [C]);
   const { t, networkProxy, setNetworkProxy, lockHash, requireUnlock, showToast } = ctx;
   const [generalInput, setGeneralInput] = useState(networkProxy.general);
   const [hlsInput, setHlsInput] = useState(networkProxy.hls);
@@ -574,6 +581,8 @@ export function NetworkPage({ ctx }: { ctx: AppCtx }) {
 
 // 关于与隐私：版本/作者/GitHub/检查更新/隐私说明
 export function AboutPage({ ctx }: { ctx: AppCtx }) {
+  const C = ctx.theme;
+  const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, showToast } = ctx;
   const [checking, setChecking] = useState(false);
   const [showPolicy, setShowPolicy] = useState(false);
@@ -634,7 +643,8 @@ export function AboutPage({ ctx }: { ctx: AppCtx }) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (C: ThemeTokens) =>
+  StyleSheet.create({
   flex: { flex: 1 },
   subpageLayer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.bg, zIndex: 30 },
   subpageHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 8, paddingTop: 8, paddingBottom: 4 },
@@ -646,7 +656,7 @@ const styles = StyleSheet.create({
   profileContent: { paddingHorizontal: 16, paddingBottom: 24 },
   profileTitle: { color: C.text, fontSize: 20, fontWeight: "700", marginTop: 8, marginBottom: 12 },
   overviewCard: { backgroundColor: C.surface, borderRadius: 14, padding: 16 },
-  overviewBadge: { color: C.blue, fontSize: 12 },
+  overviewBadge: { color: C.accentText, fontSize: 12 },
   overviewTitle: { color: C.text, fontSize: 16, fontWeight: "600", marginTop: 4 },
   overviewChips: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 },
   overviewChip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6 },
@@ -674,16 +684,16 @@ const styles = StyleSheet.create({
   textInput: { flex: 1, backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10 },
   textInputFull: { backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10 },
   fieldBtn: { backgroundColor: C.purple, borderRadius: 10, paddingHorizontal: 16, paddingVertical: 11, minHeight: 44, justifyContent: "center" },
-  fieldBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  fieldBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   recentList: { marginTop: 12 },
   recentTitle: { color: C.muted, fontSize: 12, marginBottom: 6, marginTop: 10 },
   recentItem: { paddingVertical: 8 },
   recentItemText: { color: C.text2, fontSize: 13 },
   segRow: { flexDirection: "row", gap: 8, marginTop: 12 },
   segBtn: { flex: 1, backgroundColor: C.surface2, borderRadius: 999, paddingVertical: 9, alignItems: "center" },
-  segBtnOn: { backgroundColor: C.purple },
+  segBtnOn: { backgroundColor: C.selected },
   segBtnText: { color: C.text2, fontSize: 13 },
-  segBtnTextOn: { color: "#FFFFFF" },
+  segBtnTextOn: { color: C.selectedText },
   tagWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   tagChip: { flexDirection: "row", alignItems: "center", backgroundColor: C.surface2, borderRadius: 999, paddingLeft: 10, paddingRight: 4, paddingVertical: 4 },
   tagChipText: { color: C.text2, fontSize: 13 },
@@ -694,11 +704,11 @@ const styles = StyleSheet.create({
   qosReset: { alignSelf: "flex-start", marginTop: 10, backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
   qosResetText: { color: C.purpleBright, fontSize: 13 },
   primaryBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center", alignItems: "center" },
-  primaryBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   sheetNote: { color: C.muted, fontSize: 12, marginTop: 10 },
   aboutCard: { alignItems: "center", paddingVertical: 20 },
   aboutMark: { width: 64, height: 64, borderRadius: 32, backgroundColor: C.purple, alignItems: "center", justifyContent: "center" },
-  aboutMarkText: { color: "#FFFFFF", fontSize: 26 },
+  aboutMarkText: { color: C.onPurple, fontSize: 26 },
   aboutName: { color: C.text, fontSize: 20, fontWeight: "700", marginTop: 12 },
   aboutDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8, paddingHorizontal: 24, lineHeight: 19 },
   infoRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 14, minHeight: 52 },

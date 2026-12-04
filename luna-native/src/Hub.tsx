@@ -2,29 +2,19 @@
 // 追剧候选池 = 观看历史 + 导入影片 + CMS 最新 + 源站搜索 + 分类 + 豆瓣（按 id 去重）；
 // 追剧排序：有更新置顶，其余按最近观看倒序；历史按 watchedAt 相对日期分组。
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { displayTimeLeft, type VideoItem } from "./data";
 import { Sheet } from "./Sheet";
 import type { AppCtx } from "./ctx";
+import type { ThemeTokens } from "./theme";
 
-const C = {
-  bg: "#0B0F2A",
-  surface: "#0F172A",
-  surface2: "#1E293B",
-  text: "#F1F5F9",
-  text2: "#CBD5E1",
-  muted: "#94A3B8",
-  purple: "#7A3BFF",
-  purpleBright: "#9D6BFF",
-  blue: "#00C6FF",
-  red: "#EF4444",
-  border: "rgba(30,41,59,0.8)",
-};
 
 type HubTab = "watchlist" | "continue" | "history";
 
 export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem[]; freshPool: VideoItem[] }) {
+  const C = ctx.theme;
+  const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, lang, watchHistory, setWatchHistory, myWatchlist, setMyWatchlist, showToast, openCmsDetail, playItemWithDetail, goHome } = ctx;
   const [hubTab, setHubTab] = useState<HubTab>("watchlist");
   const [editMode, setEditMode] = useState(false);
@@ -301,7 +291,8 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (C: ThemeTokens) =>
+  StyleSheet.create({
   flex: { flex: 1 },
   head: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingTop: 8, paddingBottom: 4 },
   pageTitle: { color: C.text, fontSize: 20, fontWeight: "700" },
@@ -309,9 +300,9 @@ const styles = StyleSheet.create({
   editBtnText: { color: C.purpleBright, fontSize: 14 },
   tabs: { flexDirection: "row", paddingHorizontal: 16, gap: 8, marginTop: 6 },
   tab: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
-  tabActive: { backgroundColor: C.purple },
+  tabActive: { backgroundColor: C.selected },
   tabText: { color: C.text2, fontSize: 13 },
-  tabTextActive: { color: "#FFFFFF" },
+  tabTextActive: { color: C.selectedText },
   sectionHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, marginTop: 14, marginBottom: 6 },
   sectionTitle: { color: C.text, fontSize: 15, fontWeight: "600" },
   sectionCount: { color: C.muted, fontSize: 12 },
@@ -323,31 +314,31 @@ const styles = StyleSheet.create({
   rowMain: { flex: 1 },
   rowTitle: { color: C.text, fontSize: 14, fontWeight: "600" },
   rowSub: { color: C.muted, fontSize: 12, marginTop: 4 },
-  rowSubHl: { color: C.blue },
-  progressTrack: { height: 3, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.15)", marginTop: 8 },
+  rowSubHl: { color: C.accentText },
+  progressTrack: { height: 3, borderRadius: 2, backgroundColor: C.surface2, marginTop: 8 },
   progressFill: { height: 3, borderRadius: 2, backgroundColor: C.purple },
   iconBtn: { width: 40, height: 44, alignItems: "center", justifyContent: "center" },
   iconBtnText: { fontSize: 15 },
   playBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: C.purple, alignItems: "center", justifyContent: "center" },
-  playBtnText: { color: "#FFFFFF", fontSize: 15 },
+  playBtnText: { color: C.onPurple, fontSize: 15 },
   check: { width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: C.muted, alignItems: "center", justifyContent: "center" },
   checkOn: { backgroundColor: C.purple, borderColor: C.purple },
-  checkText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
+  checkText: { color: C.onPurple, fontSize: 13, fontWeight: "700" },
   editBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 4 },
   selectAllBtn: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8 },
   selectAllText: { color: C.purpleBright, fontSize: 14 },
   unfollowBtn: { backgroundColor: C.red, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center" },
-  unfollowText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  unfollowText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   btnDisabled: { opacity: 0.4 },
   discover: { alignItems: "center", paddingVertical: 14 },
-  discoverText: { color: C.purpleBright, fontSize: 14 },
+  discoverText: { color: C.link, fontSize: 14 },
   groupLabel: { color: C.muted, fontSize: 12, marginTop: 10, marginBottom: 8 },
   empty: { alignItems: "center", marginTop: 64, paddingHorizontal: 32 },
   emptyIcon: { fontSize: 36, marginBottom: 12 },
   emptyTitle: { color: C.text, fontSize: 16, fontWeight: "600", textAlign: "center" },
   emptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
   primaryBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center", alignItems: "center" },
-  primaryBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   ghostBtn: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 10, minHeight: 44, justifyContent: "center", alignItems: "center" },
   ghostBtnText: { color: C.text2, fontSize: 14, fontWeight: "600" },
   confirmText: { color: C.text2, fontSize: 14, lineHeight: 20 },

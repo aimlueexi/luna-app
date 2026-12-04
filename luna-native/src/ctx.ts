@@ -3,6 +3,7 @@
 
 import type { LangCode, LangSetting } from "./i18n";
 import type { LiveChannel, LiveSource, QosStats, VideoItem, VideoSource } from "./data";
+import type { ResolvedTheme, ThemeTokens } from "./theme";
 
 export type NetworkProxy = { general: string; hls: string; auth: boolean };
 export type TvboxSub = { id: string; url: string; name: string; addedAt: string };
@@ -53,6 +54,9 @@ export type AppCtx = {
   setRecentSubtitleUrls: (v: string[] | ((p: string[]) => string[])) => void;
   themeMode: "system" | "light" | "dark";
   setThemeMode: (v: "system" | "light" | "dark") => void;
+  // 批次 5：解析后的实际主题 + token（页面经 ctx 取色，叶子组件经 ThemeContext）
+  resolvedTheme: ResolvedTheme;
+  theme: ThemeTokens;
   autoSkip: boolean;
   setAutoSkip: (v: boolean) => void;
 
