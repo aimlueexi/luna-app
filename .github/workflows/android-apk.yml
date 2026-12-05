@@ -2,7 +2,7 @@ name: Android APK
 
 on:
   push:
-    branches: [main, feature/new-prototype]
+    branches: [main]
     paths:
       - "luna-native/**"
       - ".github/workflows/android-apk.yml"
