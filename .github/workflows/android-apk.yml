@@ -80,9 +80,9 @@ jobs:
           echo "Downloading EAS build $BUILD_ID"
           npx --yes eas-cli@latest build:download \
             --build-id "$BUILD_ID" \
-            --non-interactive \
-            --json > "$RUNNER_TEMP/eas-download.json"
-          APK_PATH=$(node -e 'const fs=require("fs"); const result=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(typeof result.path!=="string") throw new Error("EAS did not return an artifact path"); process.stdout.write(result.path);' "$RUNNER_TEMP/eas-download.json")
+            --non-interactive
+          APK_PATH=$(find . -maxdepth 2 -name "*.apk" -print -quit)
+          test -n "$APK_PATH" || { echo "APK not found after download" >&2; exit 1; }
           mkdir -p artifacts
           cp "$APK_PATH" artifacts/luna-preview.apk
 
