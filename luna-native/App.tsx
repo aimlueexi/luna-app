@@ -1788,7 +1788,15 @@ function AppContent() {
             }}
             accessibilityLabel={x.label}
           >
-            <Feather name={x.icon as any} size={22} color={tab === x.id ? C.tabActive : C.muted} />
+            <View style={styles.tabIconWrap}>
+              <Feather name={x.icon as any} size={22} color={tab === x.id ? C.tabActive : C.muted} />
+              {x.id === "watchlist" && myWatchlist.length > 0 ? (
+                <View style={styles.tabBadge}>
+                  <Text style={styles.tabBadgeText}>{myWatchlist.length > 99 ? "99+" : myWatchlist.length}</Text>
+                </View>
+              ) : null}
+            </View>
+            <Text style={[styles.tabLabel, tab === x.id ? styles.tabLabelActive : null]}>{x.label}</Text>
           </Pressable>
         ))}
       </View>
@@ -2277,6 +2285,22 @@ const makeStyles = (C: ThemeTokens) =>
     paddingBottom: 4,
   },
   tabItem: { flex: 1, alignItems: "center", paddingVertical: 6, minHeight: 44 },
+  tabIconWrap: { position: "relative" },
+  tabBadge: {
+    position: "absolute",
+    top: -4,
+    right: -10,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: C.red,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 4,
+  },
+  tabBadgeText: { color: "#fff", fontSize: 10, fontWeight: "700" },
+  tabLabel: { color: C.muted, fontSize: 11, marginTop: 2 },
+  tabLabelActive: { color: C.tabActive },
   tabActive: { color: C.tabActive },
   viewAllBtn: { paddingHorizontal: 4 },
   viewAllText: { color: C.muted, fontSize: 12 },

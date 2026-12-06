@@ -7,6 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { isPictureInPictureSupported, useVideoPlayer, VideoView } from "expo-video";
+import * as ScreenOrientation from "expo-screen-orientation";
 import {
   episodeRangeLabel,
   fetchWithTimeout,
@@ -177,9 +178,10 @@ export function PlayerPage({
     onQosEvent,
   };
 
-  // 关闭播放器时强制回写一次进度，避免节流窗口内退出导致进度没落盘
+  // 关闭播放器时强制回写一次进度，避免节流窗口内退出导致进度没落盘；全屏中关闭时恢复竖屏
   useEffect(() => {
     return () => {
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
       const s = stateRef.current;
       if (s.isLive || !(s.duration > 0)) return;
       const pct = Math.min(100, Math.round((s.currentTime / s.duration) * 100));
@@ -755,8 +757,15 @@ export function PlayerPage({
           contentFit="contain"
           nativeControls={false}
           allowsPictureInPicture={pipSupported}
-          onFullscreenEnter={() => setFullscreen(true)}
-          onFullscreenExit={() => setFullscreen(false)}
+          onFullscreenEnter={() => {
+            setFullscreen(true);
+            // 全屏锁横屏（对齐参考版 orientation.lock("landscape")）
+            ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => {});
+          }}
+          onFullscreenExit={() => {
+            setFullscreen(false);
+            ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+          }}
         />
         {/* 亮度遮罩（RN 无系统亮度 API：<1 黑色遮罩、>1 白色提亮近似） */}
         {brightness < 1 ? <View pointerEvents="none" style={[styles.brightnessMask, { backgroundColor: "#000000", opacity: (1 - brightness) * 0.7 }]} /> : null}

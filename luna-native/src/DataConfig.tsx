@@ -164,36 +164,36 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): boolean {
     ctx.setTvboxSubs(merged);
   }
 
-  // 视频源合并（按 api 去重，默认源互斥）
+  // 视频源/直播源合并累加器：多段合并（Luna/ChiTV 段 + TVBox 段）共用同一数组，最后统一落盘，
+  // 避免后一段用旧 state 重建数组覆盖前一段的结果
+  const mergedVideo: VideoSource[] = [...ctx.videoSources];
+  const knownVideo = new Set(ctx.videoSources.map((s) => s.api));
+  let videoChanged = false;
+  const mergedLive = [...ctx.liveSources];
+  const knownLive = new Set(ctx.liveSources.map((s) => s.m3u));
+  let liveChanged = false;
+
+  // 视频源合并（按 api 去重，默认源互斥：新默认清旧默认且生效，末个胜出）
   const found = extractVideoSources(parsed);
   if (found.length > 0) {
-    const known = new Set(ctx.videoSources.map((s) => s.api));
-    const merged: VideoSource[] = [...ctx.videoSources];
-    let hasDefault = merged.some((s) => s.isDefault);
     found.forEach((it) => {
-      if (known.has(it.api)) return;
-      known.add(it.api);
-      const isDefault = it.isDefault && !hasDefault;
-      if (it.isDefault) {
-        merged.forEach((m) => (m.isDefault = false));
-        hasDefault = true;
-      }
-      merged.push({ id: newId("video"), name: it.name, api: it.api, enabled: it.enabled, isDefault, isAdult: it.isAdult, detailUrl: it.detailUrl });
+      if (knownVideo.has(it.api)) return;
+      knownVideo.add(it.api);
+      if (it.isDefault) mergedVideo.forEach((m) => (m.isDefault = false));
+      mergedVideo.push({ id: newId("video"), name: it.name, api: it.api, enabled: it.enabled, isDefault: !!it.isDefault, isAdult: it.isAdult, detailUrl: it.detailUrl });
+      videoChanged = true;
     });
-    ctx.setVideoSources(merged);
   }
 
   // ChiTV 的 live.sources 是直播源（按 m3u 合并，保留启停状态）
   if (isChiTV && Array.isArray(parsed.live?.sources)) {
-    const known = new Set(ctx.liveSources.map((s) => s.m3u));
-    const merged = [...ctx.liveSources];
     parsed.live.sources.forEach((s: any) => {
       const m3u = typeof s?.m3u === "string" ? s.m3u : typeof s?.url === "string" ? s.url : "";
-      if (!m3u || known.has(m3u)) return;
-      known.add(m3u);
-      merged.push({ id: newId("live"), name: typeof s.name === "string" && s.name ? s.name : "未命名直播源", m3u, epg: typeof s.epg === "string" ? s.epg : "", enabled: s.enabled !== false });
+      if (!m3u || knownLive.has(m3u)) return;
+      knownLive.add(m3u);
+      mergedLive.push({ id: newId("live"), name: typeof s.name === "string" && s.name ? s.name : "未命名直播源", m3u, epg: typeof s.epg === "string" ? s.epg : "", enabled: s.enabled !== false });
+      liveChanged = true;
     });
-    ctx.setLiveSources(merged);
   }
 
   // live.favorites：字符串 ID 列表 → 追剧 ID（非空才替换）；对象列表 → 直播收藏
@@ -259,31 +259,29 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): boolean {
     ctx.setWatchHistory([...byId.values()].sort((a, b) => (b.watchedAt || 0) - (a.watchedAt || 0)).slice(0, 50));
   }
 
-  // TVBox 形状（sites/lives）
+  // TVBox 形状（sites/lives）：并入同一累加器，不覆盖前段合并结果；字段完整带入
   const tvbox = extractTvboxSources(parsed);
   if (tvbox.video.length > 0 || tvbox.live.length > 0) {
-    if (tvbox.video.length > 0) {
-      const known = new Set(ctx.videoSources.map((s) => s.api));
-      const merged = [...ctx.videoSources];
-      tvbox.video.forEach((it) => {
-        if (known.has(it.api)) return;
-        known.add(it.api);
-        merged.push({ id: newId("video"), name: it.name, api: it.api, enabled: it.enabled });
-      });
-      ctx.setVideoSources(merged);
-    }
-    if (tvbox.live.length > 0) {
-      const known = new Set(ctx.liveSources.map((s) => s.m3u));
-      const merged = [...ctx.liveSources];
-      tvbox.live.forEach((it) => {
-        if (known.has(it.m3u)) return;
-        known.add(it.m3u);
-        merged.push({ id: newId("live"), name: it.name, m3u: it.m3u, epg: it.epg, enabled: it.enabled });
-      });
-      ctx.setLiveSources(merged);
-    }
+    tvbox.video.forEach((it: any) => {
+      if (knownVideo.has(it.api)) return;
+      knownVideo.add(it.api);
+      if (it.isDefault) mergedVideo.forEach((m) => (m.isDefault = false));
+      mergedVideo.push({ id: newId("video"), name: it.name, api: it.api, enabled: it.enabled, isDefault: !!it.isDefault, isAdult: it.isAdult, detailUrl: it.detailUrl });
+      videoChanged = true;
+    });
+    tvbox.live.forEach((it) => {
+      if (knownLive.has(it.m3u)) return;
+      knownLive.add(it.m3u);
+      mergedLive.push({ id: newId("live"), name: it.name, m3u: it.m3u, epg: it.epg, enabled: it.enabled });
+      liveChanged = true;
+    });
+    if (videoChanged) ctx.setVideoSources(mergedVideo);
+    if (liveChanged) ctx.setLiveSources(mergedLive);
     return true;
   }
+
+  if (videoChanged) ctx.setVideoSources(mergedVideo);
+  if (liveChanged) ctx.setLiveSources(mergedLive);
 
   return isLuna || isChiTV || found.length > 0 || Array.isArray(parsed?.searchHistory) || Array.isArray(parsed?.favorites) || Array.isArray(parsed?.history) || !!st;
 }

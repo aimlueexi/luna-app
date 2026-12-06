@@ -18,6 +18,7 @@
     "expo": "~58.1.1",
     "expo-document-picker": "~58.0.5",
     "expo-file-system": "~58.0.16",
+    "expo-screen-orientation": "~58.0.4",
     "expo-video": "~58.0.14",
     "react": "19.3.0",
     "react-native": "0.88.1",
@@ -36,6 +37,7 @@
     "moduleNameMapper": {
       "^@expo/vector-icons$": "<rootDir>/__mocks__/vector-icons.js",
       "^react-native-safe-area-context$": "<rootDir>/__mocks__/safe-area-context.js",
+      "^expo-screen-orientation$": "<rootDir>/__mocks__/screen-orientation.js",
       "^expo-font$": "<rootDir>/__mocks__/expo-font.js",
       "^expo-asset$": "<rootDir>/__mocks__/expo-asset.js"
     }
