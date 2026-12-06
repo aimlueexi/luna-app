@@ -67,6 +67,8 @@ export function PlayerPage({
   qosEnabled,
   onQosEvent,
   showToast,
+  myWatchlist,
+  onToggleWatchlist,
 }: {
   item: VideoItem;
   selectedEpisode: number;
@@ -94,6 +96,8 @@ export function PlayerPage({
   qosEnabled?: boolean;
   onQosEvent?: (kind: "start" | "buffer" | "error", ms?: number) => void;
   showToast: (msg: string) => void;
+  myWatchlist?: string[];
+  onToggleWatchlist?: (id: string) => void;
 }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
@@ -1070,6 +1074,9 @@ export function PlayerPage({
                       onClose();
                       onOpenRelated(it);
                     }}
+                    isWatchlisted={(myWatchlist || []).includes(it.id)}
+                    onToggleWatchlist={onToggleWatchlist}
+                    toggleLabel={t((myWatchlist || []).includes(it.id) ? "unfollow" : "navWatchlist")}
                   />
                 </View>
               ))}

@@ -1231,7 +1231,7 @@ function AppContent() {
             <SectionTitle title={t("homeContinue")} color={C.blue} />
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
               {unfinishedWatching.map((item) => (
-                <PosterCard key={item.id} item={item} showProgress onPress={() => openItem(item)} />
+                <PosterCard key={item.id} item={item} showProgress onPress={() => openItem(item)} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
               ))}
             </ScrollView>
           </View>
@@ -1281,7 +1281,7 @@ function AppContent() {
           ) : (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
               {latestRowItems.map((item) => (
-                <PosterCard key={item.id} item={item} onPress={() => openItem(item)} />
+                <PosterCard key={item.id} item={item} onPress={() => openItem(item)} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
               ))}
             </ScrollView>
           )}
@@ -1297,7 +1297,7 @@ function AppContent() {
             ) : (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
                 {doubanItems.map((item) => (
-                  <PosterCard key={item.id} item={item} onPress={() => openItem(item)} />
+                  <PosterCard key={item.id} item={item} onPress={() => openItem(item)} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
                 ))}
               </ScrollView>
             )}
@@ -1382,6 +1382,8 @@ function AppContent() {
         loadingMore={categoryLoadingMore}
         onLoadMore={loadMoreCategory}
         onOpen={openItem}
+        myWatchlist={myWatchlist}
+        onToggleWatchlist={toggleWatchlist}
       />
     );
   };
@@ -1494,7 +1496,7 @@ function AppContent() {
               <View style={styles.gridWrap}>
                 {searchLocalResults.map((item) => (
                   <View key={item.id} style={styles.gridCell}>
-                    <PosterCard item={item} fluid onPress={() => openItem(item)} />
+                    <PosterCard item={item} fluid onPress={() => openItem(item)} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
                   </View>
                 ))}
               </View>
@@ -1524,6 +1526,9 @@ function AppContent() {
                             : item.year || ""
                         }
                         onPress={() => openItem(item)}
+                        isWatchlisted={myWatchlist.includes(item.id)}
+                        onToggleWatchlist={toggleWatchlist}
+                        toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")}
                       />
                     </View>
                   ))}
@@ -1892,6 +1897,8 @@ function AppContent() {
               : 0;
           })()}
           related={relatedFor(activePlayerItem)}
+          myWatchlist={myWatchlist}
+          onToggleWatchlist={toggleWatchlist}
           onClose={closePlayer}
           onSwitchSource={switchPlayerSource}
           onProgress={onPlayerProgress}
@@ -2006,6 +2013,8 @@ function CategoryBody({
   loadingMore,
   onLoadMore,
   onOpen,
+  myWatchlist,
+  onToggleWatchlist,
 }: {
   lang: LangCode;
   t: (key: string) => string;
@@ -2020,6 +2029,8 @@ function CategoryBody({
   loadingMore: boolean;
   onLoadMore: () => void;
   onOpen: (item: VideoItem) => void;
+  myWatchlist: string[];
+  onToggleWatchlist: (id: string) => void;
 }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
@@ -2159,6 +2170,9 @@ function CategoryBody({
                 : item.year || item.currentUpdate || ""
           }
           onPress={() => onOpen(item)}
+          isWatchlisted={myWatchlist.includes(item.id)}
+          onToggleWatchlist={onToggleWatchlist}
+          toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")}
         />
       )}
     />

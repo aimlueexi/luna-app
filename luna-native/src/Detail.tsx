@@ -317,7 +317,7 @@ export function DetailPage({
               <View style={styles.gridWrap}>
                 {related.map((it) => (
                   <View key={`rel-${it.id}`} style={styles.gridCell}>
-                    <PosterCard item={it} fluid onPress={() => onOpenRelated(it)} />
+                    <PosterCard item={it} fluid onPress={() => onOpenRelated(it)} isWatchlisted={myWatchlist.includes(it.id)} onToggleWatchlist={onToggleWatchlist} toggleLabel={t(myWatchlist.includes(it.id) ? "unfollow" : "navWatchlist")} />
                   </View>
                 ))}
               </View>
