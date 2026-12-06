@@ -3,7 +3,6 @@
     "name": "luna",
     "slug": "luna",
     "version": "1.0.0",
-    "icon": "./assets/luna-app-icon.png",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "ios": {
@@ -11,11 +10,7 @@
       "bundleIdentifier": "com.luna.streaming"
     },
     "android": {
-      "package": "com.luna.streaming",
-      "adaptiveIcon": {
-        "backgroundColor": "#0B0F2A",
-        "foregroundImage": "./assets/adaptive-foreground.png"
-      }
+      "package": "com.luna.streaming"
     },
     "plugins": [
       "expo-video",
