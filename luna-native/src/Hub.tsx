@@ -9,6 +9,16 @@ import { Sheet } from "./Sheet";
 import type { AppCtx } from "./ctx";
 import type { ThemeTokens } from "./theme";
 
+// 豆瓣图片防盗链：doubanio.com 域名的图片请求带 Referer，其余图片不加 header
+function doubanImageHeaders(uri: string) {
+  try {
+    const host = new URL(uri).hostname;
+    return host.includes("doubanio.com") ? { Referer: "https://movie.douban.com/" } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 
 type HubTab = "watchlist" | "continue" | "history";
 
@@ -61,7 +71,11 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
   ) => (
     <Pressable key={item.id} style={styles.row} accessibilityLabel={item.title} onPress={opts.onRowClick}>
       <View style={styles.thumb}>
-        {item.poster ? <Image source={{ uri: item.poster }} style={styles.thumbImg} /> : <Text style={styles.thumbFallback}>{(item.title || "?").slice(0, 1)}</Text>}
+        {item.poster ? (
+          <Image source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }} style={styles.thumbImg} />
+        ) : (
+          <Text style={styles.thumbFallback}>{(item.title || "?").slice(0, 1)}</Text>
+        )}
       </View>
       <View style={styles.rowMain}>
         <Text style={styles.rowTitle} numberOfLines={1}>
@@ -182,7 +196,11 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                   >
                     <View style={[styles.check, checked ? styles.checkOn : null]}>{checked ? <Text style={styles.checkText}>✓</Text> : null}</View>
                     <View style={styles.thumb}>
-                      {item.poster ? <Image source={{ uri: item.poster }} style={styles.thumbImg} /> : <Text style={styles.thumbFallback}>{(item.title || "?").slice(0, 1)}</Text>}
+                      {item.poster ? (
+                        <Image source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }} style={styles.thumbImg} />
+                      ) : (
+                        <Text style={styles.thumbFallback}>{(item.title || "?").slice(0, 1)}</Text>
+                      )}
                     </View>
                     <View style={styles.rowMain}>
                       <Text style={styles.rowTitle} numberOfLines={1}>

@@ -747,9 +747,9 @@ export function PlayerPage({
         {brightness < 1 ? <View pointerEvents="none" style={[styles.brightnessMask, { backgroundColor: "#000000", opacity: (1 - brightness) * 0.7 }]} /> : null}
         {brightness > 1 ? <View pointerEvents="none" style={[styles.brightnessMask, { backgroundColor: C.onPurple, opacity: (brightness - 1) * 0.25 }]} /> : null}
 
-        {/* 外挂字幕覆盖层 */}
+        {/* 外挂字幕覆盖层：控制栏可见时上移到控制行上方，控制栏隐藏时回到底部默认位置 */}
         {activeCue ? (
-          <View pointerEvents="none" style={styles.subtitleWrap}>
+          <View pointerEvents="none" style={[styles.subtitleWrap, { bottom: showUi ? 150 : 64 }]}>
             <Text style={styles.subtitleText}>{activeCue.text}</Text>
           </View>
         ) : null}
@@ -993,7 +993,6 @@ export function PlayerPage({
 
       {/* 视频下方内容区 */}
       <ScrollView style={styles.flex} contentContainerStyle={styles.content}>
-        <Text style={styles.contentTitle}>{item.title}</Text>
         <Text style={styles.contentMeta}>
           {[item.year, ...((item.genre || []) as string[]), item.area, item.currentUpdate].filter(Boolean).join(" · ")}
         </Text>

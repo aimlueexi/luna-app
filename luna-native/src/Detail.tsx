@@ -13,6 +13,16 @@ import { Sheet } from "./Sheet";
 import { SourcesSheetBody } from "./SourcesSheet";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
+// 豆瓣图片防盗链：doubanio.com 域名的图片请求带 Referer，其余图片不加 header
+function doubanImageHeaders(uri: string) {
+  try {
+    const host = new URL(uri).hostname;
+    return host.includes("doubanio.com") ? { Referer: "https://movie.douban.com/" } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 
 export function DetailPage({
   item,
@@ -142,7 +152,7 @@ export function DetailPage({
         <View style={styles.backdrop}>
           {item.poster && !imgFail ? (
             <Animated.Image
-              source={{ uri: item.poster }}
+              source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }}
               style={[styles.backdropImg, { transform: [{ translateY: backdropTranslate }] }]}
               onError={() => setImgFail(true)}
             />

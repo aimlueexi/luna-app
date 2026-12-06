@@ -9,7 +9,6 @@ import {
   Image,
   Modal,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -17,6 +16,8 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { Feather } from "@expo/vector-icons";
+import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   DEFAULT_DOUBAN_ENDPOINT,
   DEFAULT_DOUBAN_MOVIE_TAGS,
@@ -106,18 +107,43 @@ type TabId = "home" | "category" | "watchlist" | "profile";
 // 分类页固定六个（源站 class 表有时才显示，源站其他分类跟在后面）
 const PINNED_CATS = ["全部", "电影", "电视剧", "动漫", "综艺", "纪录片"];
 
-function SectionTitle({ title, color }: { title: string; color?: string }) {
+// 豆瓣图片防盗链：doubanio.com 域名的图片请求带 Referer，其余图片不加 header
+function doubanImageHeaders(uri: string) {
+  try {
+    const host = new URL(uri).hostname;
+    return host.includes("doubanio.com") ? { Referer: "https://movie.douban.com/" } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function SectionTitle({
+  title,
+  color,
+  t,
+  action,
+}: {
+  title: string;
+  color?: string;
+  t?: (key: string) => string;
+  action?: () => void;
+}) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
   return (
     <View style={styles.sectionHead}>
       <View style={[styles.sectionBar, color ? { backgroundColor: color } : null]} />
       <Text style={styles.sectionTitle}>{title}</Text>
+      {action && t ? (
+        <Pressable onPress={action} accessibilityLabel={t("viewAll")} style={styles.viewAllBtn}>
+          <Text style={styles.viewAllText}>{t("viewAll")}</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
 
-export default function App() {
+function AppContent() {
   const [tab, setTab] = useState<TabId>("home");
   const [langSetting, setLangSetting] = useState<LangSetting>("system");
   const lang: LangCode = resolveLang(langSetting);
@@ -182,6 +208,7 @@ export default function App() {
   const [lockVerifyInput, setLockVerifyInput] = useState("");
   const [toast, setToast] = useState("");
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const insets = useSafeAreaInsets();
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -1149,7 +1176,11 @@ export default function App() {
                 openSearch();
               }}
             >
-              {heroItem.poster ? <Image source={{ uri: heroItem.poster }} style={styles.heroImg} /> : <View style={[styles.heroImg, styles.posterFallback]} />}
+              {heroItem.poster ? (
+                <Image source={{ uri: heroItem.poster, headers: doubanImageHeaders(heroItem.poster) }} style={styles.heroImg} />
+              ) : (
+                <View style={[styles.heroImg, styles.posterFallback]} />
+              )}
               <View style={styles.heroShade}>
                 <Text style={styles.heroLabel}>{t("doubanHeroLabel")}</Text>
                 <Text style={styles.heroTitle} numberOfLines={1}>
@@ -1161,7 +1192,15 @@ export default function App() {
         ) : null}
 
         <View>
-          <SectionTitle title={t("cmsLatest")} color={C.purple} />
+          <SectionTitle
+            title={t("cmsLatest")}
+            color={C.purple}
+            t={t}
+            action={() => {
+              setTab("category");
+              setSelectedCategory("全部");
+            }}
+          />
           {sourceLatestState === "loading" && sourceLatest.length === 0 ? (
             <View style={styles.rowContent}>
               {[0, 1, 2].map((i) => (
@@ -1214,7 +1253,7 @@ export default function App() {
               {liveRowChannels.map((ch, i) => (
                 <Pressable key={`${ch.sourceId}-${i}`} style={styles.liveCard} accessibilityLabel={ch.name} onPress={() => playLiveChannel(ch)}>
                   {ch.logo ? (
-                    <Image source={{ uri: ch.logo }} style={styles.liveLogo} />
+                    <Image source={{ uri: ch.logo, headers: doubanImageHeaders(ch.logo) }} style={styles.liveLogo} />
                   ) : (
                     <Text style={styles.liveName} numberOfLines={2}>
                       {ch.name}
@@ -1565,16 +1604,16 @@ export default function App() {
   }, []);
 
   const tabs: Array<{ id: TabId; label: string; icon: string }> = [
-    { id: "home", label: t("navHome"), icon: "⌂" },
-    { id: "category", label: t("navCategory"), icon: "▦" },
-    { id: "watchlist", label: t("navWatchlist"), icon: "♥" },
-    { id: "profile", label: t("navProfile"), icon: "◉" },
+    { id: "home", label: t("navHome"), icon: "home" },
+    { id: "category", label: t("navCategory"), icon: "grid" },
+    { id: "watchlist", label: t("navWatchlist"), icon: "heart" },
+    { id: "profile", label: t("navProfile"), icon: "user" },
   ];
 
   if (disclaimerExited) {
     return (
       <ThemeContext.Provider value={theme}>
-        <SafeAreaView style={styles.root} testID="app-root">
+        <View testID="app-root" style={[styles.root, { paddingTop: insets.top }]}>
           <StatusBar barStyle={resolvedTheme === "light" ? "dark-content" : "light-content"} />
           <View style={styles.emptyWrap}>
             <Text style={styles.emptyTitle}>{t("exitTitle")}</Text>
@@ -1583,14 +1622,14 @@ export default function App() {
               <Text style={styles.primaryBtnText}>{t("reEnter")}</Text>
             </Pressable>
           </View>
-        </SafeAreaView>
+        </View>
       </ThemeContext.Provider>
     );
   }
 
   return (
     <ThemeContext.Provider value={theme}>
-    <SafeAreaView style={styles.root} testID="app-root">
+    <View testID="app-root" style={[styles.root, { paddingTop: insets.top }]}>
       <StatusBar barStyle={resolvedTheme === "light" ? "dark-content" : "light-content"} />
       {showSearch ? (
         <>
@@ -1663,8 +1702,7 @@ export default function App() {
             }}
             accessibilityLabel={x.label}
           >
-            <Text style={[styles.tabIcon, tab === x.id ? styles.tabActive : null]}>{x.icon}</Text>
-            <Text style={[styles.tabLabel, tab === x.id ? styles.tabActive : null]}>{x.label}</Text>
+            <Feather name={x.icon as any} size={22} color={tab === x.id ? C.tabActive : C.muted} />
           </Pressable>
         ))}
       </View>
@@ -1858,9 +1896,13 @@ export default function App() {
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+    </View>
     </ThemeContext.Provider>
   );
+}
+
+export default function App() {
+  return <SafeAreaProvider><AppContent /></SafeAreaProvider>;
 }
 
 // ---------------------------------------------------------------------------
@@ -2073,9 +2115,16 @@ const makeStyles = (C: ThemeTokens) =>
   },
   searchEntryText: { color: C.muted, fontSize: 14 },
   homeContent: { paddingBottom: 24 },
-  sectionHead: { flexDirection: "row", alignItems: "center", paddingHorizontal: 16, marginTop: 18, marginBottom: 10 },
+  sectionHead: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    marginTop: 18,
+    marginBottom: 10,
+  },
   sectionBar: { width: 3, height: 14, borderRadius: 2, backgroundColor: C.purple, marginRight: 8 },
-  sectionTitle: { color: C.text, fontSize: 16, fontWeight: "600" },
+  sectionTitle: { flex: 1, color: C.text, fontSize: 16, fontWeight: "600" },
   rowContent: { paddingHorizontal: 16, gap: 10, flexDirection: "row" },
   card: { width: 112 },
   cardFluid: { flex: 1 },
@@ -2133,9 +2182,9 @@ const makeStyles = (C: ThemeTokens) =>
     paddingBottom: 4,
   },
   tabItem: { flex: 1, alignItems: "center", paddingVertical: 6, minHeight: 44 },
-  tabIcon: { color: C.muted, fontSize: 18 },
-  tabLabel: { color: C.muted, fontSize: 11, marginTop: 2 },
   tabActive: { color: C.tabActive },
+  viewAllBtn: { paddingHorizontal: 4 },
+  viewAllText: { color: C.muted, fontSize: 12 },
   placeholderWrap: { alignItems: "center", justifyContent: "center" },
   placeholderText: { color: C.muted, fontSize: 16 },
   toast: {

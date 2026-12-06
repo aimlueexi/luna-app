@@ -6,6 +6,16 @@ import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import type { VideoItem } from "./data";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
+// 豆瓣图片防盗链：doubanio.com 域名的图片请求带 Referer，其余图片不加 header
+function doubanImageHeaders(uri: string) {
+  try {
+    const host = new URL(uri).hostname;
+    return host.includes("doubanio.com") ? { Referer: "https://movie.douban.com/" } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function PosterCard({
   item,
   showProgress,
@@ -27,7 +37,11 @@ export function PosterCard({
     <Pressable style={fluid ? styles.cardFluid : styles.card} onPress={onPress} accessibilityLabel={item.title}>
       <View style={fluid ? styles.posterWrapFluid : styles.posterWrap}>
         {item.poster && !imgFail ? (
-          <Image source={{ uri: item.poster }} style={styles.poster} onError={() => setImgFail(true)} />
+          <Image
+            source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }}
+            style={styles.poster}
+            onError={() => setImgFail(true)}
+          />
         ) : (
           <View style={[styles.poster, styles.posterFallback]}>
             <Text style={styles.posterFallbackText}>▶</Text>
