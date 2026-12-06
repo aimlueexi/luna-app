@@ -15,6 +15,9 @@
       },
       "ios": {
         "simulator": false
+      },
+      "cache": {
+        "disabled": true
       }
     },
     "production": {
