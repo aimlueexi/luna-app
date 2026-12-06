@@ -1554,6 +1554,7 @@ function AppContent() {
                 onPress={() => {
                   closeSearch();
                   setTab("profile");
+                  setProfilePage("data");
                 }}
               >
                 <Text style={styles.primaryBtnText}>{t("emptyBtn")}</Text>
