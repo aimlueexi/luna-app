@@ -119,7 +119,13 @@ export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: 
   const networkBadge = networkProxy.general ? (networkProxy.hls ? t("proxyBoth") : t("generalProxyLabel")) : networkProxy.hls ? t("proxyHlsOnly") : t("notConfigured");
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.profileContent}>
-      <Text style={styles.profileTitle}>{t("profileTitle")}</Text>
+      <View style={styles.profileHead}>
+        <Text style={styles.profileTitle}>{t("profileTitle")}</Text>
+        <Pressable style={styles.bellBtn} accessibilityLabel={t("notifications")} onPress={ctx.openNotifications}>
+          <Text style={styles.bellText}>🔔</Text>
+          {ctx.unreadNotice && ctx.noticeCount > 0 ? <View style={styles.bellDot} /> : null}
+        </Pressable>
+      </View>
       <View style={styles.overviewCard}>
         <Text style={styles.overviewBadge}>{t("overviewBadge")}</Text>
         <Text style={styles.overviewTitle}>{t("overviewTitle")}</Text>
@@ -221,7 +227,18 @@ export function PlaybackPage({ ctx }: { ctx: AppCtx }) {
           <View style={styles.recentList}>
             <Text style={styles.recentTitle}>{t("recentUsed")}</Text>
             {recentSubtitleUrls.map((u) => (
-              <Pressable key={u} style={styles.recentItem} accessibilityLabel={u} onPress={() => setDraft(u)}>
+              <Pressable
+                key={u}
+                style={styles.recentItem}
+                accessibilityLabel={u}
+                onPress={() => {
+                  // 点最近项立即生效（对齐参考版），同时回填草稿
+                  setDraft(u);
+                  setSubtitleUrl(u);
+                  setRecentSubtitleUrls((prev) => [u, ...prev.filter((x) => x !== u)].slice(0, 8));
+                  showToast(t("subtitleSaved"));
+                }}
+              >
                 <Text style={styles.recentItemText} numberOfLines={1}>
                   {u}
                 </Text>
@@ -655,6 +672,10 @@ const makeStyles = (C: ThemeTokens) =>
   subpageContent: { paddingHorizontal: 16, paddingBottom: 24 },
   profileContent: { paddingHorizontal: 16, paddingBottom: 24 },
   profileTitle: { color: C.text, fontSize: 20, fontWeight: "700", marginTop: 8, marginBottom: 12 },
+  profileHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  bellBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  bellText: { fontSize: 18 },
+  bellDot: { position: "absolute", top: 8, right: 8, width: 8, height: 8, borderRadius: 4, backgroundColor: C.red },
   overviewCard: { backgroundColor: C.surface, borderRadius: 14, padding: 16 },
   overviewBadge: { color: C.accentText, fontSize: 12 },
   overviewTitle: { color: C.text, fontSize: 16, fontWeight: "600", marginTop: 4 },

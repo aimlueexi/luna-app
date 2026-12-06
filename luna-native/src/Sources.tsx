@@ -8,7 +8,9 @@ import {
   extractVideoSources,
   fetchLiveChannels,
   fetchWithTimeout,
+  getGeneralProxyBase,
   parseEpgXml,
+  proxyFetchUrl,
   parseImportJson,
   parseM3u,
   type EpgProgram,
@@ -367,7 +369,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
     setEpgLoading(true);
     setEpgModal({ source: s, programs: [] });
     try {
-      const res = await fetchWithTimeout(s.epg);
+      const res = await fetchWithTimeout(proxyFetchUrl(s.epg, getGeneralProxyBase()));
       if (!res.ok) throw new Error("HTTP " + res.status);
       const programs = parseEpgXml(await res.text());
       setEpgModal({ source: s, programs });

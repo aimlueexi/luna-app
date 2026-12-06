@@ -8,7 +8,8 @@ jest.mock("@react-native-async-storage/async-storage", () =>
 );
 
 const mockFetch = jest.fn(async (url: string) => {
-  const u = String(url);
+  const rawU = String(url);
+  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
   if (u.includes("search_subjects")) {
     return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
   }
@@ -118,7 +119,8 @@ describe("数据与配置导入导出（批次 4）", () => {
     await fireEvent.press(utils.getByLabelText("恢复出厂设置"));
     await waitFor(() => expect(utils.getByLabelText("确认恢复出厂")).toBeTruthy());
     await fireEvent.press(utils.getByLabelText("确认恢复出厂"));
-    await waitFor(() => expect(utils.getByText("使用声明")).toBeTruthy());
+    // 恢复出厂后语言回跟随系统（测试环境系统语言为英文）
+    await waitFor(() => expect(utils.queryByText("使用声明") || utils.queryByText("Terms of Use")).toBeTruthy());
     await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem("luna-video-sources")) || "[]")).toEqual([]));
   });
 });

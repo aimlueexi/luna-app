@@ -5,6 +5,7 @@
 import { useMemo, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Pressable, Share, StyleSheet, Text, TextInput, View } from "react-native";
+import * as Clipboard from "expo-clipboard";
 import {
   DEFAULT_DOUBAN_MOVIE_TAGS,
   DEFAULT_DOUBAN_TV_TAGS,
@@ -71,7 +72,10 @@ export function buildExportJson(ctx: AppCtx) {
 
 // ---- 导入兼容（Luna v2 / TVBox / ChiTV）----
 
-export function applyImportedConfig(ctx: AppCtx, parsed: any): boolean {
+export type ImportResult = { ok: boolean; video: number; live: number; fav: number; hist: number };
+
+export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
+  const counts = { video: 0, live: 0, fav: 0, hist: 0 };
   const isLuna = typeof parsed?.version === "number";
   const isChiTV = Array.isArray(parsed?.sources);
   const st = parsed?.settings;
@@ -80,7 +84,9 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): boolean {
     if (theme === "system" || theme === "light" || theme === "dark") ctx.setThemeMode(theme);
     const locale = st.appLocale ?? st.language;
     if (typeof locale === "string") {
-      if (locale === "system" || locale === "zh-CN" || locale === "zh" || locale === "zh-Hans") ctx.setLangSetting("zh-CN");
+      // system 保留跟随系统（对齐参考版，不落成简体）
+      if (locale === "system") ctx.setLangSetting("system");
+      else if (locale === "zh-CN" || locale === "zh" || locale === "zh-Hans") ctx.setLangSetting("zh-CN");
       else if (locale === "zh-TW" || locale === "zh-Hant") ctx.setLangSetting("zh-TW");
       else if (locale === "en" || locale === "en-US") ctx.setLangSetting("en");
     }
@@ -182,6 +188,7 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): boolean {
       if (it.isDefault) mergedVideo.forEach((m) => (m.isDefault = false));
       mergedVideo.push({ id: newId("video"), name: it.name, api: it.api, enabled: it.enabled, isDefault: !!it.isDefault, isAdult: it.isAdult, detailUrl: it.detailUrl });
       videoChanged = true;
+      counts.video += 1;
     });
   }
 
@@ -193,6 +200,7 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): boolean {
       knownLive.add(m3u);
       mergedLive.push({ id: newId("live"), name: typeof s.name === "string" && s.name ? s.name : "未命名直播源", m3u, epg: typeof s.epg === "string" ? s.epg : "", enabled: s.enabled !== false });
       liveChanged = true;
+      counts.live += 1;
     });
   }
 
@@ -202,61 +210,73 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): boolean {
     if (favs.every((x: any) => typeof x === "string")) {
       ctx.setMyWatchlist(favs.filter((x: any) => typeof x === "string" && x));
     } else if (favs.every((x: any) => x && typeof x === "object")) {
-      ctx.setLiveFavorites(
-        favs
-          .filter((x: any) => typeof x.m3u === "string" && x.m3u)
-          .map((x: any) => ({ name: typeof x.name === "string" ? x.name : "未命名直播源", m3u: x.m3u, logo: typeof x.logo === "string" ? x.logo : "", group: typeof x.group === "string" ? x.group : "" }))
-          .slice(0, 50),
-      );
+      // ChiTV 形状认 url 字段，Luna 形状认 m3u，两者都收（对齐参考版）
+      const chans = favs
+        .map((x: any) => ({ name: typeof x.name === "string" && x.name ? x.name : "未命名直播源", m3u: typeof x.m3u === "string" && x.m3u ? x.m3u : typeof x.url === "string" ? x.url : "", logo: typeof x.logo === "string" ? x.logo : "", group: typeof x.group === "string" ? x.group : "" }))
+        .filter((x: any) => x.m3u);
+      if (chans.length > 0) ctx.setLiveFavorites(chans.slice(0, 50));
     }
   }
   if (Array.isArray(parsed?.live?.recent) && parsed.live.recent.length > 0) {
     const recent = parsed.live.recent;
     if (recent.every((x: any) => x && typeof x === "object")) {
-      ctx.setLiveRecent(
-        recent
-          .filter((x: any) => typeof x.m3u === "string" && x.m3u)
-          .map((x: any) => ({ name: typeof x.name === "string" ? x.name : "未命名直播源", m3u: x.m3u, logo: typeof x.logo === "string" ? x.logo : "", group: typeof x.group === "string" ? x.group : "" }))
-          .slice(0, 14),
-      );
+      const chans = recent
+        .map((x: any) => ({ name: typeof x.name === "string" && x.name ? x.name : "未命名直播源", m3u: typeof x.m3u === "string" && x.m3u ? x.m3u : typeof x.url === "string" ? x.url : "", logo: typeof x.logo === "string" ? x.logo : "", group: typeof x.group === "string" ? x.group : "" }))
+        .filter((x: any) => x.m3u);
+      if (chans.length > 0) ctx.setLiveRecent(chans.slice(0, 14));
     }
   }
   if (Array.isArray(parsed?.live?.liveFavorites) && parsed.live.liveFavorites.length > 0) ctx.setLiveFavorites(parsed.live.liveFavorites.slice(0, 50));
   if (Array.isArray(parsed?.live?.liveRecent) && parsed.live.liveRecent.length > 0) ctx.setLiveRecent(parsed.live.liveRecent.slice(0, 14));
 
-  // 顶层 favorites（影片对象）→ 导入影片库 + 追剧 ID
-  if (Array.isArray(parsed?.favorites) && parsed.favorites.length > 0 && parsed.favorites.every((x: any) => x && typeof x === "object")) {
-    const mapped: VideoItem[] = parsed.favorites.map((v: any) => mapImportedVideo(v)).filter((v: VideoItem | null): v is VideoItem => v !== null);
+  // 顶层 favorites（影片对象）→ 导入影片库 + 追剧 ID（逐项过滤，混合数组不整批忽略；追剧追加不前插，对齐参考版）
+  if (Array.isArray(parsed?.favorites) && parsed.favorites.length > 0) {
+    const mapped: VideoItem[] = parsed.favorites
+      .filter((x: any) => x && typeof x === "object" && typeof x.title === "string")
+      .map((v: any) => mapImportedVideo(v))
+      .filter((v: VideoItem | null): v is VideoItem => v !== null);
     if (mapped.length > 0) {
       const byId = new Map(ctx.importedItems.map((x) => [x.id, x]));
       mapped.forEach((v) => byId.set(v.id, v));
       ctx.setImportedItems([...byId.values()].slice(-200));
       const ids = mapped.map((v) => v.id).filter((id) => !ctx.myWatchlist.includes(id));
-      if (ids.length > 0) ctx.setMyWatchlist([...ids, ...ctx.myWatchlist]);
+      if (ids.length > 0) {
+        ctx.setMyWatchlist([...ctx.myWatchlist, ...ids]);
+        counts.fav += ids.length;
+      }
     }
   }
 
-  // 顶层 history（{video, watchedAt, lastPositionSeconds}）→ 观看历史
+  // 顶层 history（{video, watchedAt, lastPositionSeconds} 三层嵌套）→ 观看历史（对齐参考版：只认嵌套 video，
+  // progress 归 0，timeLeft 记集数，watchedAt 更晚者胜，合并顺序不重排）
   if (Array.isArray(parsed?.history) && parsed.history.length > 0) {
-    const byId = new Map(ctx.watchHistory.map((x) => [x.id, x]));
-    parsed.history.forEach((entry: any) => {
-      const video = entry?.video ?? entry;
-      const mapped = mapImportedVideo(video);
-      if (!mapped) return;
-      const watchedAt = typeof entry?.watchedAt === "number" ? entry.watchedAt : Date.now();
-      const old = byId.get(mapped.id);
-      if (!old || watchedAt >= (old.watchedAt || 0)) {
-        byId.set(mapped.id, {
+    const recs = parsed.history.filter((x: any) => x && typeof x === "object" && x.video && typeof x.video === "object" && typeof x.video.title === "string");
+    if (recs.length > 0) {
+      const merged = [...ctx.watchHistory];
+      const byId = new Map(merged.map((x) => [x.id, x]));
+      recs.forEach((entry: any) => {
+        const mapped = mapImportedVideo(entry.video);
+        if (!mapped) return;
+        const watchedAt = typeof entry.watchedAt === "number" ? entry.watchedAt : Date.parse(entry.watchedAt);
+        const rec: any = {
           ...mapped,
-          watchedAt,
-          lastPositionSeconds: typeof entry?.lastPositionSeconds === "number" ? entry.lastPositionSeconds : mapped.lastPositionSeconds || 0,
-          progress: typeof entry?.progress === "number" ? entry.progress : mapped.progress,
-          currentEpisode: typeof entry?.currentEpisode === "number" ? entry.currentEpisode : mapped.currentEpisode,
-          watchedMinutes: typeof entry?.watchedMinutes === "number" ? entry.watchedMinutes : mapped.watchedMinutes || 0,
-        });
-      }
-    });
-    ctx.setWatchHistory([...byId.values()].sort((a, b) => (b.watchedAt || 0) - (a.watchedAt || 0)).slice(0, 50));
+          progress: 0,
+          lastPositionSeconds: typeof entry.lastPositionSeconds === "number" ? entry.lastPositionSeconds : 0,
+          currentEpisode: mapped.currentEpisode,
+          timeLeft: ctx.tf("epTitle", { v0: mapped.currentEpisode || 1 }),
+        };
+        if (!Number.isNaN(watchedAt)) rec.watchedAt = watchedAt;
+        const ex = byId.get(mapped.id);
+        if (!ex) {
+          byId.set(mapped.id, rec);
+          merged.push(rec);
+          counts.hist += 1;
+        } else if (typeof rec.watchedAt === "number" && typeof ex.watchedAt === "number" && rec.watchedAt > ex.watchedAt) {
+          merged[merged.findIndex((m) => m.id === mapped.id)] = rec;
+        }
+      });
+      ctx.setWatchHistory(merged);
+    }
   }
 
   // TVBox 形状（sites/lives）：并入同一累加器，不覆盖前段合并结果；字段完整带入
@@ -268,22 +288,25 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): boolean {
       if (it.isDefault) mergedVideo.forEach((m) => (m.isDefault = false));
       mergedVideo.push({ id: newId("video"), name: it.name, api: it.api, enabled: it.enabled, isDefault: !!it.isDefault, isAdult: it.isAdult, detailUrl: it.detailUrl });
       videoChanged = true;
+      counts.video += 1;
     });
     tvbox.live.forEach((it) => {
       if (knownLive.has(it.m3u)) return;
       knownLive.add(it.m3u);
       mergedLive.push({ id: newId("live"), name: it.name, m3u: it.m3u, epg: it.epg, enabled: it.enabled });
       liveChanged = true;
+      counts.live += 1;
     });
     if (videoChanged) ctx.setVideoSources(mergedVideo);
     if (liveChanged) ctx.setLiveSources(mergedLive);
-    return true;
+    return { ok: true, ...counts };
   }
 
   if (videoChanged) ctx.setVideoSources(mergedVideo);
   if (liveChanged) ctx.setLiveSources(mergedLive);
 
-  return isLuna || isChiTV || found.length > 0 || Array.isArray(parsed?.searchHistory) || Array.isArray(parsed?.favorites) || Array.isArray(parsed?.history) || !!st;
+  const ok = isLuna || isChiTV || found.length > 0 || Array.isArray(parsed?.searchHistory) || Array.isArray(parsed?.favorites) || Array.isArray(parsed?.history) || !!st;
+  return { ok, ...counts };
 }
 
 // ---- 数据与配置页 ----
@@ -307,16 +330,25 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
     }
     try {
       const parsed = parseImportJson(raw);
-      const ok = applyImportedConfig(ctx, parsed);
-      if (!ok) {
-        showToast(t("unknownConfigFormat"));
+      const r = applyImportedConfig(ctx, parsed);
+      if (!r.ok) {
+        showToast(t("unknownConfigFormat"), "error");
         return;
       }
       setPaste("");
       setShowImport(false);
-      showToast(t("configImported"));
+      // 导入计数反馈（对齐参考版）
+      const favPart = r.fav > 0 ? tf("favCountSuffix", { v0: r.fav }) : "";
+      const histPart = r.hist > 0 ? tf("histCountSuffix", { v0: r.hist }) : "";
+      if (r.video > 0 || r.live > 0) {
+        showToast(tf("importedVideoLive", { v0: r.video, v1: (r.live > 0 ? tf("liveSuffix", { v0: r.live }) : "") + favPart + histPart }), "success");
+      } else if (r.fav > 0 || r.hist > 0) {
+        showToast((favPart + histPart).replace(/^ · /, ""), "success");
+      } else {
+        showToast(t("configImported"), "success");
+      }
     } catch (e: any) {
-      showToast(tf("importFail", { v0: e.message || t("parseFail") }));
+      showToast(tf("importFail", { v0: e.message || t("parseFail") }), "error");
     }
   };
 
@@ -364,8 +396,8 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
       ctx.setWatchHistory([]);
       showToast(t("watchRecordsCleared"));
     } else if (kind === "favorites") {
+      // 只清追剧 ID，不连带清空导入影片库（对齐参考版）
       ctx.setMyWatchlist([]);
-      ctx.setImportedItems([]);
       showToast(t("watchlistCleared"));
     } else {
       ctx.setSearchHistory([]);
@@ -453,9 +485,22 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
 
       <Sheet visible={showExport} title={t("exportConfigBtn")} closeLabel={t("close")} onClose={() => setShowExport(false)}>
         <Text style={styles.confirmText}>{t("exportJsonPreview")}</Text>
-        <Text style={styles.exportPreview}>{exportJson.slice(0, 800)}{exportJson.length > 800 ? "\n…" : ""}</Text>
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("saveFile")} onPress={() => void shareExport()}>
-          <Text style={styles.primaryBtnText}>{t("saveFile")}</Text>
+        <Text style={styles.exportPreview} selectable>
+          {exportJson}
+        </Text>
+        <Pressable
+          style={styles.primaryBtn}
+          accessibilityLabel={t("copyJson")}
+          onPress={() => {
+            void Clipboard.setStringAsync(exportJson)
+              .then(() => showToast(t("copied"), "success"))
+              .catch(() => showToast(t("copyFailed"), "error"));
+          }}
+        >
+          <Text style={styles.primaryBtnText}>{t("copyJson")}</Text>
+        </Pressable>
+        <Pressable style={styles.ghostBtn} accessibilityLabel={t("saveFile")} onPress={() => void shareExport()}>
+          <Text style={styles.ghostBtnText}>{t("saveFile")}</Text>
         </Pressable>
       </Sheet>
 

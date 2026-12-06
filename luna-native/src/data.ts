@@ -159,6 +159,21 @@ export function proxyFetchUrl(rawUrl: string, proxyBase: string): string {
   if (!base) return rawUrl;
   return base + "/proxy?url=" + encodeURIComponent(rawUrl);
 }
+
+// 当前代理基址（App 在 networkProxy 变化时注入）：通用代理转发 CMS/豆瓣/直播/EPG/字幕，
+// HLS 代理转发播放清单（未配时用通用代理），对齐参考版代理行为
+let currentGeneralProxy = "";
+let currentHlsProxy = "";
+export function setProxyBases(general: string, hls: string) {
+  currentGeneralProxy = (general || "").trim();
+  currentHlsProxy = (hls || "").trim();
+}
+export function getGeneralProxyBase(): string {
+  return currentGeneralProxy;
+}
+export function getHlsProxyBase(): string {
+  return currentHlsProxy || currentGeneralProxy;
+}
 // 请求超时：第三方源站挂死时 8 秒 abort，避免列表无限 loading；离线时快速失败
 export async function fetchWithTimeout(url: string, init?: any, ms = 8000): Promise<any> {
   if (typeof fetch !== "function") throw new Error("fetch 不可用");
@@ -171,16 +186,15 @@ export async function fetchWithTimeout(url: string, init?: any, ms = 8000): Prom
     clearTimeout(timer);
   }
 }
-// 原生端 fetch 直连源站（无浏览器 CORS 问题）；proxyBase 参数保留兼容，
-// 代理设置项本批只存不用，后续批次按需启用。
 export async function fetchJson(rawUrl: string, authToken = ""): Promise<any> {
   if (typeof fetch !== "function") throw new Error("fetch 不可用");
   const res = await fetchWithTimeout(rawUrl, authToken ? { headers: { Authorization: "Bearer " + authToken } } : undefined);
   if (!res.ok) throw new Error("HTTP " + res.status);
   return res.json();
 }
-export async function fetchJsonViaProxy(rawUrl: string, _proxyBase: string, authToken = ""): Promise<any> {
-  return fetchJson(rawUrl, authToken);
+// 经通用代理转发（proxyBase 为空时用 App 注入的当前通用代理；都为空则直连）
+export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToken = ""): Promise<any> {
+  return fetchJson(proxyFetchUrl(rawUrl, proxyBase || currentGeneralProxy), authToken);
 }
 // 旧记录里的剩余时间“--”占位在显示时替换为“刚刚开始”
 export const displayTimeLeft = (lang: LangCode, t: string) => (t && t.includes("--") ? tr(lang, "justStarted") : t);
@@ -473,7 +487,7 @@ export async function fetchSourceLatest(
   for (let idx = 0; idx < ordered.length; idx++) {
     const src = ordered[idx];
     try {
-      const d = await fetchJson(`${src.api.replace(/\/+$/, "")}/?ac=list`);
+      const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=list`, "");
       const list = Array.isArray(d?.list) ? d.list : [];
       if (list.length === 0) continue;
       return {
@@ -496,8 +510,9 @@ export async function fetchDouban(
   tag: string,
 ): Promise<VideoItem[]> {
   const ep = (endpoint || "").trim().replace(/\/+$/, "") || DEFAULT_DOUBAN_ENDPOINT;
-  const d = await fetchJson(
+  const d = await fetchJsonViaProxy(
     `${ep}?type=${displayType}&tag=${encodeURIComponent(tag || "热门")}&sort=recommend&page_limit=12&page_start=0`,
+    "",
   );
   const subs = Array.isArray(d?.subjects) ? d.subjects : [];
   return subs.map((s: any) => mapDoubanSubject(s, displayType));
@@ -508,13 +523,13 @@ export async function fetchCmsDetail(item: any): Promise<any | null> {
   const base = `${(item.cmsDetailUrl || item.cmsSourceApi).replace(/\/+$/, "")}/`;
   const id = encodeURIComponent(item.cmsId);
   try {
-    const d = await fetchJson(`${base}?ac=videolist&ids=${id}`);
+    const d = await fetchJsonViaProxy(`${base}?ac=videolist&ids=${id}`, "");
     const v = Array.isArray(d?.list) && d.list[0];
     if (v) return v;
   } catch {
     /* 回落 detail */
   }
-  const d2 = await fetchJson(`${base}?ac=detail&ids=${id}`);
+  const d2 = await fetchJsonViaProxy(`${base}?ac=detail&ids=${id}`, "");
   return (Array.isArray(d2?.list) && d2.list[0]) || null;
 }
 
@@ -573,7 +588,7 @@ export function parseVttCues(vtt: string): SubtitleCue[] {
 
 // 取一个直播订阅并解析频道：返回频道数组（单路媒体清单时返回源本身一个频道）；读不到抛错
 export async function fetchLiveChannels(s: LiveSource): Promise<LiveChannel[]> {
-  const res = await fetchWithTimeout(s.m3u);
+  const res = await fetchWithTimeout(proxyFetchUrl(s.m3u, currentGeneralProxy));
   if (!res.ok) throw new Error("HTTP " + res.status);
   const parsed = parseM3u(await res.text());
   return parsed.length > 0 ? parsed : [{ name: s.name, url: s.m3u, tvgId: "", logo: "", group: "" }];

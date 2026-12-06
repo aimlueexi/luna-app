@@ -141,7 +141,12 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
     <View style={styles.flex}>
       <View style={styles.head}>
         <Text style={styles.pageTitle}>{t("hubTitle")}</Text>
-        {hubTab === "watchlist" && sortedWatchlistItems.length > 0 ? (
+        <View style={styles.headRight}>
+          <Pressable style={styles.bellBtn} accessibilityLabel={t("notifications")} onPress={ctx.openNotifications}>
+            <Text style={styles.bellText}>🔔</Text>
+            {ctx.unreadNotice && ctx.noticeCount > 0 ? <View style={styles.bellDot} /> : null}
+          </Pressable>
+          {hubTab === "watchlist" && sortedWatchlistItems.length > 0 ? (
           <Pressable
             style={styles.editBtn}
             accessibilityLabel={editMode ? t("doneEditing") : t("edit")}
@@ -152,7 +157,8 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
           >
             <Text style={styles.editBtnText}>{editMode ? t("doneEditing") : t("edit")}</Text>
           </Pressable>
-        ) : null}
+          ) : null}
+        </View>
       </View>
       <View style={styles.tabs} accessibilityRole="tablist" accessibilityLabel={t("hubTitle")}>
         {tabs.map((tb) => (
@@ -313,6 +319,10 @@ const makeStyles = (C: ThemeTokens) =>
   StyleSheet.create({
   flex: { flex: 1 },
   head: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingTop: 8, paddingBottom: 4 },
+  headRight: { flexDirection: "row", alignItems: "center", gap: 4 },
+  bellBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  bellText: { fontSize: 18 },
+  bellDot: { position: "absolute", top: 8, right: 8, width: 8, height: 8, borderRadius: 4, backgroundColor: C.red },
   pageTitle: { color: C.text, fontSize: 20, fontWeight: "700" },
   editBtn: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8 },
   editBtnText: { color: C.purpleBright, fontSize: 14 },

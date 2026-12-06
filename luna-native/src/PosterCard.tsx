@@ -2,8 +2,8 @@
 // 点按开详情；右上角爱心追剧/取消追剧（对齐原型 .poster-heart）；继续观看行带进度条；
 // 无海报/加载失败时渐变占位。
 
-import { useMemo, useState } from "react";
-import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Animated, Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import type { VideoItem } from "./data";
 import { useThemeTokens, type ThemeTokens } from "./theme";
@@ -27,6 +27,9 @@ export function PosterCard({
   isWatchlisted,
   onToggleWatchlist,
   toggleLabel,
+  onPlayPress,
+  playLabel,
+  sourceBadge,
 }: {
   item: VideoItem;
   showProgress?: boolean;
@@ -36,20 +39,44 @@ export function PosterCard({
   isWatchlisted?: boolean;
   onToggleWatchlist?: (id: string) => void;
   toggleLabel?: string;
+  onPlayPress?: () => void;
+  playLabel?: string;
+  sourceBadge?: string;
 }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
   const [imgFail, setImgFail] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
   const progress = typeof item.progress === "number" ? Math.min(100, Math.max(0, item.progress)) : 0;
+  // 图片加载中脉冲骨架（对齐参考版 pulse skeleton）
+  const pulse = useRef(new Animated.Value(0.45)).current;
+  useEffect(() => {
+    if (imgLoaded || imgFail || !item.poster) return;
+    const anim = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 0.9, duration: 650, useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0.45, duration: 650, useNativeDriver: true }),
+      ]),
+    );
+    anim.start();
+    return () => anim.stop();
+  }, [imgLoaded, imgFail, item.poster, pulse]);
+  // 默认副行（对齐参考版）：currentUpdate 按 "/" 截首段，空时回落类型拼接
+  const defaultSub =
+    (item.currentUpdate || "").split("/")[0].trim() || (Array.isArray(item.genre) ? item.genre.join(" · ") : "") || item.year || "";
   return (
     <Pressable style={fluid ? styles.cardFluid : styles.card} onPress={onPress} accessibilityLabel={item.title}>
       <View style={fluid ? styles.posterWrapFluid : styles.posterWrap}>
         {item.poster && !imgFail ? (
-          <Image
-            source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }}
-            style={styles.poster}
-            onError={() => setImgFail(true)}
-          />
+          <>
+            {!imgLoaded ? <Animated.View style={[styles.poster, styles.posterSkeleton, { opacity: pulse }]} /> : null}
+            <Image
+              source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }}
+              style={styles.poster}
+              onLoad={() => setImgLoaded(true)}
+              onError={() => setImgFail(true)}
+            />
+          </>
         ) : (
           <View style={[styles.poster, styles.posterFallback]}>
             <Text style={styles.posterFallbackText}>▶</Text>
@@ -65,6 +92,18 @@ export function PosterCard({
             <Ionicons name={isWatchlisted ? "heart" : "heart-outline"} size={16} color="#fff" />
           </Pressable>
         ) : null}
+        {sourceBadge ? (
+          <View style={styles.sourceBadge}>
+            <Text style={styles.sourceBadgeText} numberOfLines={1}>
+              {sourceBadge}
+            </Text>
+          </View>
+        ) : null}
+        {onPlayPress ? (
+          <Pressable style={styles.playBadge} hitSlop={6} accessibilityLabel={playLabel} onPress={onPlayPress}>
+            <Ionicons name="play" size={14} color="#fff" />
+          </Pressable>
+        ) : null}
         {showProgress && progress > 0 ? (
           <View style={styles.progressTrack}>
             <View style={[styles.progressFill, { width: `${progress}%` }]} />
@@ -75,7 +114,7 @@ export function PosterCard({
         {item.title}
       </Text>
       <Text style={styles.cardSub} numberOfLines={1}>
-        {subText !== undefined ? subText : item.currentUpdate || item.year || ""}
+        {subText !== undefined ? subText : defaultSub}
       </Text>
     </Pressable>
   );
@@ -90,6 +129,29 @@ const makeStyles = (C: ThemeTokens) =>
   poster: { width: "100%", height: "100%" },
   posterFallback: { alignItems: "center", justifyContent: "center", backgroundColor: C.surface2 },
   posterFallbackText: { color: C.purpleBright, fontSize: 24 },
+  posterSkeleton: { position: "absolute", left: 0, top: 0, backgroundColor: C.surface2 },
+  playBadge: {
+    position: "absolute",
+    left: 6,
+    bottom: 8,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: "rgba(0,0,0,0.55)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sourceBadge: {
+    position: "absolute",
+    left: 6,
+    top: 6,
+    maxWidth: "75%",
+    backgroundColor: "rgba(0,0,0,0.55)",
+    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  sourceBadgeText: { color: "#fff", fontSize: 10 },
   heartBtn: {
     position: "absolute",
     top: 6,

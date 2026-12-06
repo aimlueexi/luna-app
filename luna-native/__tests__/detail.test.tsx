@@ -28,7 +28,8 @@ const detailB = { ...detailA, vod_id: 502, vod_play_url: epsUrl(10, "b.com") };
 const listItem = { vod_id: 501, vod_name: "测试剧", vod_pic: "", type_name: "电视剧", vod_year: 2024, vod_hits: 10, vod_score: 8.5, vod_play_url: epsUrl(65, "a.com") };
 
 const mockFetch = jest.fn(async (url: string) => {
-  const u = String(url);
+  const rawU = String(url);
+  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
   if (u.includes("ac=videolist") && u.includes("ids=501")) {
     return { ok: true, status: 200, json: async () => ({ list: [detailA] }), text: async () => "" };
   }

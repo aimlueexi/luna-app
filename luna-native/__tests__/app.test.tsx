@@ -19,7 +19,8 @@ const cmsList = Array.from({ length: 8 }, (_, i) => ({
 }));
 
 const mockFetch = jest.fn(async (url: string) => {
-  const u = String(url);
+  const rawU = String(url);
+  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
   if (u.includes("ac=list")) {
     return { ok: true, status: 200, json: async () => ({ list: cmsList, class: [] }), text: async () => "" };
   }

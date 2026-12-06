@@ -73,7 +73,8 @@ const detail = {
   vod_play_url: eps3,
 };
 const mockFetch = jest.fn(async (url: string) => {
-  const u = String(url);
+  const rawU = String(url);
+  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
   if (u.includes("ac=videolist") && u.includes("ids=601")) {
     return { ok: true, status: 200, json: async () => ({ list: [detail] }), text: async () => "" };
   }

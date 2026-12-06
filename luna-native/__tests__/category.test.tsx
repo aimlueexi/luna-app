@@ -38,7 +38,8 @@ const page2 = [vod(207, "分页片G", "剧情", 2024, "中国大陆"), vod(208, 
 const movies = [vod(301, "电影甲", "剧情", 2024, "中国大陆"), vod(302, "电影乙", "科幻", 2023, "美国")];
 
 const mockFetch = jest.fn(async (url: string) => {
-  const u = String(url);
+  const rawU = String(url);
+  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
   if (u.includes("ac=videolist") && u.includes("t=1")) {
     return { ok: true, status: 200, json: async () => ({ list: movies, pagecount: 1 }), text: async () => "" };
   }

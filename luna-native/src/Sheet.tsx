@@ -1,8 +1,9 @@
-// 底部抽屉（Modal 实现）：遮罩点按关闭，标题 + 关闭钮，内容区可滚动。
+// 底部抽屉（Modal 实现）：遮罩点按关闭，标题 + 关闭钮，内容区可滚动；
+// 顶部把手可下拉拖拽关闭（对齐参考版 BottomSheet 拖拽）；安卓返回键先关抽屉（抽屉守卫）。
 // 详情/播放器的资源、画质、倍速、选集抽屉共用。
 
-import { useMemo, type ReactNode } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { Animated, BackHandler, Modal, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
 export function Sheet({
@@ -20,21 +21,57 @@ export function Sheet({
 }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
+  const translateY = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (visible) translateY.setValue(0);
+  }, [visible, translateY]);
+  // 抽屉守卫：抽屉打开时安卓返回键先关抽屉，不穿透到页面层
+  useEffect(() => {
+    if (!visible) return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [visible, onClose]);
+  const pan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_e, g) => g.dy > 4,
+      onPanResponderMove: (_e, g) => {
+        if (g.dy > 0) translateY.setValue(g.dy);
+      },
+      onPanResponderRelease: (_e, g) => {
+        if (g.dy > 70) {
+          translateY.setValue(0);
+          onClose();
+        } else {
+          Animated.spring(translateY, { toValue: 0, useNativeDriver: true }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.spring(translateY, { toValue: 0, useNativeDriver: true }).start();
+      },
+    }),
+  ).current;
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.wrap}>
         <Pressable style={styles.shade} onPress={onClose} accessibilityLabel={closeLabel} />
-        <View style={styles.card}>
-          <View style={styles.head}>
-            <Text style={styles.title}>{title}</Text>
-            <Pressable style={styles.closeBtn} onPress={onClose} accessibilityLabel={closeLabel}>
-              <Text style={styles.closeText}>✕</Text>
-            </Pressable>
+        <Animated.View style={[styles.card, { transform: [{ translateY }] }]}>
+          <View {...pan.panHandlers}>
+            <View style={styles.grabber} />
+            <View style={styles.head}>
+              <Text style={styles.title}>{title}</Text>
+              <Pressable style={styles.closeBtn} onPress={onClose} accessibilityLabel={closeLabel}>
+                <Text style={styles.closeText}>✕</Text>
+              </Pressable>
+            </View>
           </View>
           <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
             {children}
           </ScrollView>
-        </View>
+        </Animated.View>
       </View>
     </Modal>
   );
@@ -51,6 +88,7 @@ const makeStyles = (C: ThemeTokens) =>
     maxHeight: "75%",
     paddingBottom: 20,
   },
+  grabber: { width: 40, height: 4, borderRadius: 2, backgroundColor: C.border, alignSelf: "center", marginTop: 8 },
   head: {
     flexDirection: "row",
     alignItems: "center",

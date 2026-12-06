@@ -5,7 +5,7 @@
 // 移植自 luna-prototype 播放器（hls.js 部分由 expo-video 原生 HLS 对应）。
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, BackHandler, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { isPictureInPictureSupported, useVideoPlayer, VideoView } from "expo-video";
 import * as ScreenOrientation from "expo-screen-orientation";
 import {
@@ -14,7 +14,11 @@ import {
   formatPlayerTime,
   formatSpeedLabel,
   getEpisodePage,
+  getGeneralProxyBase,
+  getHlsProxyBase,
   isM3u8Url,
+  proxyFetchUrl,
+  resolveHlsUrl,
   parseVttCues,
   srtToVtt,
   type SubtitleCue,
@@ -198,6 +202,13 @@ export function PlayerPage({
     }
   })();
 
+  // 锁屏时安卓返回键不关播放器（对齐参考版：锁屏状态 Esc 不退出）
+  useEffect(() => {
+    if (!locked) return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => true);
+    return () => sub.remove();
+  }, [locked]);
+
   const resetHideTimer = () => {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     const s = stateRef.current;
@@ -264,7 +275,9 @@ export function PlayerPage({
     qosStartRecordedRef.current = false;
     qosWaitingSinceRef.current = 0;
     try {
-      player.replace({ uri: streamUrl, contentType: isM3u8Url(streamUrl) ? "hls" : "auto" } as any);
+      // HLS 清单经 HLS 代理（未配时通用代理）转发（对齐参考版 resolveHlsUrl）
+      const playUrl = isM3u8Url(streamUrl) ? resolveHlsUrl(streamUrl, getHlsProxyBase()) : streamUrl;
+      player.replace({ uri: playUrl, contentType: isM3u8Url(streamUrl) ? "hls" : "auto" } as any);
       player.play();
     } catch {
       /* 播放器未就绪时静默 */
@@ -483,7 +496,7 @@ export function PlayerPage({
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetchWithTimeout(u);
+        const res = await fetchWithTimeout(proxyFetchUrl(u, getGeneralProxyBase()));
         if (!res.ok) throw new Error("HTTP " + res.status);
         const raw = await res.text();
         const vtt = /\.srt(\?|#|$)/i.test(u) ? srtToVtt(raw) : raw;
@@ -504,8 +517,9 @@ export function PlayerPage({
   }, [prefs.subtitles, prefs.subtitleUrl, item.id]);
   const activeCue = subtitleCues.find((c) => currentTime >= c.start && currentTime <= c.end);
 
-  // 画质诚实化：单码率时为自动；多码率时档位映射为 maxResolution 上限（原生播放器在上限内选流）
-  const effectiveQuality = trackHeights.length === 1 ? "AUTO" : prefs.quality;
+  // 画质诚实化：轨道数未知(0)或单码率时为自动（对齐参考版，不显用户偏好假装生效）；
+  // 多码率时档位映射为 maxResolution 上限（原生播放器在上限内选流）
+  const effectiveQuality = trackHeights.length <= 1 ? "AUTO" : prefs.quality;
   const selectQuality = (q: string) => {
     setQuality(q);
     try {
@@ -915,22 +929,25 @@ export function PlayerPage({
               <Text style={styles.topIconText}>🖥</Text>
               <Text style={styles.topIconLabel}>{t("cast")}</Text>
             </Pressable>
-            {pipSupported ? (
-              <Pressable
-                style={styles.topIconBtn}
-                accessibilityLabel={t("pip")}
-                onPress={() => {
-                  try {
-                    videoViewRef.current?.startPictureInPicture?.();
-                  } catch {
-                    showToast(t("pipUnsupported"));
-                  }
-                }}
-              >
-                <Text style={styles.topIconText}>▣</Text>
-                <Text style={styles.topIconLabel}>{t("pip")}</Text>
-              </Pressable>
-            ) : null}
+            {/* 画中画按钮恒显（对齐参考版），不支持时 Toast */}
+            <Pressable
+              style={styles.topIconBtn}
+              accessibilityLabel={t("pip")}
+              onPress={() => {
+                if (!pipSupported) {
+                  showToast(t("pipUnsupported"));
+                  return;
+                }
+                try {
+                  videoViewRef.current?.startPictureInPicture?.();
+                } catch {
+                  showToast(t("pipUnsupported"));
+                }
+              }}
+            >
+              <Text style={styles.topIconText}>▣</Text>
+              <Text style={styles.topIconLabel}>{t("pip")}</Text>
+            </Pressable>
           </View>
         ) : null}
 
@@ -987,7 +1004,17 @@ export function PlayerPage({
                 <Text style={styles.ctlTextSmall}>{formatSpeedLabel(prefs.speed)}</Text>
               </Pressable>
               {isDrama ? (
-                <Pressable style={styles.ctlBtn} onPress={() => setSheet("episodes")} accessibilityLabel={t("episodes")}>
+                <Pressable
+                  style={styles.ctlBtn}
+                  onPress={() => {
+                    // 打开选集抽屉时定位到当前集所在页（对齐参考版 scrollIntoView 当前集）
+                    const total = item.episodes || 1;
+                    const idx = episodeDesc ? total - selectedEpisode : selectedEpisode - 1;
+                    setEpisodePage(Math.floor(Math.max(0, idx) / 30));
+                    setSheet("episodes");
+                  }}
+                  accessibilityLabel={t("episodes")}
+                >
                   <Text style={styles.ctlText}>☰</Text>
                 </Pressable>
               ) : null}
@@ -1017,6 +1044,9 @@ export function PlayerPage({
 
       {/* 视频下方内容区 */}
       <ScrollView style={styles.flex} contentContainerStyle={styles.content}>
+        <Text style={styles.contentTitle} numberOfLines={2}>
+          {item.title}
+        </Text>
         <Text style={styles.contentMeta}>
           {[item.year, ...((item.genre || []) as string[]), item.area, item.currentUpdate].filter(Boolean).join(" · ")}
         </Text>
@@ -1278,6 +1308,7 @@ const makeStyles = (C: ThemeTokens) =>
   content: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 32 },
   contentTitle: { color: C.text, fontSize: 18, fontWeight: "700" },
   contentMeta: { color: C.muted, fontSize: 12, marginTop: 5 },
+
   sourceCard: {
     flexDirection: "row",
     alignItems: "center",

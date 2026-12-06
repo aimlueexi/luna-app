@@ -23,7 +23,8 @@ const src2Results = [vod(501, "同名片", 2024), vod(502, "另一部", 2022)];
 
 let searchMode: "ok" | "fail" | "empty" = "ok";
 const mockFetch = jest.fn(async (url: string) => {
-  const u = String(url);
+  const rawU = String(url);
+  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
   if (u.includes("wd=")) {
     if (searchMode === "fail") return { ok: false, status: 500, json: async () => ({}), text: async () => "" };
     if (searchMode === "empty") return { ok: true, status: 200, json: async () => ({ list: [] }), text: async () => "" };

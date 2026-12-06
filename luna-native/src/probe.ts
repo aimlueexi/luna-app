@@ -2,7 +2,7 @@
 // 移植自 luna-prototype probeSourcesByTitle，原生端 fetch 直连。
 
 import { useCallback, useRef, useState } from "react";
-import { fetchJson, mapCmsVod, type VideoSource } from "./data";
+import { fetchJsonViaProxy, mapCmsVod, type VideoSource } from "./data";
 
 export type ProbeResult = {
   status: "probing" | "ok" | "notfound" | "fail";
@@ -31,7 +31,7 @@ export function useSourceProbes(videoSources: VideoSource[], adultFilter: boolea
         if (!force && probesRef.current[s.id] && probesRef.current[s.id].status !== "probing") return;
         setProbes((p) => ({ ...p, [s.id]: { status: "probing" } }));
         const t0 = Date.now();
-        fetchJson(`${s.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(title)}`)
+        fetchJsonViaProxy(`${s.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(title)}`)
           .then((d) => {
             const ms = Date.now() - t0;
             const list = Array.isArray(d?.list) ? d.list : [];

@@ -16,7 +16,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { Feather } from "@expo/vector-icons";
+import { Feather, Ionicons } from "@expo/vector-icons";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   DEFAULT_DOUBAN_ENDPOINT,
@@ -28,7 +28,7 @@ import {
   enrichCmsVod,
   fetchCmsDetail,
   fetchDouban,
-  fetchJson,
+  fetchJsonViaProxy,
   fetchLiveChannels,
   fetchSourceLatest,
   formatHistTime,
@@ -36,6 +36,7 @@ import {
   hashLockPassword,
   mapCmsVod,
   parseQosStats,
+  setProxyBases,
   type LiveChannel,
   type LiveSource,
   type QosStats,
@@ -166,11 +167,13 @@ function SectionTitle({
   color,
   t,
   action,
+  actionLabel,
 }: {
   title: string;
   color?: string;
   t?: (key: string) => string;
   action?: () => void;
+  actionLabel?: string;
 }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
@@ -179,8 +182,8 @@ function SectionTitle({
       <View style={[styles.sectionBar, color ? { backgroundColor: color } : null]} />
       <Text style={styles.sectionTitle}>{title}</Text>
       {action && t ? (
-        <Pressable onPress={action} accessibilityLabel={t("viewAll")} style={styles.viewAllBtn}>
-          <Text style={styles.viewAllText}>{t("viewAll")}</Text>
+        <Pressable onPress={action} accessibilityLabel={actionLabel || t("viewAll")} style={styles.viewAllBtn}>
+          <Text style={styles.viewAllText}>{actionLabel || t("viewAll")}</Text>
         </Pressable>
       ) : null}
     </View>
@@ -251,13 +254,16 @@ function AppContent() {
   const [lockVerifyOpen, setLockVerifyOpen] = useState(false);
   const [lockVerifyInput, setLockVerifyInput] = useState("");
   const [toast, setToast] = useState("");
+  const [toastKind, setToastKind] = useState<"success" | "error" | "info">("info");
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const insets = useSafeAreaInsets();
 
-  const showToast = useCallback((msg: string) => {
+  // Toast 分色（对齐参考版：kind 圆点 + 2400ms）
+  const showToast = useCallback((msg: string, kind: "success" | "error" | "info" = "info") => {
     setToast(msg);
+    setToastKind(kind);
     if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(""), 2600);
+    toastTimer.current = setTimeout(() => setToast(""), 2400);
   }, []);
 
   // 访问保护校验门：无密码直接执行，有密码先弹验证层（哈希比对，不记失败次数，与原型一致）
@@ -341,7 +347,7 @@ function AppContent() {
         showToast(t("sourceTitleNotFound"));
         return;
       }
-      fetchJson(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`)
+      fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`)
         .then((d) => {
           const list = Array.isArray(d?.list) ? d.list : [];
           const hit = list.find((v: any) => (v.vod_name || "").trim() === cur.title.trim());
@@ -481,7 +487,7 @@ function AppContent() {
         showToast(t("sourceTitleNotFound"));
         return;
       }
-      fetchJson(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`)
+      fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`)
         .then((d) => {
           const list = Array.isArray(d?.list) ? d.list : [];
           const hit = list.find((v: any) => (v.vod_name || "").trim() === cur.title.trim());
@@ -658,7 +664,8 @@ function AppContent() {
         try {
           const p = JSON.parse(proxyV);
           setNetworkProxy({
-            general: typeof p?.general === "string" ? p.general : DEFAULT_GENERAL_PROXY,
+            // 存量空串重载回退默认代理（对齐参考版）
+            general: typeof p?.general === "string" && p.general ? p.general : DEFAULT_GENERAL_PROXY,
             hls: typeof p?.hls === "string" ? p.hls : "",
             auth: p?.auth === true,
           });
@@ -765,6 +772,10 @@ function AppContent() {
     if (!ready) return;
     void safeSet(K_NETWORK_PROXY, JSON.stringify(networkProxy));
   }, [ready, networkProxy]);
+  // 代理基址注入数据层：通用代理转发 CMS/豆瓣/直播/EPG/字幕，HLS 代理转发播放清单
+  useEffect(() => {
+    setProxyBases(networkProxy.general, networkProxy.hls);
+  }, [networkProxy]);
   useEffect(() => {
     if (!ready) return;
     if (lockHash) void safeSet(K_ACCESS_LOCK, lockHash);
@@ -803,6 +814,7 @@ function AppContent() {
   // ---- 最新上映（默认源优先，失败自动回退）；同时记录实际数据源与分类表供分类页共用 ----
   const [sourceLatest, setSourceLatest] = useState<VideoItem[]>([]);
   const [sourceLatestState, setSourceLatestState] = useState<"idle" | "loading" | "ok" | "fail">("idle");
+  const [latestRetryNonce, setLatestRetryNonce] = useState(0);
   const [activeDataSourceId, setActiveDataSourceId] = useState<string | null>(null);
   const [cmsClasses, setCmsClasses] = useState<any[]>([]);
   useEffect(() => {
@@ -824,7 +836,7 @@ function AppContent() {
     return () => {
       cancelled = true;
     };
-  }, [ready, videoSources, adultFilter, hideAdultSource, showToast, tf]);
+  }, [ready, videoSources, adultFilter, hideAdultSource, showToast, tf, latestRetryNonce]);
 
   // 相关推荐：同源最新里排除当前项，同类优先，前 6（详情与播放器共用逻辑）
   const relatedFor = useCallback(
@@ -843,7 +855,13 @@ function AppContent() {
   const [doubanState, setDoubanState] = useState<"idle" | "loading" | "ok" | "fail">("idle");
   const [doubanRetryNonce, setDoubanRetryNonce] = useState(0);
   useEffect(() => {
-    if (!ready || !recommendOn) return;
+    if (!ready) return;
+    if (!recommendOn) {
+      // 关推荐时清空豆瓣数据（对齐参考版：热搜连带消失）
+      setDoubanItems([]);
+      setDoubanState("idle");
+      return;
+    }
     let cancelled = false;
     setDoubanState("loading");
     fetchDouban(doubanEndpoint, doubanDisplayType, doubanTag)
@@ -867,18 +885,25 @@ function AppContent() {
   const [liveChannels, setLiveChannels] = useState<Record<string, LiveChannel[]>>({});
   const [liveGroup, setLiveGroup] = useState("全部");
   const enabledLiveSources = liveSources.filter((s) => s.enabled);
+  // 已尝试过的直播源（成功或失败都不重复自动拉取，对齐参考版 fail 不重试）
+  const liveTriedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
     (async () => {
       for (const s of enabledLiveSources) {
         if (cancelled) return;
+        if (liveTriedRef.current.has(s.id) || liveChannels[s.id]) continue;
+        liveTriedRef.current.add(s.id);
         try {
           const chans = await fetchLiveChannels(s);
           if (cancelled) return;
           setLiveChannels((prev) => ({ ...prev, [s.id]: chans }));
+          // 回写频道数与状态（对齐参考版 channelCount/channelState 持久化）
+          setLiveSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, channelCount: chans.length, channelState: "ok" } : x)));
         } catch {
-          /* 单源失败静默，首页用源本身兜底 */
+          if (cancelled) return;
+          setLiveSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, channelState: "fail" } : x)));
         }
       }
     })();
@@ -914,16 +939,16 @@ function AppContent() {
   const fetchCategoryPage = useCallback(
     async (src: VideoSource, cat: string, pg: number): Promise<any> => {
       const base = `${src.api.replace(/\/+$/, "")}/`;
-      if (cat === "全部") return fetchJson(`${base}?ac=list&pg=${pg}`);
+      if (cat === "全部") return fetchJsonViaProxy(`${base}?ac=list&pg=${pg}`);
       const targets = resolveCategoryClasses(cat, cmsClasses);
       if (targets.length === 0) return null;
       if (targets.length === 1) {
-        return fetchJson(`${base}?ac=videolist&t=${encodeURIComponent(targets[0].type_id)}&pg=${pg}`);
+        return fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(targets[0].type_id)}&pg=${pg}`);
       }
       // 父分类展开：父+子分类同页并行取数，合并去重后按更新时间倒序，页数取各分类最大值
       const results = await Promise.all(
         targets.map((c: any) =>
-          fetchJson(`${base}?ac=videolist&t=${encodeURIComponent(c.type_id)}&pg=${pg}`).catch(() => null),
+          fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(c.type_id)}&pg=${pg}`).catch(() => null),
         ),
       );
       const seen = new Set<string>();
@@ -1018,6 +1043,7 @@ function AppContent() {
 
   // ---- 搜索（批次 2） ----
   const [showSearch, setShowSearch] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [sourceSearchResults, setSourceSearchResults] = useState<VideoItem[]>([]);
   const [searchSourceCount, setSearchSourceCount] = useState(0);
@@ -1050,13 +1076,16 @@ function AppContent() {
     void removeItem(K_SEARCH_HISTORY);
   }, []);
 
-  const openSearch = useCallback(() => setShowSearch(true), []);
+  const openSearch = useCallback(() => {
+    setShowSearch(true);
+    setSearchFocused(true);
+  }, []);
   const closeSearch = useCallback(() => {
     setShowSearch(false);
     setSearchQuery("");
   }, []);
 
-  // 安卓返回键分层关闭：播放器 → 详情 → 设置子页 → 搜索层
+  // 安卓返回键分层关闭：播放器 → 详情 → 搜索层 → 设置子页（对齐参考版顺序；抽屉/锁屏由各自守卫先行拦截）
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
       if (activePlayerItem) {
@@ -1067,12 +1096,12 @@ function AppContent() {
         setActiveDetailItem(null);
         return true;
       }
-      if (profilePage) {
-        setProfilePage(null);
-        return true;
-      }
       if (showSearch) {
         closeSearch();
+        return true;
+      }
+      if (profilePage) {
+        setProfilePage(null);
         return true;
       }
       return false;
@@ -1105,7 +1134,7 @@ function AppContent() {
       setSearchProgress({ done: 0, total: ordered.length });
       Promise.allSettled(
         ordered.map((s) =>
-          fetchJson(`${s.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(q)}`)
+          fetchJsonViaProxy(`${s.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(q)}`)
             .then((d) => (Array.isArray(d?.list) ? d.list : []).slice(0, 9).map((v: any) => mapCmsVod(v, s.name, s.api, s.detailUrl || "")))
             .finally(() => {
               if (seq === searchSeqRef.current) setSearchProgress((pr) => ({ ...pr, done: pr.done + 1 }));
@@ -1167,14 +1196,14 @@ function AppContent() {
     return () => clearTimeout(searchTimer);
   }, [searchQuery, videoSources, adultFilter, hideAdultSource, searchRetryNonce, showToast, t]);
 
-  // 搜索页本地结果：已在本地的数据（观看历史 + 追剧 + 最新上映）里按标题匹配，
+  // 搜索页本地结果：已在本地的数据（观看历史 + 最新上映）里按标题匹配（对齐参考版口径，不含追剧池），
   // 与源站结果按 id 去重后单独成行展示
   const searchLocalResults = (() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
     const remoteIds = new Set(sourceSearchResults.map((i) => i.id));
     const seen = new Set<string>();
-    return [...watchHistory, ...watchlist, ...sourceLatest].filter((item) => {
+    return [...watchHistory, ...sourceLatest].filter((item) => {
       if (!item || typeof item.id !== "string" || seen.has(item.id) || remoteIds.has(item.id)) return false;
       seen.add(item.id);
       return (item.title || "").toLowerCase().includes(q);
@@ -1231,7 +1260,22 @@ function AppContent() {
             <SectionTitle title={t("homeContinue")} color={C.blue} />
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
               {unfinishedWatching.map((item) => (
-                <PosterCard key={item.id} item={item} showProgress onPress={() => openItem(item)} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
+                <PosterCard
+                  key={item.id}
+                  item={item}
+                  showProgress
+                  subText={
+                    (item.currentEpisode || 0) > 0
+                      ? tf("epWithSuffix", { v0: item.currentEpisode, v1: displayTimeLeft(lang, item.timeLeft || "") })
+                      : displayTimeLeft(lang, item.timeLeft || "")
+                  }
+                  onPress={() => openItem(item)}
+                  onPlayPress={() => playItemWithDetail(item, item.currentEpisode || 1)}
+                  playLabel={t("resumePlay")}
+                  isWatchlisted={myWatchlist.includes(item.id)}
+                  onToggleWatchlist={toggleWatchlist}
+                  toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")}
+                />
               ))}
             </ScrollView>
           </View>
@@ -1252,8 +1296,11 @@ function AppContent() {
               ) : (
                 <View style={[styles.heroImg, styles.posterFallback]} />
               )}
+              <View style={styles.heroPlayBtn}>
+                <Ionicons name="play" size={20} color="#fff" />
+              </View>
               <View style={styles.heroShade}>
-                <Text style={styles.heroLabel}>{t("doubanHeroLabel")}</Text>
+                <Text style={styles.heroLabel}>{t("heroKicker")}</Text>
                 <Text style={styles.heroTitle} numberOfLines={1}>
                   {heroItem.title}
                 </Text>
@@ -1278,6 +1325,10 @@ function AppContent() {
                 <View key={i} style={[styles.card, styles.skeleton]} />
               ))}
             </View>
+          ) : sourceLatestState === "fail" && sourceLatest.length === 0 ? (
+            <Pressable onPress={() => setLatestRetryNonce((n) => n + 1)}>
+              <Text style={styles.retryText}>{t("loadFailRetry")}</Text>
+            </Pressable>
           ) : (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
               {latestRowItems.map((item) => (
@@ -1287,27 +1338,42 @@ function AppContent() {
           )}
         </View>
 
-        {recommendOn ? (
+        {recommendOn && (doubanItems.length > 0 || doubanState === "fail") ? (
           <View>
             <SectionTitle title={t("homeDouban")} color={C.amber} />
+            {(doubanDisplayType === "movie" ? doubanMovieTags : doubanTvTags).length > 1 ? (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+                {(doubanDisplayType === "movie" ? doubanMovieTags : doubanTvTags).map((tag) => (
+                  <Pressable
+                    key={tag}
+                    style={[styles.chip, doubanTag === tag ? styles.chipActive : null]}
+                    onPress={() => setDoubanTag(tag)}
+                  >
+                    <Text style={[styles.chipText, doubanTag === tag ? styles.chipTextActive : null]}>{tag}</Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            ) : null}
             {doubanState === "fail" ? (
               <Pressable onPress={() => setDoubanRetryNonce((n) => n + 1)}>
                 <Text style={styles.retryText}>{t("loadFailRetry")}</Text>
               </Pressable>
             ) : (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
-                {doubanItems.map((item) => (
-                  <PosterCard key={item.id} item={item} onPress={() => openItem(item)} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
+              <View style={styles.doubanGrid}>
+                {doubanItems.slice(0, 6).map((item) => (
+                  <View key={item.id} style={styles.gridCell}>
+                    <PosterCard item={item} fluid onPress={() => openItem(item)} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
+                  </View>
                 ))}
-              </ScrollView>
+              </View>
             )}
           </View>
         ) : null}
 
         {enabledLiveSources.length > 0 ? (
           <View>
-            <SectionTitle title={t("liveNow")} color={C.red} />
-            {liveGroups.length > 1 ? (
+            <SectionTitle title={t("secLive")} color={C.red} t={t} actionLabel={`${t("allChannels")} ›`} action={() => setTab("profile")} />
+            {liveGroups.length > 2 ? (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
                 {liveGroups.map((g) => (
                   <Pressable
@@ -1330,10 +1396,13 @@ function AppContent() {
                       {ch.name}
                     </Text>
                   )}
-                  <View style={styles.liveDotRow}>
+                  <View style={styles.liveBadge}>
                     <View style={styles.liveDot} />
+                    <Text style={styles.liveBadgeText}>LIVE</Text>
+                  </View>
+                  <View style={styles.liveDotRow}>
                     <Text style={styles.liveSub} numberOfLines={1}>
-                      {ch.name}
+                      {ch.group || t("liveNow")}
                     </Text>
                   </View>
                 </Pressable>
@@ -1397,7 +1466,8 @@ function AppContent() {
       </Text>
     );
     if (q === "") {
-      // 发现面板：真实热搜（豆瓣热门标题前 8，无数据时整区隐藏）+ 搜索历史
+      // 发现面板：真实热搜（豆瓣热门标题前 8，无数据时整区隐藏）+ 搜索历史；仅输入聚焦时显示（对齐参考版）
+      if (!searchFocused) return <View style={styles.flex} />;
       if (searchHistory.length === 0 && doubanItems.length === 0) return <View style={styles.flex} />;
       return (
         <ScrollView style={styles.flex} contentContainerStyle={styles.searchPanel} keyboardShouldPersistTaps="handled">
@@ -1496,7 +1566,7 @@ function AppContent() {
               <View style={styles.gridWrap}>
                 {searchLocalResults.map((item) => (
                   <View key={item.id} style={styles.gridCell}>
-                    <PosterCard item={item} fluid onPress={() => openItem(item)} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
+                    <PosterCard item={item} fluid sourceBadge={item.cmsSourceName || item.sourceName || undefined} onPress={() => openItem(item)} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
                   </View>
                 ))}
               </View>
@@ -1547,6 +1617,12 @@ function AppContent() {
     t,
     tf,
     showToast,
+    openNotifications: () => {
+      setNotifyDrawerOpen(true);
+      setUnreadNotice(false);
+    },
+    unreadNotice,
+    noticeCount: (unfinishedWatching[2] ? 1 : 0) + (unfinishedWatching[0] ? 1 : 0),
     videoSources,
     setVideoSources,
     liveSources,
@@ -1623,15 +1699,15 @@ function AppContent() {
     goHome: () => setTab("home"),
   };
 
-  // 通知列表：由观看历史生成（与原型一致：历史第 3 条的更新提醒 + 第 1 条的继续观看）
-  const noticeList: { item: VideoItem; text: string }[] = [];
-  if (watchHistory[2]) {
-    const h = watchHistory[2];
-    noticeList.push({ item: h, text: `${h.title} ${h.currentUpdate || ""}`.trim() });
+  // 通知列表：由未看完列表生成（与原型一致：标题+正文两行；第 3 条更新提醒 + 第 1 条继续观看）
+  const noticeList: { item: VideoItem; title: string; body: string }[] = [];
+  if (unfinishedWatching[2]) {
+    const h = unfinishedWatching[2];
+    noticeList.push({ item: h, title: h.title, body: h.currentUpdate || "" });
   }
-  if (watchHistory[0] && (!watchHistory[2] || watchHistory[0].id !== watchHistory[2].id)) {
-    const h = watchHistory[0];
-    noticeList.push({ item: h, text: `${t("homeContinue")} ${h.title} · ${displayTimeLeft(lang, h.timeLeft || "")}` });
+  if (unfinishedWatching[0]) {
+    const h = unfinishedWatching[0];
+    noticeList.push({ item: h, title: t("homeContinue"), body: displayTimeLeft(lang, h.timeLeft || "") });
   }
 
   // 追剧候选池：历史 + 导入影片 + 最新 + 搜索 + 分类 + 豆瓣（按 id 去重）
@@ -1664,6 +1740,7 @@ function AppContent() {
     setRecentSubtitleUrls([]);
     setGestureHintCount(0);
     setThemeMode("system");
+    setLangSetting("system");
     setAutoSkip(true);
     setRecommendOn(true);
     setAdultFilter(true);
@@ -1729,7 +1806,10 @@ function AppContent() {
                 style={styles.searchInput}
                 value={searchQuery}
                 onChangeText={setSearchQuery}
+                onFocus={() => setSearchFocused(true)}
                 onBlur={() => {
+                  // 失焦 150ms 后隐藏发现面板（对齐参考版，留出点按热搜/历史的时间）
+                  setTimeout(() => setSearchFocused(false), 150);
                   if (searchQuery.trim()) recordSearch(searchQuery);
                 }}
                 onSubmitEditing={() => recordSearch(searchQuery)}
@@ -1789,14 +1869,14 @@ function AppContent() {
             accessibilityLabel={x.label}
           >
             <View style={styles.tabIconWrap}>
-              <Feather name={x.icon as any} size={22} color={tab === x.id ? C.tabActive : C.muted} />
+              <Feather name={x.icon as any} size={22} color={tab === x.id && !showSearch ? C.tabActive : C.muted} />
               {x.id === "watchlist" && myWatchlist.length > 0 ? (
                 <View style={styles.tabBadge}>
                   <Text style={styles.tabBadgeText}>{myWatchlist.length > 99 ? "99+" : myWatchlist.length}</Text>
                 </View>
               ) : null}
             </View>
-            <Text style={[styles.tabLabel, tab === x.id ? styles.tabLabelActive : null]}>{x.label}</Text>
+            <Text style={[styles.tabLabel, tab === x.id && !showSearch ? styles.tabLabelActive : null]}>{x.label}</Text>
           </Pressable>
         ))}
       </View>
@@ -1951,13 +2031,22 @@ function AppContent() {
             <Pressable
               key={`${n.item.id}-${i}`}
               style={styles.noticeRow}
-              accessibilityLabel={n.text}
+              accessibilityLabel={n.title}
               onPress={() => {
                 setNotifyDrawerOpen(false);
                 openCmsDetail(n.item);
               }}
             >
-              <Text style={styles.noticeText}>{n.text}</Text>
+              <View style={styles.noticeMain}>
+                <Text style={styles.noticeText} numberOfLines={1}>
+                  {n.title}
+                </Text>
+                {n.body ? (
+                  <Text style={styles.noticeBody} numberOfLines={1}>
+                    {n.body}
+                  </Text>
+                ) : null}
+              </View>
               <Text style={styles.noticeArrow}>›</Text>
             </Pressable>
           ))
@@ -1966,6 +2055,7 @@ function AppContent() {
 
       {toast ? (
         <View style={styles.toast}>
+          <View style={[styles.toastDot, toastKind === "success" ? styles.toastDotOk : toastKind === "error" ? styles.toastDotErr : styles.toastDotInfo]} />
           <Text style={styles.toastText}>{toast}</Text>
         </View>
       ) : null}
@@ -2206,6 +2296,8 @@ const makeStyles = (C: ThemeTokens) =>
   textInputFull: { backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10 },
   noticeRow: { flexDirection: "row", alignItems: "center", paddingVertical: 12, gap: 8 },
   noticeText: { color: C.text2, fontSize: 14, flex: 1 },
+  noticeMain: { flex: 1 },
+  noticeBody: { color: C.muted, fontSize: 12, marginTop: 2 },
   noticeArrow: { color: C.muted, fontSize: 18 },
   noticeEmpty: { color: C.muted, fontSize: 14, textAlign: "center", paddingVertical: 24 },
   searchEntry: {
@@ -2245,6 +2337,17 @@ const makeStyles = (C: ThemeTokens) =>
   heroImg: { width: "100%", aspectRatio: 16 / 9 },
   heroShade: { position: "absolute", left: 0, right: 0, bottom: 0, padding: 12, backgroundColor: C.heroShade },
   heroLabel: { color: C.blue, fontSize: 12 },
+  heroPlayBtn: {
+    position: "absolute",
+    right: 12,
+    bottom: 48,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
   heroTitle: { color: C.textOnMedia, fontSize: 16, fontWeight: "600", marginTop: 2 },
   retryText: { color: C.muted, fontSize: 13, paddingHorizontal: 16 },
   chipRow: { paddingHorizontal: 16, gap: 8, flexDirection: "row", marginBottom: 10 },
@@ -2257,7 +2360,20 @@ const makeStyles = (C: ThemeTokens) =>
   liveLogo: { width: "100%", height: 44, resizeMode: "contain" },
   liveName: { color: C.text, fontSize: 14, fontWeight: "600" },
   liveDotRow: { flexDirection: "row", alignItems: "center", gap: 4 },
-  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: C.red },
+  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: "#fff" },
+  liveBadge: {
+    position: "absolute",
+    top: 6,
+    right: 6,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    backgroundColor: C.red,
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+  },
+  liveBadgeText: { color: "#fff", fontSize: 9, fontWeight: "700" },
   liveSub: { color: C.muted, fontSize: 11, flex: 1 },
   feedEnd: { color: C.muted, fontSize: 12, textAlign: "center", marginTop: 24 },
   emptyWrap: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 32 },
@@ -2312,11 +2428,19 @@ const makeStyles = (C: ThemeTokens) =>
     right: 24,
     bottom: 80,
     backgroundColor: C.toastBg,
-    borderRadius: 10,
-    padding: 12,
+    borderRadius: 999,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
   },
   toastText: { color: C.toastText, fontSize: 13 },
+  toastDot: { width: 8, height: 8, borderRadius: 4 },
+  toastDotOk: { backgroundColor: "#34D399" },
+  toastDotErr: { backgroundColor: "#F87171" },
+  toastDotInfo: { backgroundColor: "#60A5FA" },
   modalShade: { flex: 1, backgroundColor: C.shade, alignItems: "center", justifyContent: "center", padding: 24 },
   modalCard: { width: "100%", maxHeight: "80%", backgroundColor: C.surface, borderRadius: 16, padding: 20 },
   modalTitle: { color: C.text, fontSize: 17, fontWeight: "700", marginBottom: 12 },
@@ -2431,4 +2555,5 @@ const makeStyles = (C: ThemeTokens) =>
   searchEmptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
   gridWrap: { flexDirection: "row", flexWrap: "wrap", paddingHorizontal: 11 },
   gridCell: { width: "33.333%", paddingHorizontal: 5, marginBottom: 14 },
+  doubanGrid: { flexDirection: "row", flexWrap: "wrap", paddingHorizontal: 11 },
 });
