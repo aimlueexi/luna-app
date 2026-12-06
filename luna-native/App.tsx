@@ -107,6 +107,28 @@ type TabId = "home" | "category" | "watchlist" | "profile";
 // 分类页固定六个（源站 class 表有时才显示，源站其他分类跟在后面）
 const PINNED_CATS = ["全部", "电影", "电视剧", "动漫", "综艺", "纪录片"];
 
+// 固定分类签的源站别名：各源站命名不一（电影片/连续剧/动漫片/综艺片…），按别名表匹配，取数时统一 trim 比较
+const CATEGORY_ALIASES: Record<string, string[]> = {
+  "电影": ["电影", "电影片"],
+  "电视剧": ["电视剧", "连续剧", "剧集"],
+  "动漫": ["动漫", "动漫片"],
+  "综艺": ["综艺", "综艺片"],
+  "纪录片": ["纪录片"],
+};
+const ALL_ALIAS_NAMES = new Set(Object.values(CATEGORY_ALIASES).flat());
+
+// 解析分类签要查询的源站分类：别名命中后若是父分类（有子分类），父+子一并返回，取数时合并
+// （苹果 CMS 按父 type_id 查询只返回直挂父分类的片子，不含子分类，实测暴风资源父分类仅 14 条）
+function resolveCategoryClasses(cat: string, classes: any[]): any[] {
+  const names = CATEGORY_ALIASES[cat] || [cat];
+  const matched = (classes || []).find((c: any) => names.includes(String(c?.type_name || "").trim()));
+  if (!matched) return [];
+  const children = (classes || []).filter(
+    (c: any) => c !== matched && String(c?.type_pid ?? "") === String(matched.type_id),
+  );
+  return [matched, ...children];
+}
+
 // 豆瓣图片防盗链：doubanio.com 域名的图片请求带 Referer，其余图片不加 header
 function doubanImageHeaders(uri: string) {
   try {
@@ -868,12 +890,39 @@ function AppContent() {
     [videoSources, activeDataSourceId, adultFilter, hideAdultSource],
   );
   const fetchCategoryPage = useCallback(
-    (src: VideoSource, cat: string, pg: number): Promise<any> => {
+    async (src: VideoSource, cat: string, pg: number): Promise<any> => {
       const base = `${src.api.replace(/\/+$/, "")}/`;
       if (cat === "全部") return fetchJson(`${base}?ac=list&pg=${pg}`);
-      const cls = cmsClasses.find((c: any) => c.type_name === cat);
-      if (!cls) return Promise.resolve(null);
-      return fetchJson(`${base}?ac=videolist&t=${encodeURIComponent(cls.type_id)}&pg=${pg}`);
+      const targets = resolveCategoryClasses(cat, cmsClasses);
+      if (targets.length === 0) return null;
+      if (targets.length === 1) {
+        return fetchJson(`${base}?ac=videolist&t=${encodeURIComponent(targets[0].type_id)}&pg=${pg}`);
+      }
+      // 父分类展开：父+子分类同页并行取数，合并去重后按更新时间倒序，页数取各分类最大值
+      const results = await Promise.all(
+        targets.map((c: any) =>
+          fetchJson(`${base}?ac=videolist&t=${encodeURIComponent(c.type_id)}&pg=${pg}`).catch(() => null),
+        ),
+      );
+      const seen = new Set<string>();
+      const merged: any[] = [];
+      let pagecount = 0;
+      let total = 0;
+      for (const d of results) {
+        const list = Array.isArray(d?.list) ? d.list : [];
+        for (const v of list) {
+          const key = String(v?.vod_id ?? v?.vod_name ?? "");
+          if (key && seen.has(key)) continue;
+          if (key) seen.add(key);
+          merged.push(v);
+        }
+        const pc = typeof d?.pagecount === "number" ? d.pagecount : parseInt(String(d?.pagecount), 10);
+        if (pc > pagecount) pagecount = pc;
+        const tt = typeof d?.total === "number" ? d.total : parseInt(String(d?.total), 10);
+        if (tt > 0) total += tt;
+      }
+      merged.sort((a, b) => String(b?.vod_time || "").localeCompare(String(a?.vod_time || "")));
+      return { list: merged, pagecount, total };
     },
     [cmsClasses],
   );
@@ -895,7 +944,7 @@ function AppContent() {
       setCategoryState("idle");
       return;
     }
-    if (selectedCategory !== "全部" && !cmsClasses.some((c: any) => c.type_name === selectedCategory)) {
+    if (selectedCategory !== "全部" && resolveCategoryClasses(selectedCategory, cmsClasses).length === 0) {
       setCategoryItems([]);
       setCategoryState("ok");
       return;
@@ -1281,7 +1330,10 @@ function AppContent() {
     const categoryList =
       classNames.length === 0
         ? PINNED_CATS
-        : [...PINNED_CATS.filter((k) => k === "全部" || classNames.includes(k)), ...classNames.filter((n) => !PINNED_CATS.includes(n))];
+        : [
+            ...PINNED_CATS.filter((k) => k === "全部" || resolveCategoryClasses(k, cmsClasses).length > 0),
+            ...classNames.filter((n) => !PINNED_CATS.includes(n) && !ALL_ALIAS_NAMES.has(n)),
+          ];
 
     return (
       <CategoryBody
