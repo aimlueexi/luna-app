@@ -14,7 +14,7 @@
       "package": "com.luna.streaming",
       "adaptiveIcon": {
         "backgroundColor": "#0B0F2A",
-        "foregroundImage": "./assets/luna-app-icon.png"
+        "foregroundImage": "./assets/adaptive-foreground.png"
       }
     },
     "plugins": [
