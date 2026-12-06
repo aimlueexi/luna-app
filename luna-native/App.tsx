@@ -117,16 +117,38 @@ const CATEGORY_ALIASES: Record<string, string[]> = {
 };
 const ALL_ALIAS_NAMES = new Set(Object.values(CATEGORY_ALIASES).flat());
 
-// 解析分类签要查询的源站分类：别名命中后若是父分类（有子分类），父+子一并返回，取数时合并
+// 关键词兜底：别名表没覆盖的源站命名（如影片/动画/纪录）按关键词包含匹配，陷阱名（解说/预告/短剧…）不算
+const CATEGORY_KEYWORDS: Record<string, string[]> = {
+  "电影": ["电影", "影片"],
+  "电视剧": ["电视剧", "连续剧", "剧集", "剧"],
+  "动漫": ["动漫", "动画"],
+  "综艺": ["综艺"],
+  "纪录片": ["纪录"],
+};
+const CATEGORY_TRAPS = ["解说", "预告", "体育", "短剧", "伦理", "福利", "写真"];
+
+// 解析分类签要查询的源站分类：先精确/别名命中，未命中再关键词包含（先顶级分类，再任意层级）；
+// 命中后若是父分类（有子分类），父+子一并返回，取数时合并
 // （苹果 CMS 按父 type_id 查询只返回直挂父分类的片子，不含子分类，实测暴风资源父分类仅 14 条）
 function resolveCategoryClasses(cat: string, classes: any[]): any[] {
+  const list = classes || [];
+  const nameOf = (c: any) => String(c?.type_name || "").trim();
+  const isTop = (c: any) => {
+    const p = String(c?.type_pid ?? "");
+    return p === "" || p === "0";
+  };
+  const expand = (m: any) => [m, ...list.filter((c: any) => c !== m && String(c?.type_pid ?? "") === String(m.type_id))];
   const names = CATEGORY_ALIASES[cat] || [cat];
-  const matched = (classes || []).find((c: any) => names.includes(String(c?.type_name || "").trim()));
-  if (!matched) return [];
-  const children = (classes || []).filter(
-    (c: any) => c !== matched && String(c?.type_pid ?? "") === String(matched.type_id),
-  );
-  return [matched, ...children];
+  const exact = list.find((c: any) => names.includes(nameOf(c)));
+  if (exact) return expand(exact);
+  const kws = CATEGORY_KEYWORDS[cat];
+  if (!kws) return [];
+  const ok = (c: any) => {
+    const n = nameOf(c);
+    return kws.some((k) => n.includes(k)) && !CATEGORY_TRAPS.some((t) => n.includes(t));
+  };
+  const matched = list.find((c: any) => isTop(c) && ok(c)) || list.find(ok);
+  return matched ? expand(matched) : [];
 }
 
 // 豆瓣图片防盗链：doubanio.com 域名的图片请求带 Referer，其余图片不加 header
@@ -1327,12 +1349,19 @@ function AppContent() {
 
   const renderCategory = () => {
     const classNames = [...new Set((cmsClasses || []).map((c: any) => String(c.type_name || "").trim()).filter(Boolean))];
+    // 已被固定签解析命中的源站分类名（别名/关键词命中都算），后面不再重复列出
+    const consumedNames = new Set(
+      PINNED_CATS.flatMap((k) => {
+        const hit = resolveCategoryClasses(k, cmsClasses)[0];
+        return hit ? [String(hit.type_name || "").trim()] : [];
+      }),
+    );
     const categoryList =
       classNames.length === 0
         ? PINNED_CATS
         : [
             ...PINNED_CATS.filter((k) => k === "全部" || resolveCategoryClasses(k, cmsClasses).length > 0),
-            ...classNames.filter((n) => !PINNED_CATS.includes(n) && !ALL_ALIAS_NAMES.has(n)),
+            ...classNames.filter((n) => !PINNED_CATS.includes(n) && !ALL_ALIAS_NAMES.has(n) && !consumedNames.has(n)),
           ];
 
     return (
