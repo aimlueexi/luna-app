@@ -13,7 +13,7 @@
     "android": {
       "package": "com.luna.streaming",
       "adaptiveIcon": {
-        "backgroundColor": "#090a10",
+        "backgroundColor": "#0B0F2A",
         "foregroundImage": "./assets/luna-app-icon.png"
       }
     },
