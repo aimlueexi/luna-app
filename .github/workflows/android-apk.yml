@@ -69,6 +69,7 @@ jobs:
             --platform android \
             --profile preview \
             --non-interactive \
+            --clear-cache \
             --wait \
             --json > "$RUNNER_TEMP/eas-build.json"
 
