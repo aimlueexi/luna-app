@@ -31,7 +31,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
   const [selected, setSelected] = useState<string[]>([]);
   const [confirmUnfollow, setConfirmUnfollow] = useState(false);
 
-  const unfinishedWatching = watchHistory.filter((i) => (i.progress || 0) > 0 && (i.progress || 0) < 100);
+  const unfinishedWatching = watchHistory.filter((i) => (i.progress || 0) < 100);
   const watchlistItems = pool.filter((item) => myWatchlist.includes(item.id));
   const updEpOf = (item: VideoItem) => {
     const fresh = freshPool.find((i) => i.id === item.id);

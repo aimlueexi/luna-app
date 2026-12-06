@@ -173,6 +173,17 @@ export function PlayerPage({
     onQosEvent,
   };
 
+  // 关闭播放器时强制回写一次进度，避免节流窗口内退出导致进度没落盘
+  useEffect(() => {
+    return () => {
+      const s = stateRef.current;
+      if (s.isLive || !(s.duration > 0)) return;
+      const pct = Math.min(100, Math.round((s.currentTime / s.duration) * 100));
+      onProgress(pct, s.currentTime, Math.round((s.duration - s.currentTime) / 60));
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const pipSupported = (() => {
     try {
       return isPictureInPictureSupported();

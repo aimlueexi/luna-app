@@ -1111,7 +1111,7 @@ function AppContent() {
   })();
 
   // ---- 首页派生数据 ----
-  const unfinishedWatching = watchHistory.filter((i) => (i.progress || 0) > 0 && (i.progress || 0) < 100);
+  const unfinishedWatching = watchHistory.filter((i) => (i.progress || 0) < 100);
   const latestRowItems = (() => {
     const cwIds = new Set(unfinishedWatching.map((i) => i.id));
     const topIds = new Set([...sourceLatest].sort((a, b) => (b.hits || 0) - (a.hits || 0)).slice(0, 5).map((i) => i.id));
