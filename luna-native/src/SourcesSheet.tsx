@@ -61,7 +61,7 @@ export function SourcesSheetBody({
                   : pr.status === "ok"
                     ? tf("epCount", { v0: pr.episodes || 0 })
                     : pr.status === "notfound"
-                      ? t("titleNotFound")
+                      ? t("titleNotAvailable")
                       : t("connectionFailed")}
               </Text>
             </View>

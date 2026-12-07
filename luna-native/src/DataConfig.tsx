@@ -25,6 +25,16 @@ import type { ThemeTokens } from "./theme";
 
 const newId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
+// 追剧 id 归一：与 importedVideoId/item.id 方案一致（数字 id → cms-*，已带前缀的原样保留），
+// 避免 Luna 导出（live.favorites 里存 myWatchlist ids）再导入时前缀重复或与 pool 条目 id 不对
+const normWatchId = (raw: any): string => {
+  if (typeof raw !== "string") return "";
+  const s = raw.trim();
+  if (!s) return "";
+  if (s.startsWith("cms-") || s.startsWith("imported-") || s.startsWith("douban-")) return s;
+  return /^\d+$/.test(s) ? `cms-${s}` : s;
+};
+
 // ---- 导出 v2 ----
 
 export function buildExportJson(ctx: AppCtx) {
@@ -208,7 +218,7 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
   if (Array.isArray(parsed?.live?.favorites) && parsed.live.favorites.length > 0) {
     const favs = parsed.live.favorites;
     if (favs.every((x: any) => typeof x === "string")) {
-      ctx.setMyWatchlist(favs.filter((x: any) => typeof x === "string" && x));
+      ctx.setMyWatchlist(favs.filter((x: any) => typeof x === "string" && x).map(normWatchId));
     } else if (favs.every((x: any) => x && typeof x === "object")) {
       // ChiTV 形状认 url 字段，Luna 形状认 m3u，两者都收（对齐参考版）
       const chans = favs

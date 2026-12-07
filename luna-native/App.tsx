@@ -7,6 +7,7 @@ import {
   BackHandler,
   FlatList,
   Image,
+  Keyboard,
   Modal,
   Pressable,
   ScrollView,
@@ -237,7 +238,7 @@ function AppContent() {
   const [recentSubtitleUrls, setRecentSubtitleUrls] = useState<string[]>([]);
   const [doubanMovieTags, setDoubanMovieTags] = useState<string[]>(DEFAULT_DOUBAN_MOVIE_TAGS);
   const [doubanTvTags, setDoubanTvTags] = useState<string[]>(DEFAULT_DOUBAN_TV_TAGS);
-  const [networkProxy, setNetworkProxy] = useState<NetworkProxy>({ general: DEFAULT_GENERAL_PROXY, hls: "", auth: false });
+  const [networkProxy, setNetworkProxy] = useState<NetworkProxy>({ general: "", hls: "", auth: false });
   const [lockHash, setLockHash] = useState<string | null>(null);
   const [qosEnabled, setQosEnabled] = useState(false);
   const [qosStats, setQosStats] = useState<QosStats>(QOS_ZERO);
@@ -305,6 +306,7 @@ function AppContent() {
   // 卡片点按入口：豆瓣条目走搜索（与原型一致），其余开详情
   const openItem = useCallback(
     (item: VideoItem) => {
+      Keyboard.dismiss();
       if (String(item.id || "").startsWith("douban-")) {
         setSearchQuery(item.title);
         setShowSearch(true);
@@ -318,6 +320,7 @@ function AppContent() {
 
   // CMS 影片：先开详情页，再异步取详情（集数/播放地址）回填；无 cmsSourceApi 的历史/导入条目直接用本地数据开详情
   const openCmsDetail = useCallback((item: VideoItem) => {
+    Keyboard.dismiss();
     setActiveDetailItem(item);
     if (!item.cmsId || !item.cmsSourceApi || typeof fetch !== "function") return;
     setDetailLoadingId(item.id);
@@ -664,8 +667,8 @@ function AppContent() {
         try {
           const p = JSON.parse(proxyV);
           setNetworkProxy({
-            // 存量空串重载回退默认代理（对齐参考版）
-            general: typeof p?.general === "string" && p.general ? p.general : DEFAULT_GENERAL_PROXY,
+            // 存量若仍是 mutse 默认代理，按直连（""）处理；用户手动填的其他值保留
+            general: typeof p?.general === "string" && p.general !== DEFAULT_GENERAL_PROXY ? p.general : "",
             hls: typeof p?.hls === "string" ? p.hls : "",
             auth: p?.auth === true,
           });
@@ -1081,6 +1084,7 @@ function AppContent() {
     setSearchFocused(true);
   }, []);
   const closeSearch = useCallback(() => {
+    Keyboard.dismiss();
     setShowSearch(false);
     setSearchQuery("");
   }, []);
@@ -1721,6 +1725,8 @@ function AppContent() {
     });
   })();
   const freshPool = [...sourceLatest, ...categoryItems, ...sourceSearchResults];
+  // 底部角标：按 Hub 候选池里实际能找到条目的追剧数（与清单渲染一致，避免导入/历史 id 脱节后虚标）
+  const watchlistRenderCount = hubPool.filter((it) => myWatchlist.includes(it.id)).length;
 
   // 恢复出厂：内存状态全部回默认（存储清理由 DataPage 先行执行，声明回到未接受）
   const handleFactoryReset = useCallback(() => {
@@ -1753,7 +1759,7 @@ function AppContent() {
     setDoubanMovieTags(DEFAULT_DOUBAN_MOVIE_TAGS);
     setDoubanTvTags(DEFAULT_DOUBAN_TV_TAGS);
     setDoubanTag(DEFAULT_DOUBAN_MOVIE_TAGS[0]);
-    setNetworkProxy({ general: DEFAULT_GENERAL_PROXY, hls: "", auth: false });
+    setNetworkProxy({ general: "", hls: "", auth: false });
     setLockHash(null);
     setQosEnabled(false);
     setQosStats(QOS_ZERO);
@@ -1871,9 +1877,9 @@ function AppContent() {
           >
             <View style={styles.tabIconWrap}>
               <Feather name={x.icon as any} size={22} color={tab === x.id && !showSearch ? C.tabActive : C.muted} />
-              {x.id === "watchlist" && myWatchlist.length > 0 ? (
+              {x.id === "watchlist" && watchlistRenderCount > 0 ? (
                 <View style={styles.tabBadge}>
-                  <Text style={styles.tabBadgeText}>{myWatchlist.length > 99 ? "99+" : myWatchlist.length}</Text>
+                  <Text style={styles.tabBadgeText}>{watchlistRenderCount > 99 ? "99+" : watchlistRenderCount}</Text>
                 </View>
               ) : null}
             </View>
@@ -2186,7 +2192,6 @@ function CategoryBody({
         ))}
       </ScrollView>
       <View style={styles.categoryHead}>
-        <Text style={styles.categoryName}>{catLabel(lang, selectedCategory)}</Text>
         {hasFilterOptions ? (
           <Pressable
             style={[styles.filterToggle, filtersOpen || hasAnyFilter ? styles.filterToggleActive : null]}

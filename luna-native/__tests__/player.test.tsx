@@ -154,6 +154,8 @@ describe("播放器（批次 3）", () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     const { getByText } = utils;
+    // 模拟真实播到尾：currentTime 接近 duration
+    mockPlayer.currentTime = mockPlayer.duration - 1;
     await emit("playToEnd", {});
     await waitFor(() => expect(getByText("⏭ 下一集")).toBeTruthy());
     await fireEvent.press(getByText("⏭ 下一集"));

@@ -6,6 +6,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, BackHandler, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { isPictureInPictureSupported, useVideoPlayer, VideoView } from "expo-video";
 import * as ScreenOrientation from "expo-screen-orientation";
 import {
@@ -105,7 +106,8 @@ export function PlayerPage({
   onToggleWatchlist?: (id: string) => void;
 }) {
   const C = useThemeTokens();
-  const styles = useMemo(() => makeStyles(C), [C]);
+  const insets = useSafeAreaInsets();
+  const styles = useMemo(() => makeStyles(C, 6 + insets.top), [C, insets.top]);
   const player = useVideoPlayer(null, (p: any) => {
     p.timeUpdateEventInterval = 0.5;
   });
@@ -427,6 +429,10 @@ export function PlayerPage({
     });
     on("playToEnd", () => {
       const s = stateRef.current;
+      const dur = player.duration || 0;
+      const cur = player.currentTime || 0;
+      // 仅当真实播到尾（空流/失败阶段触发的 playToEnd 不算）才标播完
+      const reachedEnd = dur > 0 && cur >= dur - 2;
       if (s.loopSingle) {
         try {
           player.currentTime = 0;
@@ -438,7 +444,7 @@ export function PlayerPage({
         setIsPlaying(true);
       } else if (s.autoPlay) {
         if (!playNextRef.current()) setIsPlaying(false);
-      } else {
+      } else if (reachedEnd) {
         setIsPlaying(false);
         setEnded(true);
         if (!s.isLive) onEndedMark();
@@ -793,7 +799,7 @@ export function PlayerPage({
         ) : null}
 
         {/* 播完：下一集大按钮（连播关时） */}
-        {ended && !locked && isDrama && selectedEpisode < (item.episodes || 1) ? (
+        {ended && !locked && !buffering && !error && isDrama && selectedEpisode < (item.episodes || 1) ? (
           <View style={styles.centerMask}>
             <Pressable
               style={styles.nextBigBtn}
@@ -1188,7 +1194,7 @@ export function PlayerPage({
   );
 }
 
-const makeStyles = (C: ThemeTokens) =>
+const makeStyles = (C: ThemeTokens, topbarPaddingTop: number) =>
   StyleSheet.create({
   layer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.bg, zIndex: 30 },
   flex: { flex: 1 },
@@ -1259,7 +1265,7 @@ const makeStyles = (C: ThemeTokens) =>
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 6,
-    paddingTop: 6,
+    paddingTop: topbarPaddingTop,
     backgroundColor: "rgba(0,0,0,0.35)",
   },
   topBtn: { width: 40, height: 44, alignItems: "center", justifyContent: "center" },

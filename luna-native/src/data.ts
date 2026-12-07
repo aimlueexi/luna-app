@@ -172,7 +172,7 @@ export function getGeneralProxyBase(): string {
   return currentGeneralProxy;
 }
 export function getHlsProxyBase(): string {
-  return currentHlsProxy || currentGeneralProxy;
+  return currentHlsProxy;
 }
 // 请求超时：第三方源站挂死时 8 秒 abort，避免列表无限 loading；离线时快速失败
 export async function fetchWithTimeout(url: string, init?: any, ms = 8000): Promise<any> {
@@ -392,7 +392,7 @@ export function mapDoubanSubject(s: any, displayType: "movie" | "tv" = "movie"):
   return {
     id: `douban-${s.id}`,
     title: s.title || "",
-    poster: typeof s.cover === "string" ? s.cover.replace(/^http:\/\//, "https://") : "",
+    poster: typeof s.cover === "string" ? s.cover.replace(/^http:\/\//, "https://").replace(/(https?:)\/\/img\d+\.doubanio\.com/, "$1//img2.doubanio.com") : "",
     rating: "",
     year: "",
     category: displayType === "tv" ? "电视剧" : "电影",
