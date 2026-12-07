@@ -118,7 +118,7 @@ export function extractVideoSources(parsed: any): Array<{ name: string; api: str
     if (Array.isArray(parsed[key])) scanArray(parsed[key]);
     else if (parsed[key] && typeof parsed[key] === "object") scanDict(parsed[key]);
   }
-  // 顶层已有 sources 时（ChiTV 导出），live.sources 是直播源，不当视频源
+  // 顶层已有 sources 时（外部配置导出），live.sources 是直播源，不当视频源
   if (!hasTopSources && parsed.live && Array.isArray(parsed.live.sources)) scanArray(parsed.live.sources);
   if (parsed.api_site && typeof parsed.api_site === "object") scanDict(parsed.api_site);
   if (out.length === 0) {
@@ -350,8 +350,8 @@ export function enrichCmsVod(item: any, detail: any): any {
     videoUrl: eps.length > 0 ? eps[0].url : "",
   };
 }
-// ChiTV 顶层 favorites / history 里的影片对象 → Luna 影片记录（与 mapCmsVod 同形）。
-// id 归一：ChiTV 的 vod_id 就是 CMS 的 vod_id，数字 id 统一成 `cms-${vod_id}`，
+// 外部配置顶层 favorites / history 里的影片对象 → Luna 影片记录（与 mapCmsVod 同形）。
+// id 归一：外部配置的 vod_id 就是 CMS 的 vod_id，数字 id 统一成 `cms-${vod_id}`，
 // 与 mapCmsVod 一致；history 的 video.id 形如 `19967::episode::391`，先去掉 ::episode::N 后缀再归一。
 // 不写 cmsId：导入的片不走当前源站取详情，直接用文件里的真实地址。
 export function importedVideoId(raw: any): string {
@@ -403,7 +403,7 @@ export function mapDoubanSubject(s: any, displayType: "movie" | "tv" = "movie"):
     doubanUrl: s.url || "",
   };
 }
-// 豆瓣热门标签（ChiTV 配置里的豆瓣标签集，作为 Luna 豆瓣行的默认标签）
+// 豆瓣热门标签（作为 Luna 豆瓣行的默认标签集）
 export const DEFAULT_DOUBAN_ENDPOINT = "https://movie.douban.com/j/search_subjects";
 export const DEFAULT_DOUBAN_MOVIE_TAGS = ["热门", "最新", "经典", "豆瓣高分", "冷门佳片", "华语", "欧美", "韩国", "日本", "动作", "喜剧", "日综", "爱情", "科幻", "悬疑", "恐怖", "治愈"];
 export const DEFAULT_DOUBAN_TV_TAGS = ["热门", "美剧", "英剧", "韩剧", "日剧", "国产剧", "港剧", "日本动画", "综艺", "纪录片"];

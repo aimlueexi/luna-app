@@ -71,7 +71,7 @@ describe("数据与配置导入导出（批次 4）", () => {
     });
   });
 
-  it("导入 ChiTV：视频源与直播源都进来，密码哈希绝不导入", async () => {
+  it("导入外部配置：视频源与直播源都进来，密码哈希绝不导入", async () => {
     const utils = await render(<App />);
     await openImportSheet(utils);
     await pasteAndImport(

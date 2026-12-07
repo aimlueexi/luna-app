@@ -1,5 +1,5 @@
 // 数据与配置（移植自 luna-prototype 批次 4）：
-// 导入三路（选文件自动导入 / URL / 粘贴）兼容 Luna v2 / TVBox / ChiTV 三种格式；
+// 导入三路（选文件自动导入 / URL / 粘贴）兼容 Luna v2 / TVBox / 外部配置三种格式；
 // accessPasswordHash/Salt 绝不导入。导出 v2 JSON 用系统分享。分类清除与恢复出厂走校验门。
 
 import { useMemo, useState } from "react";
@@ -104,16 +104,16 @@ export function buildExportJson(ctx: AppCtx) {
   };
 }
 
-// ---- 导入兼容（Luna v2 / TVBox / ChiTV）----
+// ---- 导入兼容（Luna v2 / TVBox / 外部配置）----
 
 export type ImportResult = { ok: boolean; video: number; live: number; fav: number; hist: number };
 
 export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
   const counts = { video: 0, live: 0, fav: 0, hist: 0 };
   const isLuna = typeof parsed?.version === "number";
-  const isChiTV = Array.isArray(parsed?.sources);
+  const hasTopSources = Array.isArray(parsed?.sources);
   const st = parsed?.settings;
-  if ((isLuna || isChiTV) && st && typeof st === "object") {
+  if ((isLuna || hasTopSources) && st && typeof st === "object") {
     const theme = st.themeMode ?? st.appThemeMode;
     if (theme === "system" || theme === "light" || theme === "dark") ctx.setThemeMode(theme);
     const locale = st.appLocale ?? st.language;
@@ -198,7 +198,7 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
     ctx.setTvboxSubs(merged);
   }
 
-  // 视频源/直播源合并累加器：多段合并（Luna/ChiTV 段 + TVBox 段）共用同一数组，最后统一落盘，
+  // 视频源/直播源合并累加器：多段合并（Luna/外部配置段 + TVBox 段）共用同一数组，最后统一落盘，
   // 避免后一段用旧 state 重建数组覆盖前一段的结果
   const mergedVideo: VideoSource[] = [...ctx.videoSources];
   const knownVideo = new Set(ctx.videoSources.map((s) => s.api));
@@ -220,7 +220,7 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
     });
   }
 
-  // live.sources 里的直播源（ChiTV 与 Luna 新导出同形：带 m3u/url 的项；旧 Luna 导出
+  // live.sources 里的直播源（外部配置与 Luna 新导出同形：带 m3u/url 的项；旧 Luna 导出
   // 把视频源误写在这里，那些项没有 m3u/url，会被自然跳过，视频源由 extractVideoSources 收）
   if (Array.isArray(parsed.live?.sources)) {
     parsed.live.sources.forEach((s: any) => {
@@ -245,7 +245,7 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
         if (id) stringFavIds.push(id);
       });
     } else if (favs.every((x: any) => x && typeof x === "object")) {
-      // ChiTV 形状认 url 字段，Luna 形状认 m3u，两者都收（对齐参考版）
+      // 外部配置形状认 url 字段，Luna 形状认 m3u，两者都收（对齐参考版）
       const chans = favs
         .map((x: any) => ({ name: typeof x.name === "string" && x.name ? x.name : "未命名直播源", m3u: typeof x.m3u === "string" && x.m3u ? x.m3u : typeof x.url === "string" ? x.url : "", logo: typeof x.logo === "string" ? x.logo : "", group: typeof x.group === "string" ? x.group : "" }))
         .filter((x: any) => x.m3u);
@@ -374,7 +374,7 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
   if (videoChanged) ctx.setVideoSources(mergedVideo);
   if (liveChanged) ctx.setLiveSources(mergedLive);
 
-  const ok = isLuna || isChiTV || found.length > 0 || Array.isArray(parsed?.searchHistory) || Array.isArray(parsed?.favorites) || Array.isArray(parsed?.history) || !!st;
+  const ok = isLuna || hasTopSources || found.length > 0 || Array.isArray(parsed?.searchHistory) || Array.isArray(parsed?.favorites) || Array.isArray(parsed?.history) || !!st;
   return { ok, ...counts };
 }
 

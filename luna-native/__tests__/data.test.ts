@@ -68,7 +68,7 @@ describe("extractVideoSources", () => {
     expect(out[0].name).toBe("源B");
   });
 
-  it("ChiTV 格式：顶层 sources 是视频源，live.sources 不混入", () => {
+  it("外部配置格式：顶层 sources 是视频源，live.sources 不混入", () => {
     const out = extractVideoSources({
       sources: [{ name: "视频源", apiUrl: "https://v.com/api" }],
       live: { sources: [{ name: "直播源", url: "https://l.com/list.m3u" }] },
