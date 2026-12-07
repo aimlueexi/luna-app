@@ -32,7 +32,14 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
   const [confirmUnfollow, setConfirmUnfollow] = useState(false);
 
   const unfinishedWatching = watchHistory.filter((i) => (i.progress || 0) < 100);
-  const watchlistItems = pool.filter((item) => myWatchlist.includes(item.id));
+  // 追剧清单：候选池命中的条目 + 查不到条目的 ID 占位行（未知影片，可在编辑模式删除），
+  // 保证清单与角标口径一致、不隐形占位
+  const poolById = new Map(pool.map((item) => [item.id, item]));
+  const watchlistItems = myWatchlist.map(
+    (id) =>
+      poolById.get(id) ||
+      ({ id, title: t("unknownTitle"), poster: "", category: "", rating: "", year: "", currentUpdate: id, description: "", episodes: 1, currentEpisode: 1, videoUrl: "" } as VideoItem),
+  );
   const updEpOf = (item: VideoItem) => {
     const fresh = freshPool.find((i) => i.id === item.id);
     return parseInt((((fresh && fresh.currentUpdate) || item.currentUpdate || "").match(/第(\d+)集/) || [])[1] || "0", 10);
@@ -239,8 +246,10 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                 return hubRow(item, {
                   subtitle: hasUpdate ? tf("hasUpdateTo", { v0: updEp }) : item.currentUpdate || item.category || "",
                   progress: hist && (hist.progress || 0) > 0 ? hist.progress : null,
-                  onRowClick: () => openCmsDetail(item),
-                  showPlay: true,
+                  // 未知占位行（无源无地址）点按不进空详情，提示可在编辑模式删除
+                  onRowClick: () =>
+                    (item as any).cmsSourceApi || item.videoUrl ? openCmsDetail(item) : showToast(t("unknownTitle")),
+                  showPlay: !!((item as any).cmsSourceApi || item.videoUrl),
                   highlight: hasUpdate,
                   resumeEp: hist?.currentEpisode || 1,
                 });

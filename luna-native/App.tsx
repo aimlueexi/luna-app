@@ -34,6 +34,7 @@ import {
   fetchSourceLatest,
   formatHistTime,
   getDataSource,
+  resolveWatchlistItems,
   hashLockPassword,
   mapCmsVod,
   parseQosStats,
@@ -220,6 +221,8 @@ function AppContent() {
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
   const [activePlayerItem, setActivePlayerItem] = useState<VideoItem | null>(null);
   const [selectedEpisode, setSelectedEpisode] = useState(1);
+  // 切源续播位置覆盖：自动/手动切源时带当前进度，新源条目 id 不同、历史里查不到
+  const [resumeOverride, setResumeOverride] = useState<{ itemId: string; ep: number; seconds: number } | null>(null);
   const [recommendOn, setRecommendOn] = useState(true);
   const [adultFilter, setAdultFilter] = useState(true);
   const [hideAdultSource, setHideAdultSource] = useState(false);
@@ -367,7 +370,7 @@ function AppContent() {
 
   // ---- 启动播放 ----
   const launchPlayer = useCallback(
-    (item: VideoItem, episodeNum = 1) => {
+    (item: VideoItem, episodeNum = 1, resumeSeconds = 0) => {
       // 无播放地址不开播放器：提示后直接返回
       const urls = (item && item.episodeUrls) || [];
       if (!((item && item.videoUrl) || urls[episodeNum - 1])) {
@@ -375,6 +378,7 @@ function AppContent() {
         return;
       }
       setSelectedEpisode(episodeNum);
+      setResumeOverride(resumeSeconds > 5 ? { itemId: item.id, ep: episodeNum, seconds: resumeSeconds } : null);
       setActivePlayerItem(item);
       // QoS：每次启动播放计一次会话（起播/缓冲/错误由播放器事件补）
       if (qosEnabled) setQosStats((prev) => ({ ...prev, sessions: prev.sessions + 1 }));
@@ -410,7 +414,7 @@ function AppContent() {
   );
   // CMS 条目播放：先取详情（播放地址）再开播放器；已有 episodeUrls 的直接开
   const playCmsItem = useCallback(
-    (item: VideoItem, ep = 1) => {
+    (item: VideoItem, ep = 1, resumeSeconds = 0) => {
       if (!item.cmsId || !item.cmsSourceApi || typeof fetch !== "function") {
         showToast(t("sourceNoPlayUrl"));
         return;
@@ -421,7 +425,7 @@ function AppContent() {
             showToast(t("noPlayUrl"));
             return;
           }
-          launchPlayer(enrichCmsVod(item, v), ep);
+          launchPlayer(enrichCmsVod(item, v), ep, resumeSeconds);
         })
         .catch(() => showToast(t("noPlayUrl")));
     },
@@ -477,13 +481,13 @@ function AppContent() {
   );
   // 播放器内换源：用探测命中的条目在目标源重开当前集
   const switchPlayerSource = useCallback(
-    (src: VideoSource) => {
+    (src: VideoSource, resumeSeconds = 0) => {
       const cur = activePlayerItem;
       if (!cur) return;
       if (src.api === cur.cmsSourceApi) return;
       const probeHit = sourceProbes[src.id];
       if (probeHit && probeHit.status === "ok" && probeHit.hit) {
-        playCmsItem(probeHit.hit, selectedEpisode);
+        playCmsItem(probeHit.hit, selectedEpisode, resumeSeconds);
         return;
       }
       if (typeof fetch !== "function") {
@@ -498,7 +502,7 @@ function AppContent() {
             showToast(t("sourceTitleNotFound"));
             return;
           }
-          playCmsItem(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""), selectedEpisode);
+          playCmsItem(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""), selectedEpisode, resumeSeconds);
         })
         .catch(() => showToast(t("sourceTitleNotFound")));
     },
@@ -1728,8 +1732,29 @@ function AppContent() {
     });
   })();
   const freshPool = [...sourceLatest, ...categoryItems, ...sourceSearchResults];
-  // 底部角标：按 Hub 候选池里实际能找到条目的追剧数（与清单渲染一致，避免导入/历史 id 脱节后虚标）
-  const watchlistRenderCount = hubPool.filter((it) => myWatchlist.includes(it.id)).length;
+  // 进追剧页时重试解析未补条目的字符串追剧 ID（源可能在导入追剧之后才添加）
+  useEffect(() => {
+    if (tab !== "watchlist") return;
+    const known = new Set([...importedItems.map((x: any) => x.id), ...watchHistory.map((x: any) => x.id)]);
+    const missing = myWatchlist.filter((id) => /^cms-\d+$/.test(id) && !known.has(id));
+    if (missing.length === 0) return;
+    let cancelled = false;
+    void resolveWatchlistItems(missing, videoSources).then((resolved) => {
+      if (cancelled || resolved.length === 0) return;
+      setImportedItems((prev) => {
+        const byId = new Map(prev.map((x: any) => [x.id, x]));
+        resolved.forEach((v) => byId.set(v.id, v));
+        return [...byId.values()].slice(-200);
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
+  // 底部角标：追剧总数（清单含未知占位行，全部渲染，口径一致）
+  const watchlistRenderCount = myWatchlist.length;
 
   // 恢复出厂：内存状态全部回默认（存储清理由 DataPage 先行执行，声明回到未接受）
   const handleFactoryReset = useCallback(() => {
@@ -1989,6 +2014,9 @@ function AppContent() {
           probes={sourceProbes}
           probe={probeSourcesByTitle}
           resumePosition={(() => {
+            if (resumeOverride && resumeOverride.itemId === activePlayerItem.id && resumeOverride.ep === selectedEpisode) {
+              return resumeOverride.seconds;
+            }
             const entry = watchHistory.find((x) => x.id === activePlayerItem.id);
             return entry && typeof entry.lastPositionSeconds === "number" && entry.lastPositionSeconds > 5 && entry.currentEpisode === selectedEpisode
               ? entry.lastPositionSeconds

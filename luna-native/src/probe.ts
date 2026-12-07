@@ -20,28 +20,62 @@ export function firstEpisodeUrl(playUrl: string): string {
   return dollar >= 0 ? firstEp.slice(dollar + 1).trim() : firstEp.trim();
 }
 
-// 流层探活：m3u8 需 200 且正文含 #EXTM3U；直链文件（mp4 等）只看状态码，拿到响应头即断开不下载正文
-export async function checkStreamAlive(url: string, timeoutMs = 5000): Promise<boolean> {
+// 流层探活（深探）：m3u8 需 200 且含 #EXTM3U，并继续验首个子资源可达
+// （master 清单 → 子清单 → 首分片；媒体清单 → 首分片，Range 只取头几 KB）。
+// 只验播放列表会漏掉「清单活、分片死」的源。直链文件（mp4 等）只看状态码。
+export async function checkStreamAlive(url: string, timeoutMs = 6000): Promise<boolean> {
   if (!url || typeof fetch !== "function") return false;
-  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
-  try {
-    const res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
-    if (!res || res.status < 200 || res.status >= 300) return false;
-    if (/\.m3u8($|\?)/i.test(url)) {
-      const text = await res.text();
-      return text.includes("#EXTM3U");
-    }
+  const deadline = Date.now() + timeoutMs;
+  const fetchHead = async (u: string, range = false): Promise<any | null> => {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const remain = Math.max(500, deadline - Date.now());
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), remain) : null;
     try {
-      ctrl?.abort();
+      const res = await fetch(u, {
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+        ...(range ? { headers: { Range: "bytes=0-1023" } } : {}),
+      } as any);
+      return res && res.status >= 200 && res.status < 300 ? res : null;
     } catch {
-      /* 已拿到状态码，断开失败不影响判定 */
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  const firstChild = (playlistUrl: string, text: string): string => {
+    const line = text
+      .split(/\r?\n/)
+      .map((x) => x.trim())
+      .find((x) => x && !x.startsWith("#"));
+    if (!line) return "";
+    try {
+      return new URL(line, playlistUrl).toString();
+    } catch {
+      return "";
+    }
+  };
+  try {
+    if (!/\.m3u8($|\?)/i.test(url)) {
+      return (await fetchHead(url, true)) !== null;
+    }
+    let current = url;
+    for (let depth = 0; depth < 2; depth++) {
+      const res = await fetchHead(current);
+      if (!res) return false;
+      const text = await res.text();
+      if (!text.includes("#EXTM3U")) return false;
+      const child = firstChild(current, text);
+      if (!child) return depth > 0;
+      if (/\.m3u8($|\?)/i.test(child)) {
+        current = child;
+        continue;
+      }
+      // 首分片可达才算流活
+      return (await fetchHead(child, true)) !== null;
     }
     return true;
   } catch {
     return false;
-  } finally {
-    if (timer) clearTimeout(timer);
   }
 }
 

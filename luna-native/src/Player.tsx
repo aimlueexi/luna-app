@@ -93,7 +93,7 @@ export function PlayerPage({
   resumePosition: number;
   related: VideoItem[];
   onClose: () => void;
-  onSwitchSource: (src: VideoSource) => void;
+  onSwitchSource: (src: VideoSource, resumeSeconds?: number) => void;
   onProgress: (pct: number, current: number, minutesLeft: number) => void;
   onEndedMark: () => void;
   onEpisodePlayed: (ep: number) => void;
@@ -279,7 +279,21 @@ export function PlayerPage({
     try {
       // HLS 清单经 HLS 代理（未配时通用代理）转发（对齐参考版 resolveHlsUrl）
       const playUrl = isM3u8Url(streamUrl) ? resolveHlsUrl(streamUrl, getHlsProxyBase()) : streamUrl;
-      player.replace({ uri: playUrl, contentType: isM3u8Url(streamUrl) ? "hls" : "auto" } as any);
+      // 请求头：浏览器 UA + 源站 Referer，部分 CDN 按头拦截无头请求
+      let referer = "";
+      try {
+        referer = item.cmsSourceApi ? new URL(item.cmsSourceApi).origin + "/" : "";
+      } catch {
+        /* 源地址不合法时不带 Referer */
+      }
+      player.replace({
+        uri: playUrl,
+        contentType: isM3u8Url(streamUrl) ? "hls" : "auto",
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+          ...(referer ? { Referer: referer } : {}),
+        },
+      } as any);
       player.play();
     } catch {
       /* 播放器未就绪时静默 */
@@ -497,6 +511,12 @@ export function PlayerPage({
 
   // 播放失败自动切源：探活到流层通过的最快其他源自动切过去（每部片最多自动切 2 次，
   // 切过的源不再回切；用户已打开资源抽屉手动选源时不抢）。切完仍失败则停在错误层手动处理。
+  const probesRef = useRef(probes);
+  probesRef.current = probes;
+  const currentTimeRef = useRef(0);
+  currentTimeRef.current = currentTime;
+  const bufferingRef = useRef(false);
+  bufferingRef.current = buffering;
   const autoSwitchRef = useRef<{ title: string; tried: Set<string>; count: number }>({ title: "", tried: new Set(), count: 0 });
   useEffect(() => {
     if (autoSwitchRef.current.title !== item.title) {
@@ -511,9 +531,35 @@ export function PlayerPage({
     st.tried.add(best.src.api);
     st.count += 1;
     showToast(tf("autoSwitchToast", { v0: best.src.name }));
-    onSwitchSource(best.src);
+    onSwitchSource(best.src, currentTimeRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [error, probes, sheet]);
+
+  // 缓冲无进展自动切源：持续缓冲 15 秒仍未恢复（分片死/中途断流），
+  // 自动切到探活通过的最快其他源并带进度续播；与报错自动切共用次数上限。
+  useEffect(() => {
+    if (!buffering || error || isLive || !item.title) return;
+    probe(item.title);
+    const timer = setTimeout(() => {
+      if (!bufferingRef.current || sheet) return;
+      const st = autoSwitchRef.current;
+      if (st.title !== item.title) {
+        st.title = item.title;
+        st.tried = new Set();
+        st.count = 0;
+      }
+      if (st.count >= 2) return;
+      if (item.cmsSourceApi) st.tried.add(item.cmsSourceApi);
+      const best = fastestOtherSource(probesRef.current, videoSources, item.cmsSourceApi);
+      if (!best || st.tried.has(best.src.api)) return;
+      st.tried.add(best.src.api);
+      st.count += 1;
+      showToast(tf("autoSwitchToast", { v0: best.src.name }));
+      onSwitchSource(best.src, currentTimeRef.current);
+    }, 15000);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [buffering, error]);
 
   // 外挂字幕：设置里保存的默认字幕 URL；.vtt 直通解析，.srt 先经 srtToVtt 转码。
   // expo-video 无外挂字幕文件 API，改为自渲染覆盖层；拉取/转换失败不显示字幕、Toast 提示。
@@ -917,7 +963,7 @@ export function PlayerPage({
                 <Text style={styles.errorBtnText}>↻ {t("retry")}</Text>
               </Pressable>
               {fastest ? (
-                <Pressable style={styles.errorBtn} onPress={() => onSwitchSource(fastest.src)}>
+                <Pressable style={styles.errorBtn} onPress={() => onSwitchSource(fastest.src, currentTimeRef.current)}>
                   <Text style={styles.errorBtnText}>⇄ {tf("switchFastBtn", { v0: fastest.src.name, v1: fastest.pr.ms })}</Text>
                 </Pressable>
               ) : null}
@@ -1165,7 +1211,7 @@ export function PlayerPage({
           onRetest={() => item.title && probe(item.title, true)}
           onPick={(src) => {
             setSheet(null);
-            onSwitchSource(src);
+            onSwitchSource(src, currentTimeRef.current);
           }}
           t={t}
           tf={tf}

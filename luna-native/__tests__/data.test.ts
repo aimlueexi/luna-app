@@ -189,3 +189,23 @@ describe("流层探活", () => {
     await expect(checkStreamAlive("https://a.com/1.m3u8")).resolves.toBe(false);
   });
 });
+
+describe("流层深探（分片可达）", () => {
+  it("播放列表活但首分片 404 → 不算活", async () => {
+    (globalThis as any).fetch = async (u: string) =>
+      String(u).endsWith(".m3u8")
+        ? { status: 200, text: async () => "#EXTM3U\n#EXTINF:10,\nseg1.ts" }
+        : { status: 404, text: async () => "" };
+    await expect(checkStreamAlive("https://a.com/v/1.m3u8")).resolves.toBe(false);
+  });
+  it("master → 子清单 → 分片全通才算活（相对地址解析）", async () => {
+    (globalThis as any).fetch = async (u: string) => {
+      const url = String(u);
+      if (url.endsWith("/master.m3u8")) return { status: 200, text: async () => "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n720p/index.m3u8" };
+      if (url.endsWith("/720p/index.m3u8")) return { status: 200, text: async () => "#EXTM3U\n#EXTINF:10,\nseg1.ts" };
+      if (url.endsWith("/720p/seg1.ts")) return { status: 206, text: async () => "" };
+      return { status: 404, text: async () => "" };
+    };
+    await expect(checkStreamAlive("https://a.com/v/master.m3u8")).resolves.toBe(true);
+  });
+});

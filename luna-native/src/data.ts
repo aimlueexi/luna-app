@@ -544,6 +544,28 @@ export async function fetchCmsDetail(item: any): Promise<any | null> {
   return (Array.isArray(d2?.list) && d2.list[0]) || null;
 }
 
+// 字符串追剧 ID 补条目：对缺条目的 cms-<数字> ID 依次在各启用源按 ids 查详情
+// （默认/常规源优先，任一命中即止）。各源 ID 命名空间独立，默认源优先降低误配。
+export async function resolveWatchlistItems(ids: string[], sources: VideoSource[]): Promise<any[]> {
+  const ordered = orderSourcesForData(sources.filter((x) => x.enabled && !x.isAdult));
+  const out: any[] = [];
+  for (const id of ids.slice(0, 50)) {
+    if (!/^cms-\d+$/.test(id)) continue;
+    for (const ds of ordered) {
+      try {
+        const v = await fetchCmsDetail({ cmsSourceApi: ds.api, cmsDetailUrl: ds.detailUrl || "", cmsId: id.slice(4) });
+        if (v && v.vod_name) {
+          out.push(mapCmsVod(v, ds.name, ds.api, ds.detailUrl || ""));
+          break;
+        }
+      } catch {
+        /* 该源查不到，试下一个 */
+      }
+    }
+  }
+  return out;
+}
+
 // 选集分页：每页 30 集，支持倒序；页码超出范围时自动钳制
 export function getEpisodePage(total: number, page: number, desc: boolean): { list: number[]; pages: number; page: number } {
   const pages = Math.max(1, Math.ceil(total / 30));

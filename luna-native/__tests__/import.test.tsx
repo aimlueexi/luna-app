@@ -2,6 +2,7 @@ import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import App from "../App";
+import { buildExportJson } from "../src/DataConfig";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
@@ -164,5 +165,47 @@ describe("数据与配置导入导出（批次 4）", () => {
     // 恢复出厂后语言回跟随系统（测试环境系统语言为英文）
     await waitFor(() => expect(utils.queryByText("使用声明") || utils.queryByText("Terms of Use")).toBeTruthy());
     await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem("luna-video-sources")) || "[]")).toEqual([]));
+  });
+});
+
+
+describe("导出格式根治", () => {
+  it("sources=视频源、live.sources=直播源、favorites=追剧全量条目", () => {
+    const ctx: any = {
+      importedItems: [{ id: "cms-1", title: "导入剧" }],
+      watchHistory: [{ id: "cms-2", title: "历史追剧" }, { id: "cms-3", title: "非追剧历史" }],
+      myWatchlist: ["cms-1", "cms-2"],
+      videoSources: [{ id: "v1", name: "暴风资源", api: "https://bf.example.com/api", enabled: true }],
+      liveSources: [{ id: "l1", name: "直播源", m3u: "https://live.example.com/all.m3u", epg: "", enabled: true }],
+      searchHistory: [],
+      tvboxSubs: [],
+      liveFavorites: [],
+      liveRecent: [],
+      themeMode: "dark",
+      langSetting: "system",
+      autoPlay: false,
+      loopSingle: false,
+      autoSkip: true,
+      subtitlesOn: true,
+      quality: "1080P",
+      speed: 1,
+      subtitleUrl: "",
+      recentSubtitleUrls: [],
+      adultFilter: true,
+      hideAdultSource: false,
+      recommendOn: true,
+      doubanEndpoint: "",
+      doubanDisplayType: "movie",
+      doubanMovieTags: [],
+      doubanTvTags: [],
+      adFilter: false,
+      filterRules: [],
+      networkProxy: { general: "", hls: "", auth: false },
+      qosEnabled: false,
+    };
+    const out: any = buildExportJson(ctx);
+    expect(out.sources.map((x: any) => x.name)).toEqual(["暴风资源"]);
+    expect(out.live.sources.map((x: any) => x.m3u)).toEqual(["https://live.example.com/all.m3u"]);
+    expect(out.favorites.map((x: any) => x.id).sort()).toEqual(["cms-1", "cms-2"]);
   });
 });

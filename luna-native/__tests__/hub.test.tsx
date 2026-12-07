@@ -96,6 +96,16 @@ describe("追剧 hub（批次 4）", () => {
     await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem("luna-watchlist")) || "[]")).toEqual([]));
   });
 
+  it("查不到条目的追剧 ID 渲染未知占位行（不隐形）", async () => {
+    await AsyncStorage.setItem("luna-watchlist", JSON.stringify(["h1", "cms-999999"]));
+    const { getByLabelText, getByText } = await render(<App />);
+    await waitFor(() => expect(getByLabelText("追剧")).toBeTruthy());
+    await fireEvent.press(getByLabelText("追剧"));
+    await waitFor(() => expect(getByText("历史剧")).toBeTruthy());
+    await waitFor(() => expect(getByText("未知影片")).toBeTruthy());
+    expect(getByText("共 2 部")).toBeTruthy();
+  });
+
   it("继续看 tab 点按条目进播放器续播", async () => {
     const { getByLabelText, getByText } = await render(<App />);
     await waitFor(() => expect(getByLabelText("追剧")).toBeTruthy());

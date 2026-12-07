@@ -11,11 +11,9 @@ import {
   DEFAULT_DOUBAN_TV_TAGS,
   extractTvboxSources,
   extractVideoSources,
-  fetchCmsDetail,
   fetchWithTimeout,
   isTestSource,
-  mapCmsVod,
-  orderSourcesForData,
+  resolveWatchlistItems,
   mapImportedVideo,
   parseImportJson,
   type VideoItem,
@@ -55,14 +53,23 @@ const ensureDefaultSource = (list: VideoSource[]): boolean => {
 // ---- 导出 v2 ----
 
 export function buildExportJson(ctx: AppCtx) {
+  // favorites 写追剧全量条目（导入影片 + 历史中能找到的追剧），不再只写导入部分，
+  // 避免再导入时追剧只剩字符串 ID、清单不渲染。找不到条目的 ID 仍在 live.favorites 保留。
+  const favById = new Map<string, any>();
+  ctx.importedItems.forEach((x: any) => favById.set(x.id, x));
+  ctx.watchHistory.forEach((x: any) => {
+    if (ctx.myWatchlist.includes(x.id) && !favById.has(x.id)) favById.set(x.id, x);
+  });
   return {
     version: 2,
-    favorites: ctx.importedItems,
+    // 视频源放顶层 sources，live.sources 写真正的直播源（旧版误写视频源，直播源导不出去）
+    sources: ctx.videoSources,
+    favorites: [...favById.values()],
     history: ctx.watchHistory,
     searchHistory: ctx.searchHistory,
     tvboxSubscriptions: ctx.tvboxSubs,
     live: {
-      sources: ctx.videoSources,
+      sources: ctx.liveSources,
       favorites: ctx.myWatchlist,
       recent: ctx.watchHistory.map((x) => x.id),
       liveFavorites: ctx.liveFavorites,
@@ -213,8 +220,9 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
     });
   }
 
-  // ChiTV 的 live.sources 是直播源（按 m3u 合并，保留启停状态）
-  if (isChiTV && Array.isArray(parsed.live?.sources)) {
+  // live.sources 里的直播源（ChiTV 与 Luna 新导出同形：带 m3u/url 的项；旧 Luna 导出
+  // 把视频源误写在这里，那些项没有 m3u/url，会被自然跳过，视频源由 extractVideoSources 收）
+  if (Array.isArray(parsed.live?.sources)) {
     parsed.live.sources.forEach((s: any) => {
       const m3u = typeof s?.m3u === "string" ? s.m3u : typeof s?.url === "string" ? s.url : "";
       if (!m3u || knownLive.has(m3u)) return;
@@ -291,18 +299,10 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
     }
     const knownIds = new Set(ctx.importedItems.map((x: any) => x.id));
     const missing = uniq.filter((id) => /^cms-\d+$/.test(id) && !knownIds.has(id));
-    const ds = orderSourcesForData(mergedVideo.filter((x) => x.enabled && !x.isAdult))[0];
-    if (missing.length > 0 && ds) {
+    if (missing.length > 0) {
       void (async () => {
-        const resolved: any[] = [];
-        for (const id of missing.slice(0, 50)) {
-          try {
-            const v = await fetchCmsDetail({ cmsSourceApi: ds.api, cmsDetailUrl: ds.detailUrl || "", cmsId: id.slice(4) });
-            if (v && v.vod_name) resolved.push(mapCmsVod(v, ds.name, ds.api, ds.detailUrl || ""));
-          } catch {
-            /* 单条解析失败跳过 */
-          }
-        }
+        // 多源依次解析（默认/常规源优先），任一命中补条目
+        const resolved = await resolveWatchlistItems(missing, mergedVideo);
         if (resolved.length > 0) {
           ctx.setImportedItems((prev) => {
             const byId = new Map(prev.map((x: any) => [x.id, x]));
