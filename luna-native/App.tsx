@@ -1133,6 +1133,9 @@ function AppContent() {
       return;
     }
     const ordered = [...pool].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
+    // 防闪：防抖窗口内也算加载中，避免先闪一帧「没有找到匹配结果」再出结果
+    setSearchLoading(true);
+    setSearchProgress({ done: 0, total: ordered.length });
     const searchTimer = setTimeout(() => {
       setSearchLoading(true);
       setSearchProgress({ done: 0, total: ordered.length });

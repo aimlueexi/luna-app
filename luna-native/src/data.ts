@@ -459,14 +459,25 @@ export function hashLockPassword(value: string): string {
 // 取数（原生直连版，逻辑对应原型的组件内 effect）
 // ---------------------------------------------------------------------------
 
-// 取数用的默认源：默认源优先，否则第一个启用的源；成人过滤开时排除成人源
+// 测试源识别：名字带「测试/test」的源通常只有几部演示数据，不该被当作浏览取数源
+export function isTestSource(s: VideoSource): boolean {
+  return /测试|test/i.test(s.name || "");
+}
+
+// 浏览取数排序：默认源 > 第一个启用的常规源（跳过测试源）> 第一个启用源
+export function orderSourcesForData(pool: VideoSource[]): VideoSource[] {
+  const rank = (s: VideoSource) => (s.isDefault ? 0 : isTestSource(s) ? 2 : 1);
+  return [...pool].sort((a, b) => rank(a) - rank(b));
+}
+
+// 取数用的默认源：默认源优先，否则第一个启用的常规源（跳过测试源）；成人过滤开时排除成人源
 export function getDataSource(
   videoSources: VideoSource[],
   adultFilter: boolean,
   hideAdultSource: boolean,
 ): VideoSource | null {
   const pool = videoSources.filter((s) => s.enabled && !((adultFilter || hideAdultSource) && s.isAdult));
-  return pool.find((s) => s.isDefault) || pool[0] || null;
+  return orderSourcesForData(pool)[0] || null;
 }
 
 export type SourceLatestResult = {
@@ -483,7 +494,7 @@ export async function fetchSourceLatest(
   hideAdultSource: boolean,
 ): Promise<SourceLatestResult> {
   const pool = videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult));
-  const ordered = [...pool].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
+  const ordered = orderSourcesForData(pool);
   for (let idx = 0; idx < ordered.length; idx++) {
     const src = ordered[idx];
     try {

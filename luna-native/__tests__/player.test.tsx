@@ -162,6 +162,20 @@ describe("播放器（批次 3）", () => {
     await waitFor(() => expect(getByText(/第2集/)).toBeTruthy());
   });
 
+  it("缓冲/失败阶段误发 playToEnd 不弹下一集、不标已看完", async () => {
+    const utils = await render(<App />);
+    await openPlayer(utils);
+    const { queryByText } = utils;
+    // duration 异常小（空流/404 时 expo-video 的典型值）+ 未真实播放
+    mockPlayer.duration = 1;
+    mockPlayer.currentTime = 0;
+    await emit("playToEnd", {});
+    expect(queryByText("⏭ 下一集")).toBeNull();
+    const hist = JSON.parse((await AsyncStorage.getItem("luna-watch-history")) || "[]");
+    expect(hist[0]?.progress || 0).toBeLessThan(100);
+    mockPlayer.duration = 100;
+  });
+
   it("错误层：播放失败显示重试，点按重试后消失", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);

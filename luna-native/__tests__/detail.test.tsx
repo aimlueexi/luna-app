@@ -47,6 +47,10 @@ const mockFetch = jest.fn(async (url: string) => {
   if (u.includes("search_subjects")) {
     return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
   }
+  if (u.endsWith(".m3u8")) {
+    // 流层探活：播放列表可达
+    return { ok: true, status: 200, json: async () => ({}), text: async () => "#EXTM3U\n#EXTINF:10,\nseg1.ts" };
+  }
   return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
 });
 

@@ -11,7 +11,11 @@ import {
   DEFAULT_DOUBAN_TV_TAGS,
   extractTvboxSources,
   extractVideoSources,
+  fetchCmsDetail,
   fetchWithTimeout,
+  isTestSource,
+  mapCmsVod,
+  orderSourcesForData,
   mapImportedVideo,
   parseImportJson,
   type VideoItem,
@@ -33,6 +37,19 @@ const normWatchId = (raw: any): string => {
   if (!s) return "";
   if (s.startsWith("cms-") || s.startsWith("imported-") || s.startsWith("douban-")) return s;
   return /^\d+$/.test(s) ? `cms-${s}` : s;
+};
+
+// 导入后若没有任何默认源，自动把第一个启用的常规源（跳过测试源/成人源）设为默认，
+// 避免浏览取数落到只有几部演示数据的测试源上。返回是否改动。
+const ensureDefaultSource = (list: VideoSource[]): boolean => {
+  if (list.length === 0 || list.some((s) => s.isDefault)) return false;
+  const pick =
+    list.find((s) => s.enabled && !s.isAdult && !isTestSource(s)) ||
+    list.find((s) => s.enabled && !isTestSource(s)) ||
+    list.find((s) => s.enabled);
+  if (!pick) return false;
+  pick.isDefault = true;
+  return true;
 };
 
 // ---- 导出 v2 ----
@@ -141,15 +158,9 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
       });
       if (rules.length > 0) ctx.setFilterRules(rules);
     }
-    const proxyGeneral = typeof st.proxyBaseUrl === "string" ? st.proxyBaseUrl : "";
-    const proxyHls = typeof st.hlsProxyBaseUrl === "string" ? st.hlsProxyBaseUrl : "";
-    if (proxyGeneral || proxyHls || typeof st.proxyAuthEnabled === "boolean") {
-      ctx.setNetworkProxy({
-        general: proxyGeneral || ctx.networkProxy.general,
-        hls: proxyHls || ctx.networkProxy.hls,
-        auth: typeof st.proxyAuthEnabled === "boolean" ? st.proxyAuthEnabled : ctx.networkProxy.auth,
-      });
-    }
+    // 导入代理策略：原生端直连不需要代理，导入文件里的 proxyBaseUrl/hlsProxyBaseUrl/
+    // proxyAuthEnabled 一律忽略（浏览器版配置常带 mutse 通用代理，带入会让全部请求绕代理变慢）。
+    // 用户确需代理时在「网络与代理」手动填写。
     if (typeof st.qosEnabled === "boolean") ctx.setQosEnabled(st.qosEnabled);
     // accessPasswordHash / accessPasswordSalt 与本机哈希算法不兼容，绝不导入
   }
@@ -214,11 +225,17 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
     });
   }
 
-  // live.favorites：字符串 ID 列表 → 追剧 ID（非空才替换）；对象列表 → 直播收藏
+  // 字符串追剧 ID 收集（live.favorites 字符串列表 + 顶层 favorites 里的字符串），
+  // 稍后与现有追剧合并，并为缺条目的 ID 补解析影片信息（见下方 resolveStringFavorites）
+  const stringFavIds: string[] = [];
+  // live.favorites：字符串 ID 列表 → 追剧 ID；对象列表 → 直播收藏
   if (Array.isArray(parsed?.live?.favorites) && parsed.live.favorites.length > 0) {
     const favs = parsed.live.favorites;
     if (favs.every((x: any) => typeof x === "string")) {
-      ctx.setMyWatchlist(favs.filter((x: any) => typeof x === "string" && x).map(normWatchId));
+      favs.forEach((x: any) => {
+        const id = normWatchId(x);
+        if (id) stringFavIds.push(id);
+      });
     } else if (favs.every((x: any) => x && typeof x === "object")) {
       // ChiTV 形状认 url 字段，Luna 形状认 m3u，两者都收（对齐参考版）
       const chans = favs
@@ -241,6 +258,12 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
 
   // 顶层 favorites（影片对象）→ 导入影片库 + 追剧 ID（逐项过滤，混合数组不整批忽略；追剧追加不前插，对齐参考版）
   if (Array.isArray(parsed?.favorites) && parsed.favorites.length > 0) {
+    parsed.favorites.forEach((x: any) => {
+      if (typeof x === "string") {
+        const id = normWatchId(x);
+        if (id) stringFavIds.push(id);
+      }
+    });
     const mapped: VideoItem[] = parsed.favorites
       .filter((x: any) => x && typeof x === "object" && typeof x.title === "string")
       .map((v: any) => mapImportedVideo(v))
@@ -254,6 +277,40 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
         ctx.setMyWatchlist([...ctx.myWatchlist, ...ids]);
         counts.fav += ids.length;
       }
+    }
+  }
+
+  // 字符串追剧合并 + 补条目：ID 并入追剧；缺影片条目的 cms-<数字> ID 用当前取数源
+  // 按 ids 查详情补齐（查不到的保留 ID，角标/清单口径一致、只是不渲染）
+  if (stringFavIds.length > 0) {
+    const uniq = [...new Set(stringFavIds)];
+    const fresh = uniq.filter((id) => !ctx.myWatchlist.includes(id));
+    if (fresh.length > 0) {
+      ctx.setMyWatchlist((prev) => [...prev, ...fresh.filter((id) => !prev.includes(id))]);
+      counts.fav += fresh.length;
+    }
+    const knownIds = new Set(ctx.importedItems.map((x: any) => x.id));
+    const missing = uniq.filter((id) => /^cms-\d+$/.test(id) && !knownIds.has(id));
+    const ds = orderSourcesForData(mergedVideo.filter((x) => x.enabled && !x.isAdult))[0];
+    if (missing.length > 0 && ds) {
+      void (async () => {
+        const resolved: any[] = [];
+        for (const id of missing.slice(0, 50)) {
+          try {
+            const v = await fetchCmsDetail({ cmsSourceApi: ds.api, cmsDetailUrl: ds.detailUrl || "", cmsId: id.slice(4) });
+            if (v && v.vod_name) resolved.push(mapCmsVod(v, ds.name, ds.api, ds.detailUrl || ""));
+          } catch {
+            /* 单条解析失败跳过 */
+          }
+        }
+        if (resolved.length > 0) {
+          ctx.setImportedItems((prev) => {
+            const byId = new Map(prev.map((x: any) => [x.id, x]));
+            resolved.forEach((v) => byId.set(v.id, v));
+            return [...byId.values()].slice(-200);
+          });
+        }
+      })();
     }
   }
 
@@ -307,11 +364,13 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
       liveChanged = true;
       counts.live += 1;
     });
+    if (ensureDefaultSource(mergedVideo)) videoChanged = true;
     if (videoChanged) ctx.setVideoSources(mergedVideo);
     if (liveChanged) ctx.setLiveSources(mergedLive);
     return { ok: true, ...counts };
   }
 
+  if (ensureDefaultSource(mergedVideo)) videoChanged = true;
   if (videoChanged) ctx.setVideoSources(mergedVideo);
   if (liveChanged) ctx.setLiveSources(mergedLive);
 

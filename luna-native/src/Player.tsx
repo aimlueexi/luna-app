@@ -431,8 +431,12 @@ export function PlayerPage({
       const s = stateRef.current;
       const dur = player.duration || 0;
       const cur = player.currentTime || 0;
-      // 仅当真实播到尾（空流/失败阶段触发的 playToEnd 不算）才标播完
-      const reachedEnd = dur > 0 && cur >= dur - 2;
+      // 仅当真实播到尾才处理：时长须为正常正片长度（>60 秒）、已真实播放过（>10 秒）
+      // 且位置贴近结尾。空流/404/缓冲失败阶段 expo-video 也会误发 playToEnd
+      // （duration 异常小或为 0），一律忽略，避免误弹「下一集」、误标历史已看完、
+      // 连播/循环时误跳集。
+      const reachedEnd = dur > 60 && cur > 10 && cur >= dur - 2;
+      if (!reachedEnd) return;
       if (s.loopSingle) {
         try {
           player.currentTime = 0;
@@ -490,6 +494,26 @@ export function PlayerPage({
     if (error && item.title) probe(item.title);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [error]);
+
+  // 播放失败自动切源：探活到流层通过的最快其他源自动切过去（每部片最多自动切 2 次，
+  // 切过的源不再回切；用户已打开资源抽屉手动选源时不抢）。切完仍失败则停在错误层手动处理。
+  const autoSwitchRef = useRef<{ title: string; tried: Set<string>; count: number }>({ title: "", tried: new Set(), count: 0 });
+  useEffect(() => {
+    if (autoSwitchRef.current.title !== item.title) {
+      autoSwitchRef.current = { title: item.title, tried: new Set(), count: 0 };
+    }
+    if (!error || isLive || sheet) return;
+    const st = autoSwitchRef.current;
+    if (st.count >= 2) return;
+    if (item.cmsSourceApi) st.tried.add(item.cmsSourceApi);
+    const best = fastestOtherSource(probes, videoSources, item.cmsSourceApi);
+    if (!best || st.tried.has(best.src.api)) return;
+    st.tried.add(best.src.api);
+    st.count += 1;
+    showToast(tf("autoSwitchToast", { v0: best.src.name }));
+    onSwitchSource(best.src);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [error, probes, sheet]);
 
   // 外挂字幕：设置里保存的默认字幕 URL；.vtt 直通解析，.srt 先经 srtToVtt 转码。
   // expo-video 无外挂字幕文件 API，改为自渲染覆盖层；拉取/转换失败不显示字幕、Toast 提示。

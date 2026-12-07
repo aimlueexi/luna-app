@@ -159,3 +159,33 @@ describe("parseImportJson", () => {
     expect(parseImportJson("﻿{\"a\":1}")).toEqual({ a: 1 });
   });
 });
+
+import { checkStreamAlive, firstEpisodeUrl } from "../src/probe";
+
+describe("getDataSource 跳过测试源", () => {
+  const src = (id: string, name: string, extra: any = {}) => ({ id, name, api: `https://${id}.com/api`, enabled: true, ...extra });
+  it("无默认时跳过名字带「测试」的源", () => {
+    expect(getDataSource([src("cf", "CF测试源"), src("bf", "暴风资源")], true, false)?.id).toBe("bf");
+  });
+  it("只有测试源时仍取测试源", () => {
+    expect(getDataSource([src("cf", "CF测试源")], true, false)?.id).toBe("cf");
+  });
+  it("测试源被标默认时尊重默认", () => {
+    expect(getDataSource([src("cf", "CF测试源", { isDefault: true }), src("bf", "暴风资源")], true, false)?.id).toBe("cf");
+  });
+});
+
+describe("流层探活", () => {
+  it("firstEpisodeUrl 取第一组第 1 集地址", () => {
+    expect(firstEpisodeUrl("第1集$https://a.com/1.m3u8#第2集$https://a.com/2.m3u8$$$第1集$https://b.com/1.m3u8")).toBe("https://a.com/1.m3u8");
+    expect(firstEpisodeUrl("")).toBe("");
+  });
+  it("m3u8 200 且含 #EXTM3U 才算活", async () => {
+    (globalThis as any).fetch = async () => ({ status: 200, text: async () => "#EXTM3U\n#EXTINF:10,\nseg.ts" });
+    await expect(checkStreamAlive("https://a.com/1.m3u8")).resolves.toBe(true);
+    (globalThis as any).fetch = async () => ({ status: 404, text: async () => "not found" });
+    await expect(checkStreamAlive("https://a.com/1.m3u8")).resolves.toBe(false);
+    (globalThis as any).fetch = async () => ({ status: 200, text: async () => "<html>404</html>" });
+    await expect(checkStreamAlive("https://a.com/1.m3u8")).resolves.toBe(false);
+  });
+});

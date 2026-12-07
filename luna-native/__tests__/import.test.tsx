@@ -10,6 +10,14 @@ jest.mock("@react-native-async-storage/async-storage", () =>
 const mockFetch = jest.fn(async (url: string) => {
   const rawU = String(url);
   const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
+  if (u.includes("ids=173859")) {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ list: [{ vod_id: 173859, vod_name: "两京十五日", vod_pic: "", type_name: "国产剧", vod_year: 2026, vod_play_url: "第1集$https://v.example.com/1.m3u8" }] }),
+      text: async () => "",
+    };
+  }
   if (u.includes("search_subjects")) {
     return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
   }
@@ -102,6 +110,40 @@ describe("数据与配置导入导出（批次 4）", () => {
     await waitFor(async () => {
       const list = JSON.parse((await AsyncStorage.getItem("luna-live-sources")) || "[]");
       expect(list.some((s: any) => s.name === "盒直播")).toBe(true);
+    });
+  });
+
+  it("导入自动设默认源（跳过测试源）、忽略代理、字符串追剧补条目", async () => {
+    const utils = await render(<App />);
+    await openImportSheet(utils);
+    await pasteAndImport(
+      utils,
+      JSON.stringify({
+        version: 2,
+        sources: [
+          { name: "CF测试源", api: "https://cf.example.com/api", enabled: true },
+          { name: "暴风资源", api: "https://bf.example.com/api", enabled: true },
+        ],
+        live: { favorites: ["173859"] },
+        settings: { proxyBaseUrl: "https://m3u8-proxy.mutse.top", hlsProxyBaseUrl: "https://m3u8-proxy.mutse.top" },
+      }),
+    );
+    // 默认源自动设到暴风资源而非排第一的 CF测试源
+    await waitFor(async () => {
+      const list = JSON.parse((await AsyncStorage.getItem("luna-video-sources")) || "[]");
+      expect(list.find((s: any) => s.isDefault)?.name).toBe("暴风资源");
+    });
+    // 导入代理被忽略
+    const proxyRaw = (await AsyncStorage.getItem("luna-network-proxy")) || "";
+    expect(proxyRaw).not.toContain("mutse");
+    // 字符串追剧 ID 入列并补齐条目
+    await waitFor(async () => {
+      const wl = JSON.parse((await AsyncStorage.getItem("luna-watchlist")) || "[]");
+      expect(wl).toContain("cms-173859");
+    });
+    await waitFor(async () => {
+      const items = JSON.parse((await AsyncStorage.getItem("luna-imported-items")) || "[]");
+      expect(items.some((x: any) => x.id === "cms-173859" && x.title === "两京十五日")).toBe(true);
     });
   });
 
