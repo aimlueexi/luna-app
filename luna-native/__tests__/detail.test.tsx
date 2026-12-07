@@ -102,6 +102,18 @@ describe("详情页（批次 3）", () => {
     expect(getByLabelText("第36集")).toBeTruthy();
   });
 
+  it("详情页点追剧：条目本体存入本地条目库（导出不再只剩 ID）", async () => {
+    const utils = await render(<App />);
+    await openDetail(utils);
+    await fireEvent.press(utils.getByText("+ 追剧"));
+    await waitFor(async () => {
+      const items = JSON.parse((await AsyncStorage.getItem("luna-imported-items")) || "[]");
+      expect(items.some((x: any) => x.title === "测试剧")).toBe(true);
+    });
+    const wl = JSON.parse((await AsyncStorage.getItem("luna-watchlist")) || "[]");
+    expect(wl.length).toBe(1);
+  });
+
   it("简介折叠/展开", async () => {
     const utils = await render(<App />);
     await openDetail(utils);

@@ -103,7 +103,7 @@ export function PlayerPage({
   onQosEvent?: (kind: "start" | "buffer" | "error", ms?: number) => void;
   showToast: (msg: string) => void;
   myWatchlist?: string[];
-  onToggleWatchlist?: (id: string) => void;
+  onToggleWatchlist?: (id: string, item?: VideoItem) => void;
 }) {
   const C = useThemeTokens();
   const insets = useSafeAreaInsets();

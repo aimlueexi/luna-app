@@ -52,7 +52,7 @@ export function DetailPage({
   tf: (key: string, vars: Record<string, any>) => string;
   histEntry: VideoItem | null;
   myWatchlist: string[];
-  onToggleWatchlist: (id: string) => void;
+  onToggleWatchlist: (id: string, item?: VideoItem) => void;
   videoSources: VideoSource[];
   adultFilter: boolean;
   hideAdultSource: boolean;
@@ -194,7 +194,7 @@ export function DetailPage({
             <Pressable style={styles.playBtn} onPress={() => doPlay(histEntry?.currentEpisode || 1)}>
               <Text style={styles.playBtnText}>▶ {playLabel}</Text>
             </Pressable>
-            <Pressable style={[styles.sideBtn, inWatchlist ? styles.sideBtnOn : null]} onPress={() => onToggleWatchlist(item.id)}>
+            <Pressable style={[styles.sideBtn, inWatchlist ? styles.sideBtnOn : null]} onPress={() => onToggleWatchlist(item.id, item)}>
               <Text style={[styles.sideBtnText, inWatchlist ? styles.sideBtnTextOn : null]}>{inWatchlist ? "✓ " : "+ "}{inWatchlist ? t("inWatchlist") : t("navWatchlist")}</Text>
             </Pressable>
             <Pressable

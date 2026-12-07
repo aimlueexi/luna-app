@@ -37,7 +37,7 @@ export function PosterCard({
   fluid?: boolean;
   onPress?: () => void;
   isWatchlisted?: boolean;
-  onToggleWatchlist?: (id: string) => void;
+  onToggleWatchlist?: (id: string, item?: VideoItem) => void;
   toggleLabel?: string;
   onPlayPress?: () => void;
   playLabel?: string;
@@ -87,7 +87,7 @@ export function PosterCard({
             style={styles.heartBtn}
             hitSlop={6}
             accessibilityLabel={toggleLabel}
-            onPress={() => onToggleWatchlist(item.id)}
+            onPress={() => onToggleWatchlist(item.id, item)}
           >
             <Ionicons name={isWatchlisted ? "heart" : "heart-outline"} size={16} color="#fff" />
           </Pressable>

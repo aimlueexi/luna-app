@@ -509,12 +509,20 @@ function AppContent() {
     [activePlayerItem, sourceProbes, selectedEpisode, playCmsItem, showToast, t],
   );
 
-  // 追剧切换（id 列表落盘，与原型格式一致）
+  // 追剧切换（id 列表落盘，与原型格式一致）。添加时把条目本体存入本地条目库，
+  // 保证只点爱心、从未播放的追剧导出时也有全量条目，不再只剩字符串 ID。
   const toggleWatchlist = useCallback(
-    (id: string) => {
+    (id: string, item?: VideoItem) => {
       setMyWatchlist((prev) => {
         const adding = !prev.includes(id);
         showToast(adding ? t("addedWatchlist") : t("removedWatchlist"));
+        if (adding && item && item.id === id) {
+          setImportedItems((items) => {
+            const byId = new Map(items.map((x: any) => [x.id, x]));
+            byId.set(id, item);
+            return [...byId.values()].slice(-200);
+          });
+        }
         return adding ? [...prev, id] : prev.filter((x) => x !== id);
       });
     },
@@ -2166,7 +2174,7 @@ function CategoryBody({
   onLoadMore: () => void;
   onOpen: (item: VideoItem) => void;
   myWatchlist: string[];
-  onToggleWatchlist: (id: string) => void;
+  onToggleWatchlist: (id: string, item?: VideoItem) => void;
 }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
