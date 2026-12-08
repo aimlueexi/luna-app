@@ -7,9 +7,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, BackHandler, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
+import { GradientFill } from "./GradientFill";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { isPictureInPictureSupported, useVideoPlayer, VideoView } from "expo-video";
 import * as ScreenOrientation from "expo-screen-orientation";
+import * as Brightness from "expo-brightness";
 import {
   episodeRangeLabel,
   fetchWithTimeout,
@@ -606,7 +608,7 @@ export function PlayerPage({
         (player as any).maxResolution = { width: Math.round((tierH * 16) / 9), height: tierH };
       }
     } catch {
-      /* 平台不支持时静默 */
+      showToast(t("qualityUnsupported"));
     }
     setSheet(null);
   };
@@ -695,6 +697,7 @@ export function PlayerPage({
         if (st.left) {
           const b = Math.min(1.5, Math.max(0.3, st.brightness + dy / 300));
           setBrightness(b);
+          void Brightness.setBrightnessAsync(Math.min(1, Math.max(0.05, b))).catch(() => {});
           setGestureHud({ type: "brightness", value: Math.round(b * 100) });
         } else if (playerRef.current) {
           const vol = Math.min(1, Math.max(0, st.volume + dy / 300));
@@ -859,7 +862,6 @@ export function PlayerPage({
           }}
         />
         {/* 亮度遮罩（RN 无系统亮度 API：<1 黑色遮罩、>1 白色提亮近似） */}
-        {brightness < 1 ? <View pointerEvents="none" style={[styles.brightnessMask, { backgroundColor: "#000000", opacity: (1 - brightness) * 0.7 }]} /> : null}
         {brightness > 1 ? <View pointerEvents="none" style={[styles.brightnessMask, { backgroundColor: C.onPurple, opacity: (brightness - 1) * 0.25 }]} /> : null}
 
         {/* 外挂字幕覆盖层：控制栏可见时上移到控制行上方，控制栏隐藏时回到底部默认位置 */}
@@ -879,6 +881,7 @@ export function PlayerPage({
                 playNextEpisode();
               }}
             >
+              <GradientFill />
               <Feather name="skip-forward" size={16} color={C.onPurple} /><Text style={styles.nextBigText}>{t("nextEp")}</Text>
             </Pressable>
           </View>
@@ -961,10 +964,12 @@ export function PlayerPage({
                   setRetryTick((n) => n + 1);
                 }}
               >
+                <GradientFill />
                 <Feather name="refresh-cw" size={14} color={C.onPurple} /><Text style={styles.errorBtnText}>{t("retry")}</Text>
               </Pressable>
               {fastest ? (
                 <Pressable style={styles.errorBtn} onPress={() => onSwitchSource(fastest.src, currentTimeRef.current)}>
+                  <GradientFill />
                   <Feather name="repeat" size={14} color={C.onPurple} /><Text style={styles.errorBtnText}>{tf("switchFastBtn", { v0: fastest.src.name, v1: fastest.pr.ms })}</Text>
                 </Pressable>
               ) : null}
@@ -1140,6 +1145,7 @@ export function PlayerPage({
             </View>
             {enabledCount > 1 ? (
               <Pressable style={styles.sourceSwitch} onPress={() => setSheet("sources")}>
+                <GradientFill />
                 <Feather name="repeat" size={13} color={C.onPurple} /><Text style={styles.sourceSwitchText}>{t("switchResource")}</Text>
               </Pressable>
             ) : null}
@@ -1222,7 +1228,7 @@ export function PlayerPage({
         {trackHeights.length <= 1 ? <Text style={styles.sheetNote}>{t("qualitySingleNote2")}</Text> : null}
         {["AUTO", "1080P", "720P", "480P", "360P"].map((q) => {
           const tierH = q === "1080P" ? 1080 : q === "720P" ? 720 : q === "480P" ? 480 : 360;
-          const available = q === "AUTO" || trackHeights.length === 0 || trackHeights.some((h) => h > 0 && h <= tierH);
+          const available = q === "AUTO" || trackHeights.some((h) => h > 0 && h <= tierH);
           return (
             <Pressable
               key={q}
@@ -1285,7 +1291,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     overflow: "hidden",
   },
   centerMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
-  nextBigBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 28, paddingVertical: 14, minHeight: 52, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 6 },
+  nextBigBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 28, paddingVertical: 14, minHeight: 52, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 6 },
   nextBigText: { color: C.onPurple, fontSize: 16, fontWeight: "700" },
   hudWrap: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
   hudPill: { backgroundColor: "rgba(0,0,0,0.65)", borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
@@ -1306,7 +1312,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   bufferingText: { color: C.textOnMedia, fontSize: 13 },
   slowRow: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 4 },
   slowText: { color: C.textOnMedia2, fontSize: 13 },
-  slowBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
+  slowBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 14, paddingVertical: 8 },
   slowBtnText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   errorMask: {
     position: "absolute",
@@ -1324,7 +1330,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   errorTitle: { color: C.textOnMedia, fontSize: 17, fontWeight: "700" },
   errorDesc: { color: C.textOnMedia2, fontSize: 13, marginTop: 8, textAlign: "center" },
   errorActions: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 16, justifyContent: "center" },
-  errorBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 6 },
+  errorBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 6 },
   errorBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   errorGhost: { borderWidth: 1, borderColor: C.textOnMedia2, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center" },
   errorGhostText: { color: C.textOnMedia2, fontSize: 14 },
@@ -1400,7 +1406,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   sourceMain: { flex: 1 },
   sourceName: { color: C.text, fontSize: 14, fontWeight: "600" },
   sourceSub: { color: C.muted, fontSize: 12, marginTop: 2 },
-  sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8, minHeight: 36, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
+  sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 12, paddingVertical: 8, minHeight: 36, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   sourceSwitchText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   synopsis: { marginTop: 14 },
   synopsisText: { color: C.text2, fontSize: 14, lineHeight: 21 },

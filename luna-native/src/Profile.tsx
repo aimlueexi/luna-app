@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
+import { GradientFill } from "./GradientFill";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DEFAULT_DOUBAN_ENDPOINT, fetchWithTimeout, hashLockPassword } from "./data";
 import { tagLabel, type LangSetting } from "./i18n";
@@ -524,14 +525,14 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
         <TextInput style={styles.textInputFull} value={next} onChangeText={setNext} placeholder={t("newPasswordMin")} placeholderTextColor={C.muted} accessibilityLabel={t("newPassword")} secureTextEntry />
         <TextInput style={styles.textInputFull} value={confirm} onChangeText={setConfirm} placeholder={t("newPwdAgain")} placeholderTextColor={C.muted} accessibilityLabel={t("confirmPwdPh")} secureTextEntry />
         <Text style={styles.sheetNote}>{t("pwdHashOnly")}</Text>
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} onPress={savePassword}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} onPress={savePassword}><GradientFill />
           <Text style={styles.primaryBtnText}>{t("save")}</Text>
         </Pressable>
       </Sheet>
 
       <Sheet visible={showClose} title={t("turnOffLock")} closeLabel={t("close")} onClose={() => setShowClose(false)}>
         <TextInput style={styles.textInputFull} value={current} onChangeText={setCurrent} placeholder={t("lockCurrentPwd")} placeholderTextColor={C.muted} accessibilityLabel={t("lockCurrentPwd")} secureTextEntry />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmClose")} onPress={closeProtection}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmClose")} onPress={closeProtection}><GradientFill />
           <Text style={styles.primaryBtnText}>{t("confirmClose")}</Text>
         </Pressable>
       </Sheet>
@@ -590,7 +591,7 @@ export function NetworkPage({ ctx }: { ctx: AppCtx }) {
           autoCapitalize="none"
           autoCorrect={false}
         />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("saveProxy")} onPress={saveProxy}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("saveProxy")} onPress={saveProxy}><GradientFill />
           <Text style={styles.primaryBtnText}>{t("saveProxy")}</Text>
         </Pressable>
       </View>
@@ -729,7 +730,7 @@ const makeStyles = (C: ThemeTokens) =>
   qosLine: { color: C.text2, fontSize: 13, marginTop: 4 },
   qosReset: { alignSelf: "flex-start", marginTop: 10, backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
   qosResetText: { color: C.purpleBright, fontSize: 13 },
-  primaryBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center", alignItems: "center" },
+  primaryBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center", alignItems: "center" },
   primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   sheetNote: { color: C.muted, fontSize: 12, marginTop: 10 },
   aboutCard: { alignItems: "center", paddingVertical: 20 },

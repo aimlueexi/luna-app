@@ -5,6 +5,7 @@
 import { useMemo, useState } from "react";
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
+import { GradientFill } from "./GradientFill";
 import { displayTimeLeft, type VideoItem } from "./data";
 import { Sheet } from "./Sheet";
 import type { AppCtx } from "./ctx";
@@ -119,6 +120,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
             playItemWithDetail(item, opts.resumeEp || 1);
           }}
         >
+          <GradientFill />
           <Feather name="play" size={16} color={C.onPurple} />
         </Pressable>
       ) : null}
@@ -131,7 +133,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
       <Text style={styles.emptyTitle}>{title}</Text>
       <Text style={styles.emptyDesc}>{desc}</Text>
       {showGoHome ? (
-        <Pressable style={styles.primaryBtn} onPress={goHome}>
+        <Pressable style={styles.primaryBtn} onPress={goHome}><GradientFill />
           <Text style={styles.primaryBtnText}>{t("goHome")}</Text>
         </Pressable>
       ) : null}
@@ -375,7 +377,7 @@ const makeStyles = (C: ThemeTokens) =>
   emptyIcon: { fontSize: 36, marginBottom: 12 },
   emptyTitle: { color: C.text, fontSize: 16, fontWeight: "600", textAlign: "center" },
   emptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
-  primaryBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center", alignItems: "center" },
+  primaryBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center", alignItems: "center" },
   primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   ghostBtn: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 10, minHeight: 44, justifyContent: "center", alignItems: "center" },
   ghostBtnText: { color: C.text2, fontSize: 14, fontWeight: "600" },

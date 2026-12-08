@@ -4,6 +4,7 @@
 import { useMemo, useState } from "react";
 import { Pressable, Share, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
+import { GradientFill } from "./GradientFill";
 import {
   extractTvboxSources,
   extractVideoSources,
@@ -184,6 +185,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
     <View>
       <View style={styles.ops}>
         <Pressable style={styles.opPrimary} accessibilityLabel={t("addVideo")} onPress={() => openAdd()}>
+          <GradientFill />
           <Feather name="plus" size={14} color={C.onPurple} /><Text style={styles.opPrimaryText}>{t("addVideo")}</Text>
         </Pressable>
         <Pressable style={styles.opGhost} accessibilityLabel={t("import")} onPress={() => setShowImport(true)}>
@@ -254,13 +256,14 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
         <TextInput style={styles.textInputFull} value={detailUrl} onChangeText={setDetailUrl} placeholder={t("detailUrlOptional")} placeholderTextColor={C.muted} accessibilityLabel={t("detailUrlLabel")} autoCapitalize="none" autoCorrect={false} />
         <SettingSwitch label={t("setDefaultSource")} on={isDefault} onToggle={() => setIsDefault(!isDefault)} />
         <SettingSwitch label={t("adultSource")} on={isAdult} onToggle={() => setIsAdult(!isAdult)} />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} onPress={saveSource}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} onPress={saveSource}><GradientFill />
           <Text style={styles.primaryBtnText}>{t("save")}</Text>
         </Pressable>
       </Sheet>
 
       <Sheet visible={showImport} title={t("importVideo")} closeLabel={t("close")} onClose={() => setShowImport(false)}>
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseFileImport")} onPress={() => void pickFile()}>
+          <GradientFill />
           <Text style={styles.primaryBtnText}>{t("chooseFileImport")}</Text>
         </Pressable>
         <View style={styles.fieldRow}>
@@ -281,6 +284,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
           autoCorrect={false}
         />
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("importJson")} onPress={() => importFromText(importText)}>
+          <GradientFill />
           <Text style={styles.primaryBtnText}>{t("importJson")}</Text>
         </Pressable>
       </Sheet>
@@ -491,6 +495,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
     <View>
       <View style={styles.ops}>
         <Pressable style={styles.opPrimary} accessibilityLabel={t("addLive")} onPress={() => setShowAdd(true)}>
+          <GradientFill />
           <Feather name="plus" size={14} color={C.onPurple} /><Text style={styles.opPrimaryText}>{t("addLive")}</Text>
         </Pressable>
         <Pressable style={styles.opGhost} accessibilityLabel={t("import")} onPress={() => setShowImport(true)}>
@@ -593,13 +598,14 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
         <TextInput style={styles.textInputFull} value={addName} onChangeText={setAddName} placeholder={t("sourceName")} placeholderTextColor={C.muted} accessibilityLabel={t("sourceName")} />
         <TextInput style={styles.textInputFull} value={addUrl} onChangeText={setAddUrl} placeholder={t("m3uUrl")} placeholderTextColor={C.muted} accessibilityLabel={t("m3uUrl")} autoCapitalize="none" autoCorrect={false} />
         <TextInput style={styles.textInputFull} value={addEpg} onChangeText={setAddEpg} placeholder={t("epgUrlOptional")} placeholderTextColor={C.muted} accessibilityLabel={t("epgUrlLabel")} autoCapitalize="none" autoCorrect={false} />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} onPress={saveLiveSource}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} onPress={saveLiveSource}><GradientFill />
           <Text style={styles.primaryBtnText}>{t("save")}</Text>
         </Pressable>
       </Sheet>
 
       <Sheet visible={showImport} title={t("importLive")} closeLabel={t("close")} onClose={() => setShowImport(false)}>
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseFileImport")} onPress={() => void pickFile()}>
+          <GradientFill />
           <Text style={styles.primaryBtnText}>{t("chooseFileImport")}</Text>
         </Pressable>
         <View style={styles.fieldRow}>
@@ -620,6 +626,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
           autoCorrect={false}
         />
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("import")} onPress={() => importFromText(importText)}>
+          <GradientFill />
           <Text style={styles.primaryBtnText}>{t("import")}</Text>
         </Pressable>
       </Sheet>
@@ -791,6 +798,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
         <Text style={styles.settingRowDesc}>{t("tvboxIntroText")}</Text>
       </View>
       <Pressable style={styles.primaryBtn} accessibilityLabel={t("importTvbox")} onPress={() => setImportOpen(true)}>
+        <GradientFill />
         <Text style={styles.primaryBtnText}>{t("importTvbox")}</Text>
       </Pressable>
       {tvboxSubs.length === 0 ? (
@@ -828,6 +836,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
 
       <Sheet visible={importOpen} title={t("importTvbox")} closeLabel={t("close")} onClose={() => setImportOpen(false)}>
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseTvboxFile")} onPress={() => void pickFile()}>
+          <GradientFill />
           <Text style={styles.primaryBtnText}>{t("chooseTvboxFile")}</Text>
         </Pressable>
         <View style={styles.fieldRow}>
@@ -848,6 +857,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
           autoCorrect={false}
         />
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("importJson")} onPress={() => importFromText(paste)}>
+          <GradientFill />
           <Text style={styles.primaryBtnText}>{t("importJson")}</Text>
         </Pressable>
       </Sheet>
@@ -876,7 +886,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
 const makeStyles = (C: ThemeTokens) =>
   StyleSheet.create({
   ops: { flexDirection: "row", gap: 8, marginBottom: 12 },
-  opPrimary: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
+  opPrimary: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 14, paddingVertical: 9, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   opPrimaryText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   opGhost: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9, minHeight: 44, justifyContent: "center" },
   opGhostText: { color: C.text2, fontSize: 13 },
@@ -901,7 +911,7 @@ const makeStyles = (C: ThemeTokens) =>
   emptyIcon: { fontSize: 36, marginBottom: 12 },
   emptyTitle: { color: C.text, fontSize: 16, fontWeight: "600", textAlign: "center" },
   emptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
-  primaryBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 12, minHeight: 44, justifyContent: "center", alignItems: "center" },
+  primaryBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 20, paddingVertical: 12, marginTop: 12, minHeight: 44, justifyContent: "center", alignItems: "center" },
   primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   ghostBtn: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 10, minHeight: 44, justifyContent: "center", alignItems: "center" },
   ghostBtnText: { color: C.text2, fontSize: 14, fontWeight: "600" },

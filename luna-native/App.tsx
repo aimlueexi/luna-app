@@ -18,6 +18,7 @@ import {
   View,
 } from "react-native";
 import { Feather, Ionicons } from "@expo/vector-icons";
+import { GradientFill } from "./src/GradientFill";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   DEFAULT_DOUBAN_ENDPOINT,
@@ -1267,6 +1268,7 @@ function AppContent() {
               setProfilePage("data");
             }}
           >
+            <GradientFill />
             <Text style={styles.primaryBtnText}>{t("emptyBtn")}</Text>
           </Pressable>
         </View>
@@ -1560,7 +1562,7 @@ function AppContent() {
               <Text style={styles.searchEmptyTitle}>{searchAllFailed ? t("searchUnavailable") : t("noResults")}</Text>
               <Text style={styles.searchEmptyDesc}>{searchAllFailed ? t("searchUnavailableHint") : t("tryAnotherKeyword")}</Text>
               {searchAllFailed ? (
-                <Pressable style={styles.primaryBtn} onPress={() => setSearchRetryNonce((n) => n + 1)}>
+                <Pressable style={styles.primaryBtn} onPress={() => setSearchRetryNonce((n) => n + 1)}><GradientFill />
                   <Text style={styles.primaryBtnText}>{t("retrySearch")}</Text>
                 </Pressable>
               ) : (
@@ -1576,6 +1578,7 @@ function AppContent() {
                   setProfilePage("data");
                 }}
               >
+                <GradientFill />
                 <Text style={styles.primaryBtnText}>{t("emptyBtn")}</Text>
               </Pressable>
             </View>
@@ -1824,7 +1827,7 @@ function AppContent() {
           <View style={styles.emptyWrap}>
             <Text style={styles.emptyTitle}>{t("exitTitle")}</Text>
             <Text style={styles.emptyDesc}>{t("exitDesc")}</Text>
-            <Pressable style={styles.primaryBtn} onPress={() => setDisclaimerExited(false)}>
+            <Pressable style={styles.primaryBtn} onPress={() => setDisclaimerExited(false)}><GradientFill />
               <Text style={styles.primaryBtnText}>{t("reEnter")}</Text>
             </Pressable>
           </View>
@@ -2063,7 +2066,7 @@ function AppContent() {
           accessibilityLabel={t("accessPwd")}
           secureTextEntry
         />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("verifyAndContinue")} onPress={confirmLockVerify}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("verifyAndContinue")} onPress={confirmLockVerify}><GradientFill />
           <Text style={styles.primaryBtnText}>{t("verifyAndContinue")}</Text>
         </Pressable>
       </Sheet>
@@ -2121,7 +2124,7 @@ function AppContent() {
               <Pressable onPress={() => setDisclaimerExited(true)}>
                 <Text style={styles.modalExit}>{t("exitApp")}</Text>
               </Pressable>
-              <Pressable style={styles.primaryBtn} onPress={acceptDisclaimer}>
+              <Pressable style={styles.primaryBtn} onPress={acceptDisclaimer}><GradientFill />
                 <Text style={styles.primaryBtnText}>{t("agreeContinue")}</Text>
               </Pressable>
             </View>
@@ -2271,6 +2274,7 @@ function CategoryBody({
             setGenreFilter("");
           }}
         >
+          <GradientFill />
           <Text style={styles.primaryBtnText}>{t("clearFilters")}</Text>
         </Pressable>
       </View>
@@ -2278,7 +2282,7 @@ function CategoryBody({
       <View style={styles.categoryEmpty}>
         <Feather name="grid" size={36} color={C.muted} />
         <Text style={styles.categoryEmptyText}>{t("emptyCategory")}</Text>
-        <Pressable style={styles.primaryBtn} onPress={onGoConfig}>
+        <Pressable style={styles.primaryBtn} onPress={onGoConfig}><GradientFill />
           <Text style={styles.primaryBtnText}>{t("emptyBtn")}</Text>
         </Pressable>
       </View>
@@ -2437,7 +2441,7 @@ const makeStyles = (C: ThemeTokens) =>
   emptyMarkText: { color: C.onPurple, fontSize: 28 },
   emptyTitle: { color: C.text, fontSize: 17, fontWeight: "600", textAlign: "center" },
   emptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
-  primaryBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center" },
+  primaryBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center" },
   primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   secondaryBtn: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center" },
   secondaryBtnText: { color: C.text2, fontSize: 14, fontWeight: "600" },

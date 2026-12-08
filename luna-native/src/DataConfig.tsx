@@ -6,6 +6,7 @@ import { useMemo, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Pressable, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
+import { GradientFill } from "./GradientFill";
 import * as Clipboard from "expo-clipboard";
 import {
   DEFAULT_DOUBAN_MOVIE_TAGS,
@@ -529,6 +530,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
 
       <Sheet visible={showImport} title={t("importConfig")} closeLabel={t("close")} onClose={() => setShowImport(false)}>
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseFileImport")} onPress={() => void pickFile()}>
+          <GradientFill />
           <Text style={styles.primaryBtnText}>{t("chooseFileImport")}</Text>
         </Pressable>
         <View style={styles.fieldRow}>
@@ -549,6 +551,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
           autoCorrect={false}
         />
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("importJson")} onPress={() => importFromText(paste)}>
+          <GradientFill />
           <Text style={styles.primaryBtnText}>{t("importJson")}</Text>
         </Pressable>
       </Sheet>
@@ -577,6 +580,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
       <Sheet visible={clearTarget !== null} title={t("clearData")} closeLabel={t("close")} onClose={() => setClearTarget(null)}>
         <Text style={styles.confirmText}>{clearLabel}</Text>
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmClear")} onPress={() => clearTarget && doClear(clearTarget)}>
+          <GradientFill />
           <Text style={styles.primaryBtnText}>{t("confirmClear")}</Text>
         </Pressable>
         <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => setClearTarget(null)}>
@@ -587,6 +591,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
       <Sheet visible={factoryOpen} title={t("factoryReset")} closeLabel={t("close")} onClose={() => setFactoryOpen(false)}>
         <Text style={styles.confirmText}>{t("factoryResetConfirm")}</Text>
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmFactoryReset")} onPress={() => void doFactoryReset()}>
+          <GradientFill />
           <Text style={styles.primaryBtnText}>{t("confirmFactoryReset")}</Text>
         </Pressable>
         <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => setFactoryOpen(false)}>
@@ -614,7 +619,7 @@ const makeStyles = (C: ThemeTokens) =>
   menuRowChevron: { color: C.muted, fontSize: 20 },
   dangerBtn: { backgroundColor: "rgba(239,68,68,0.12)", borderRadius: 999, paddingVertical: 13, marginTop: 20, minHeight: 44, alignItems: "center", justifyContent: "center" },
   dangerBtnText: { color: C.red, fontSize: 14, fontWeight: "600" },
-  primaryBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 12, minHeight: 44, justifyContent: "center", alignItems: "center" },
+  primaryBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 20, paddingVertical: 12, marginTop: 12, minHeight: 44, justifyContent: "center", alignItems: "center" },
   primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   ghostBtn: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 10, minHeight: 44, justifyContent: "center", alignItems: "center" },
   ghostBtnText: { color: C.text2, fontSize: 14, fontWeight: "600" },
