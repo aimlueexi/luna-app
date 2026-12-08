@@ -1256,7 +1256,7 @@ function AppContent() {
       return (
         <View style={styles.emptyWrap}>
           <View style={styles.emptyMark}>
-            <Text style={styles.emptyMarkText}>▶</Text>
+            <Feather name="play" size={30} color={C.onPurple} />
           </View>
           <Text style={styles.emptyTitle}>{t("emptyTitle")}</Text>
           <Text style={styles.emptyDesc}>{t("emptyDesc")}</Text>
@@ -1391,7 +1391,7 @@ function AppContent() {
 
         {enabledLiveSources.length > 0 ? (
           <View>
-            <SectionTitle title={t("secLive")} color={C.red} t={t} actionLabel={`${t("allChannels")} ›`} action={() => setTab("profile")} />
+            <SectionTitle title={t("secLive")} color={C.red} t={t} actionLabel={t("allChannels")} action={() => setTab("profile")} />
             {liveGroups.length > 2 ? (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
                 {liveGroups.map((g) => (
@@ -1507,7 +1507,7 @@ function AppContent() {
               <View style={styles.searchPanelHead}>
                 <Text style={styles.searchPanelTitle}>{t("searchHistory")}</Text>
                 <Pressable onPress={clearSearchHistory} accessibilityLabel={t("clear")}>
-                  <Text style={styles.searchClearBtn}>🗑 {t("clear")}</Text>
+                  <Feather name="trash-2" size={14} color={C.muted} /><Text style={styles.searchClearBtn}>{t("clear")}</Text>
                 </Pressable>
               </View>
               <View style={styles.searchChipWrap}>
@@ -1524,7 +1524,7 @@ function AppContent() {
                       accessibilityLabel={tf("ariaDelete", { v0: h.keyword })}
                       style={styles.searchChipDel}
                     >
-                      <Text style={styles.searchChipDelText}>✕</Text>
+                      <Feather name="x" size={13} color={C.muted} />
                     </Pressable>
                   </View>
                 ))}
@@ -1555,7 +1555,7 @@ function AppContent() {
           ) : (
             <View style={styles.searchEmpty}>
               <View style={styles.searchEmptyMark}>
-                <Text style={styles.searchEmptyMarkText}>⌕</Text>
+                <Feather name="search" size={34} color={C.muted} />
               </View>
               <Text style={styles.searchEmptyTitle}>{searchAllFailed ? t("searchUnavailable") : t("noResults")}</Text>
               <Text style={styles.searchEmptyDesc}>{searchAllFailed ? t("searchUnavailableHint") : t("tryAnotherKeyword")}</Text>
@@ -1841,10 +1841,10 @@ function AppContent() {
         <>
           <View style={styles.searchBarRow}>
             <Pressable style={styles.searchBack} onPress={closeSearch} accessibilityLabel={t("back")}>
-              <Text style={styles.searchBackText}>←</Text>
+              <Feather name="arrow-left" size={22} color={C.text} />
             </Pressable>
             <View style={styles.searchField}>
-              <Text style={styles.searchFieldIcon}>⌕</Text>
+              <Feather name="search" size={16} color={C.muted} />
               <TextInput
                 style={styles.searchInput}
                 value={searchQuery}
@@ -1864,7 +1864,7 @@ function AppContent() {
               />
               {searchQuery ? (
                 <Pressable onPress={() => setSearchQuery("")} accessibilityLabel={t("clearSearch")} style={styles.searchClearX}>
-                  <Text style={styles.searchClearXText}>✕</Text>
+                  <Feather name="x" size={16} color={C.muted} />
                 </Pressable>
               ) : null}
             </View>
@@ -1885,12 +1885,12 @@ function AppContent() {
                 setUnreadNotice(false);
               }}
             >
-              <Text style={styles.bellText}>🔔</Text>
+              <Feather name="bell" size={20} color={C.text2} />
               {unreadNotice && noticeList.length > 0 ? <View style={styles.bellDot} /> : null}
             </Pressable>
           </View>
           <Pressable style={styles.searchEntry} accessibilityLabel={t("searchPlaceholder")} onPress={openSearch}>
-            <Text style={styles.searchEntryText}>⌕ {t("searchPlaceholder")}</Text>
+            <Feather name="search" size={15} color={C.muted} /><Text style={styles.searchEntryText}>{t("searchPlaceholder")}</Text>
           </Pressable>
           {tab === "home" ? renderHome() : renderCategory()}
         </>
@@ -2093,7 +2093,7 @@ function AppContent() {
                   </Text>
                 ) : null}
               </View>
-              <Text style={styles.noticeArrow}>›</Text>
+              <Feather name="chevron-right" size={16} color={C.muted} />
             </Pressable>
           ))
         )}
@@ -2257,11 +2257,11 @@ function CategoryBody({
       <Text style={styles.categoryLoading}>{t("loadingText")}</Text>
     ) : cmsState === "fail" ? (
       <Pressable style={styles.retryBar} onPress={onRetry}>
-        <Text style={styles.retryBarText}>↻ {t("loadFailRetry")}</Text>
+        <Feather name="refresh-cw" size={14} color={C.purpleBright} /><Text style={styles.retryBarText}>{t("loadFailRetry")}</Text>
       </Pressable>
     ) : hasAnyFilter ? (
       <View style={styles.categoryEmpty}>
-        <Text style={styles.categoryEmptyIcon}>▦</Text>
+        <Feather name="grid" size={36} color={C.muted} />
         <Text style={styles.categoryEmptyText}>{t("filterEmpty")}</Text>
         <Pressable
           style={styles.primaryBtn}
@@ -2276,7 +2276,7 @@ function CategoryBody({
       </View>
     ) : (
       <View style={styles.categoryEmpty}>
-        <Text style={styles.categoryEmptyIcon}>▦</Text>
+        <Feather name="grid" size={36} color={C.muted} />
         <Text style={styles.categoryEmptyText}>{t("emptyCategory")}</Text>
         <Pressable style={styles.primaryBtn} onPress={onGoConfig}>
           <Text style={styles.primaryBtnText}>{t("emptyBtn")}</Text>
@@ -2352,6 +2352,9 @@ const makeStyles = (C: ThemeTokens) =>
     borderRadius: 999,
     paddingHorizontal: 14,
     paddingVertical: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
   },
   searchEntryText: { color: C.muted, fontSize: 14 },
   homeContent: { paddingBottom: 24 },
@@ -2519,6 +2522,9 @@ const makeStyles = (C: ThemeTokens) =>
     borderRadius: 10,
     paddingVertical: 12,
     alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 6,
   },
   retryBarText: { color: C.text2, fontSize: 14 },
   categoryEmpty: { alignItems: "center", marginTop: 64, paddingHorizontal: 32 },

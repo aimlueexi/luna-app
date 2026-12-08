@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Animated, Image, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
+import { Feather } from "@expo/vector-icons";
 import { displayTimeLeft, episodeRangeLabel, getEpisodePage, type VideoItem, type VideoSource } from "./data";
 import { catLabel, type LangCode } from "./i18n";
 import { PosterCard } from "./PosterCard";
@@ -138,13 +139,13 @@ export function DetailPage({
       {barVisible ? (
         <View style={styles.miniBar}>
           <Pressable style={styles.miniBack} onPress={onClose} accessibilityLabel={t("close")}>
-            <Text style={styles.miniBackText}>←</Text>
+            <Feather name="arrow-left" size={20} color={C.text} />
           </Pressable>
           <Text style={styles.miniTitle} numberOfLines={1}>
             {item.title}
           </Text>
           <Pressable style={styles.miniPlay} onPress={() => doPlay(histEntry?.currentEpisode || 1)}>
-            <Text style={styles.miniPlayText}>▶ {playLabel}</Text>
+            <Feather name="play" size={13} color={C.onPurple} /><Text style={styles.miniPlayText}>{playLabel}</Text>
           </Pressable>
         </View>
       ) : null}
@@ -161,14 +162,14 @@ export function DetailPage({
           ) : null}
           <View style={styles.backdropShade} />
           <Pressable style={styles.backBtn} onPress={onClose} accessibilityLabel={t("close")}>
-            <Text style={styles.backBtnText}>←</Text>
+            <Feather name="arrow-left" size={21} color={C.textOnMedia} />
           </Pressable>
           <View style={styles.backdropInfo}>
             <View style={styles.chipRow}>
               <View style={styles.catChip}>
                 <Text style={styles.catChipText}>{catLabel(lang, item.category || "电视剧")}</Text>
               </View>
-              {item.rating ? <Text style={styles.rating}>★ {item.rating}</Text> : null}
+              {item.rating ? <><Feather name="star" size={12} color={C.amber} /><Text style={styles.rating}>{item.rating}</Text></> : null}
             </View>
             <Text style={styles.title} numberOfLines={2}>{item.title}</Text>
             <Text style={styles.meta}>
@@ -194,10 +195,10 @@ export function DetailPage({
           {/* 操作栏：播放 / 追剧 / 分享 */}
           <View style={styles.actions}>
             <Pressable style={styles.playBtn} onPress={() => doPlay(histEntry?.currentEpisode || 1)}>
-              <Text style={styles.playBtnText}>▶ {playLabel}</Text>
+              <Feather name="play" size={16} color={C.onPurple} /><Text style={styles.playBtnText}>{playLabel}</Text>
             </Pressable>
             <Pressable style={[styles.sideBtn, inWatchlist ? styles.sideBtnOn : null]} onPress={() => onToggleWatchlist(item.id, item)}>
-              <Text style={[styles.sideBtnText, inWatchlist ? styles.sideBtnTextOn : null]}>{inWatchlist ? "✓ " : "+ "}{inWatchlist ? t("inWatchlist") : t("navWatchlist")}</Text>
+              <Feather name={inWatchlist ? "check" : "plus"} size={14} color={inWatchlist ? C.purpleBright : C.text2} /><Text style={[styles.sideBtnText, inWatchlist ? styles.sideBtnTextOn : null]}>{inWatchlist ? t("inWatchlist") : t("navWatchlist")}</Text>
             </Pressable>
             <Pressable
               style={styles.sideBtn}
@@ -208,7 +209,7 @@ export function DetailPage({
                 });
               }}
             >
-              <Text style={styles.sideBtnText}>↗ {t("share")}</Text>
+              <Feather name="share-2" size={14} color={C.text2} /><Text style={styles.sideBtnText}>{t("share")}</Text>
             </Pressable>
           </View>
 
@@ -239,7 +240,7 @@ export function DetailPage({
           {/* 源卡：当前源 + 测速摘要 + 切换资源 */}
           {enabledCount >= 1 ? (
             <View style={styles.sourceCard}>
-              <Text style={styles.sourceIcon}>▦</Text>
+              <Feather name="grid" size={18} color={C.purpleBright} />
               <View style={styles.sourceMain}>
                 <Text style={styles.sourceName} numberOfLines={1}>
                   {item.cmsSourceName || videoSources.find((s) => s.api === item.cmsSourceApi)?.name || t("localRecord")}
@@ -250,7 +251,7 @@ export function DetailPage({
               </View>
               {enabledCount > 1 ? (
                 <Pressable style={styles.sourceSwitch} onPress={() => setSourceSheet(true)}>
-                  <Text style={styles.sourceSwitchText}>⇄ {t("switchResource")}</Text>
+                  <Feather name="repeat" size={13} color={C.onPurple} /><Text style={styles.sourceSwitchText}>{t("switchResource")}</Text>
                 </Pressable>
               ) : null}
             </View>
@@ -369,7 +370,7 @@ const makeStyles = (C: ThemeTokens, insets: { top: number }) =>
   miniBack: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
   miniBackText: { color: C.text, fontSize: 20 },
   miniTitle: { flex: 1, color: C.text, fontSize: 15, fontWeight: "600" },
-  miniPlay: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8, minHeight: 36, justifyContent: "center" },
+  miniPlay: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8, minHeight: 36, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   miniPlayText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   backdrop: { width: "100%", aspectRatio: 16 / 9, backgroundColor: C.surface2, overflow: "hidden" },
   backdropImg: { position: "absolute", top: -60, left: 0, right: 0, bottom: 0, resizeMode: "cover" },
@@ -399,9 +400,9 @@ const makeStyles = (C: ThemeTokens, insets: { top: number }) =>
   synopsisToggle: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center" },
   synopsisToggleText: { color: C.purpleBright, fontSize: 13 },
   actions: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 14 },
-  playBtn: { flex: 1, backgroundColor: C.purple, borderRadius: 999, minHeight: 48, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 },
+  playBtn: { flex: 1, backgroundColor: C.purple, borderRadius: 999, minHeight: 48, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, flexDirection: "row", gap: 6 },
   playBtnText: { color: C.onPurple, fontSize: 15, fontWeight: "700" },
-  sideBtn: { backgroundColor: C.surface2, borderRadius: 999, minHeight: 48, justifyContent: "center", paddingHorizontal: 14 },
+  sideBtn: { backgroundColor: C.surface2, borderRadius: 999, minHeight: 48, justifyContent: "center", paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 5 },
   sideBtnOn: { backgroundColor: C.purple },
   sideBtnText: { color: C.text2, fontSize: 13, fontWeight: "600" },
   sideBtnTextOn: { color: C.onPurple },
@@ -428,7 +429,7 @@ const makeStyles = (C: ThemeTokens, insets: { top: number }) =>
   sourceMain: { flex: 1 },
   sourceName: { color: C.text, fontSize: 14, fontWeight: "600" },
   sourceSub: { color: C.muted, fontSize: 12, marginTop: 2 },
-  sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8, minHeight: 36, justifyContent: "center" },
+  sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8, minHeight: 36, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   sourceSwitchText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   episodesHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   epOrderBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 44, justifyContent: "center" },

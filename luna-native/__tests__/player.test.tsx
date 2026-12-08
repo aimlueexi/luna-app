@@ -157,8 +157,8 @@ describe("播放器（批次 3）", () => {
     // 模拟真实播到尾：currentTime 接近 duration
     mockPlayer.currentTime = mockPlayer.duration - 1;
     await emit("playToEnd", {});
-    await waitFor(() => expect(getByText("⏭ 下一集")).toBeTruthy());
-    await fireEvent.press(getByText("⏭ 下一集"));
+    await waitFor(() => expect(getByText("下一集")).toBeTruthy());
+    await fireEvent.press(getByText("下一集"));
     await waitFor(() => expect(getByText(/第2集/)).toBeTruthy());
   });
 
@@ -183,18 +183,18 @@ describe("播放器（批次 3）", () => {
     await emit("statusChange", { status: "error" });
     await waitFor(() => expect(getByText("播放失败")).toBeTruthy());
     expect(getByText("当前源无法播放，可重试或切换到其他源。")).toBeTruthy();
-    await fireEvent.press(getByText("↻ 重试"));
+    await fireEvent.press(getByText("重试"));
     await waitFor(() => expect(queryByText("播放失败")).toBeNull());
   });
 
   it("画质 sheet 诚实显示单码率，倍速 sheet 切换倍速", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
-    const { getByLabelText, getByText } = utils;
+    const { getByLabelText, getByText, getAllByLabelText } = utils;
     await fireEvent.press(getByLabelText("画质"));
     await waitFor(() => expect(getByText("当前源为单码率，画质自动")).toBeTruthy());
     expect(getByLabelText("自动")).toBeTruthy();
-    await fireEvent.press(getByText("✕"));
+    await fireEvent.press(getAllByLabelText("关闭").at(-1)!);
     await fireEvent.press(getByLabelText("倍速"));
     await waitFor(() => expect(getByLabelText("1.5×")).toBeTruthy());
     await fireEvent.press(getByLabelText("1.5×"));

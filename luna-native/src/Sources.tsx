@@ -3,6 +3,7 @@
 
 import { useMemo, useState } from "react";
 import { Pressable, Share, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { Feather } from "@expo/vector-icons";
 import {
   extractTvboxSources,
   extractVideoSources,
@@ -183,7 +184,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
     <View>
       <View style={styles.ops}>
         <Pressable style={styles.opPrimary} accessibilityLabel={t("addVideo")} onPress={() => openAdd()}>
-          <Text style={styles.opPrimaryText}>＋ {t("addVideo")}</Text>
+          <Feather name="plus" size={14} color={C.onPurple} /><Text style={styles.opPrimaryText}>{t("addVideo")}</Text>
         </Pressable>
         <Pressable style={styles.opGhost} accessibilityLabel={t("import")} onPress={() => setShowImport(true)}>
           <Text style={styles.opGhostText}>{t("import")}</Text>
@@ -198,7 +199,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
       </View>
       {videoSources.length === 0 ? (
         <View style={styles.empty}>
-          <Text style={styles.emptyIcon}>🎬</Text>
+          <Feather name="film" size={38} color={C.muted} />
           <Text style={styles.emptyTitle}>{t("noVideoSources")}</Text>
           <Text style={styles.emptyDesc}>{t("noVideoHint")}</Text>
         </View>
@@ -226,10 +227,10 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                     showToast(t("defaultSet"));
                   }}
                 >
-                  <Text style={[styles.iconBtnText, s.isDefault ? styles.starOn : styles.starOff]}>★</Text>
+                  <Feather name="star" size={17} color={s.isDefault ? C.amber : C.muted} />
                 </Pressable>
                 <Pressable style={styles.iconBtn} accessibilityLabel={t("editVideoSource")} onPress={() => openAdd(s)}>
-                  <Text style={styles.iconBtnText}>✎</Text>
+                  <Feather name="edit-2" size={16} color={C.text2} />
                 </Pressable>
                 <Switch
                   value={!!s.enabled}
@@ -239,7 +240,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                   accessibilityLabel={tf("enableAria", { v0: s.name })}
                 />
                 <Pressable style={styles.iconBtn} accessibilityLabel={t("deleteVideoSource")} onPress={() => setDeleteTarget(s)}>
-                  <Text style={styles.iconBtnText}>🗑</Text>
+                  <Feather name="trash-2" size={17} color={C.text2} />
                 </Pressable>
               </View>
             </View>
@@ -490,7 +491,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
     <View>
       <View style={styles.ops}>
         <Pressable style={styles.opPrimary} accessibilityLabel={t("addLive")} onPress={() => setShowAdd(true)}>
-          <Text style={styles.opPrimaryText}>＋ {t("addLive")}</Text>
+          <Feather name="plus" size={14} color={C.onPurple} /><Text style={styles.opPrimaryText}>{t("addLive")}</Text>
         </Pressable>
         <Pressable style={styles.opGhost} accessibilityLabel={t("import")} onPress={() => setShowImport(true)}>
           <Text style={styles.opGhostText}>{t("import")}</Text>
@@ -505,7 +506,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
       </View>
       {liveSources.length === 0 ? (
         <View style={styles.empty}>
-          <Text style={styles.emptyIcon}>📡</Text>
+          <Feather name="radio" size={38} color={C.muted} />
           <Text style={styles.emptyTitle}>{t("noLiveSources")}</Text>
           <Text style={styles.emptyDesc}>{t("noLiveHint")}</Text>
         </View>
@@ -528,16 +529,16 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
                 </View>
                 <View style={styles.srcActions}>
                   <Pressable style={styles.iconBtn} accessibilityLabel={t("play")} onPress={() => playLiveSource(s)}>
-                    <Text style={styles.iconBtnText}>▶</Text>
+                    <Feather name="play" size={16} color={C.text2} />
                   </Pressable>
                   <Pressable style={styles.iconBtn} accessibilityLabel={t("liveCheck")} onPress={() => void checkSource(s)}>
-                    <Text style={styles.iconBtnText}>↻</Text>
+                    <Feather name="refresh-cw" size={16} color={C.text2} />
                   </Pressable>
                   <Pressable style={styles.iconBtn} accessibilityLabel={isFav ? t("unfavorite") : t("favorite")} onPress={() => toggleFavorite(s)}>
-                    <Text style={[styles.iconBtnText, isFav ? styles.heartOn : null]}>{isFav ? "♥" : "♡"}</Text>
+                    <Feather name="heart" size={17} color={isFav ? C.red : C.text2} />
                   </Pressable>
                   <Pressable style={styles.iconBtn} accessibilityLabel={t("epg")} onPress={() => void openEpg(s)}>
-                    <Text style={styles.iconBtnText}>☰</Text>
+                    <Feather name="list" size={17} color={C.text2} />
                   </Pressable>
                   <Switch
                     value={!!s.enabled}
@@ -547,7 +548,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
                     accessibilityLabel={tf("enableAria", { v0: s.name })}
                   />
                   <Pressable style={styles.iconBtn} accessibilityLabel={t("deleteLiveSource")} onPress={() => setDeleteTarget(s)}>
-                    <Text style={styles.iconBtnText}>🗑</Text>
+                    <Feather name="trash-2" size={17} color={C.text2} />
                   </Pressable>
                 </View>
               </View>
@@ -561,11 +562,11 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
           <View style={styles.card}>
             {liveFavorites.map((f: any, i: number) => (
               <Pressable key={`${f.m3u}-${i}`} style={styles.favRow} accessibilityLabel={f.name} onPress={() => playLiveChannel({ name: f.name, url: f.m3u, logo: f.logo || "", group: f.group || "", tvgId: "" })}>
-                <Text style={styles.favIcon}>♥</Text>
+                <Feather name="heart" size={15} color={C.red} />
                 <Text style={styles.favName} numberOfLines={1}>
                   {f.name}
                 </Text>
-                <Text style={styles.favPlay}>▶</Text>
+                <Feather name="play" size={14} color={C.purpleBright} />
               </Pressable>
             ))}
           </View>
@@ -577,11 +578,11 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
           <View style={styles.card}>
             {liveRecent.map((r: any, i: number) => (
               <Pressable key={`${r.m3u}-${i}`} style={styles.favRow} accessibilityLabel={r.name} onPress={() => playLiveChannel({ name: r.name, url: r.m3u, logo: r.logo || "", group: r.group || "", tvgId: "" })}>
-                <Text style={styles.favIcon}>🕐</Text>
+                <Feather name="clock" size={15} color={C.muted} />
                 <Text style={styles.favName} numberOfLines={1}>
                   {r.name}
                 </Text>
-                <Text style={styles.favPlay}>▶</Text>
+                <Feather name="play" size={14} color={C.purpleBright} />
               </Pressable>
             ))}
           </View>
@@ -794,7 +795,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
       </Pressable>
       {tvboxSubs.length === 0 ? (
         <View style={styles.empty}>
-          <Text style={styles.emptyIcon}>🗂</Text>
+          <Feather name="folder" size={38} color={C.muted} />
           <Text style={styles.emptyTitle}>{t("noSubscriptions")}</Text>
           <Text style={styles.emptyDesc}>{t("noSubHint")}</Text>
         </View>
@@ -814,10 +815,10 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
               </View>
               <View style={styles.srcActions}>
                 <Pressable style={styles.iconBtn} accessibilityLabel={t("syncSub")} onPress={() => void syncSub(sub)}>
-                  <Text style={styles.iconBtnText}>↻</Text>
+                  <Feather name="refresh-cw" size={16} color={C.text2} />
                 </Pressable>
                 <Pressable style={styles.iconBtn} accessibilityLabel={t("deleteSub")} onPress={() => setDeleteId(sub.id)}>
-                  <Text style={styles.iconBtnText}>🗑</Text>
+                  <Feather name="trash-2" size={17} color={C.text2} />
                 </Pressable>
               </View>
             </View>
@@ -875,7 +876,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
 const makeStyles = (C: ThemeTokens) =>
   StyleSheet.create({
   ops: { flexDirection: "row", gap: 8, marginBottom: 12 },
-  opPrimary: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9, minHeight: 44, justifyContent: "center" },
+  opPrimary: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   opPrimaryText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   opGhost: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9, minHeight: 44, justifyContent: "center" },
   opGhostText: { color: C.text2, fontSize: 13 },

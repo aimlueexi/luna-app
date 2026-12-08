@@ -4,6 +4,7 @@
 
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Animated, BackHandler, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Feather } from "@expo/vector-icons";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
 export function Sheet({
@@ -65,7 +66,7 @@ export function Sheet({
             <View style={styles.head}>
               <Text style={styles.title}>{title}</Text>
               <Pressable style={styles.closeBtn} onPress={onClose} accessibilityLabel={closeLabel}>
-                <Text style={styles.closeText}>✕</Text>
+                <Feather name="x" size={18} color={C.text2} />
               </Pressable>
             </View>
           </View>

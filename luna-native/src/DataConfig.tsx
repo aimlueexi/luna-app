@@ -5,6 +5,7 @@
 import { useMemo, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Pressable, Share, StyleSheet, Text, TextInput, View } from "react-native";
+import { Feather } from "@expo/vector-icons";
 import * as Clipboard from "expo-clipboard";
 import {
   DEFAULT_DOUBAN_MOVIE_TAGS,
@@ -497,11 +498,11 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
       <View style={styles.card}>
         <Pressable style={styles.menuRow} accessibilityLabel={t("importConfig")} onPress={() => setShowImport(true)}>
           <Text style={styles.menuRowLabel}>{t("importConfig")}</Text>
-          <Text style={styles.menuRowChevron}>›</Text>
+          <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
         <Pressable style={styles.menuRow} accessibilityLabel={t("exportConfigBtn")} onPress={() => setShowExport(true)}>
           <Text style={styles.menuRowLabel}>{t("exportConfigBtn")}</Text>
-          <Text style={styles.menuRowChevron}>›</Text>
+          <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
       </View>
       <Text style={styles.subpageSection}>{t("dataMgmt")}</Text>
@@ -509,17 +510,17 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
         <Pressable style={styles.menuRow} accessibilityLabel={t("clearWatchRecords")} onPress={() => requireUnlock(() => setClearTarget("watch"))}>
           <Text style={styles.menuRowLabel}>{t("clearWatchRecords")}</Text>
           <Text style={styles.menuRowValue}>{tf("countRecords", { v0: watchHistory.length })}</Text>
-          <Text style={styles.menuRowChevron}>›</Text>
+          <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
         <Pressable style={styles.menuRow} accessibilityLabel={t("clearWatchlistAction")} onPress={() => requireUnlock(() => setClearTarget("favorites"))}>
           <Text style={styles.menuRowLabel}>{t("clearWatchlistAction")}</Text>
           <Text style={styles.menuRowValue}>{tf("countTitlesBadge", { v0: myWatchlist.length })}</Text>
-          <Text style={styles.menuRowChevron}>›</Text>
+          <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
         <Pressable style={styles.menuRow} accessibilityLabel={t("clearSearchHistory")} onPress={() => requireUnlock(() => setClearTarget("search"))}>
           <Text style={styles.menuRowLabel}>{t("clearSearchHistory")}</Text>
           <Text style={styles.menuRowValue}>{tf("countRecords", { v0: searchHistory.length })}</Text>
-          <Text style={styles.menuRowChevron}>›</Text>
+          <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
       </View>
       <Pressable style={styles.dangerBtn} accessibilityLabel={t("factoryReset")} onPress={() => requireUnlock(() => setFactoryOpen(true))}>

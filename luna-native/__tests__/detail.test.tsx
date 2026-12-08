@@ -85,7 +85,7 @@ describe("详情页（批次 3）", () => {
     const utils = await render(<App />);
     await openDetail(utils);
     const { getByText, getByLabelText, queryByLabelText } = utils;
-    expect(getByText("★ 8.5")).toBeTruthy();
+    expect(getByText("8.5")).toBeTruthy();
     expect(getByText("张三")).toBeTruthy();
     expect(getByText(/播放第1集/)).toBeTruthy();
     // 第 1 页 30 集
@@ -105,7 +105,7 @@ describe("详情页（批次 3）", () => {
   it("详情页点追剧：条目本体存入本地条目库（导出不再只剩 ID）", async () => {
     const utils = await render(<App />);
     await openDetail(utils);
-    await fireEvent.press(utils.getByText("+ 追剧"));
+    await fireEvent.press(utils.getAllByText("追剧").at(-1)!);
     await waitFor(async () => {
       const items = JSON.parse((await AsyncStorage.getItem("luna-imported-items")) || "[]");
       expect(items.some((x: any) => x.title === "测试剧")).toBe(true);
@@ -129,7 +129,7 @@ describe("详情页（批次 3）", () => {
     await openDetail(utils);
     const { getByText, getByLabelText, queryByText } = utils;
     expect(getByText("测试源A")).toBeTruthy();
-    await fireEvent.press(getByText("⇄ 切换资源"));
+    await fireEvent.press(getByText("切换资源"));
     await waitFor(() => expect(getByText("资源与测速")).toBeTruthy());
     // B 源探测命中 10 集，A 源为当前播放
     await waitFor(() => expect(getByText("10 集")).toBeTruthy());
@@ -144,8 +144,8 @@ describe("详情页（批次 3）", () => {
   it("追剧切换落盘 id 列表", async () => {
     const utils = await render(<App />);
     await openDetail(utils);
-    const { getByText } = utils;
-    await fireEvent.press(getByText("+ 追剧"));
+    const { getAllByText, getByText } = utils;
+    await fireEvent.press(getAllByText("追剧").at(-1)!);
     await waitFor(() => expect(getByText("已加入追剧")).toBeTruthy());
     const stored = JSON.parse((await AsyncStorage.getItem("luna-watchlist")) || "[]");
     expect(stored).toContain("cms-501");

@@ -6,6 +6,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, BackHandler, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Feather } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { isPictureInPictureSupported, useVideoPlayer, VideoView } from "expo-video";
 import * as ScreenOrientation from "expo-screen-orientation";
@@ -878,7 +879,7 @@ export function PlayerPage({
                 playNextEpisode();
               }}
             >
-              <Text style={styles.nextBigText}>⏭ {t("nextEp")}</Text>
+              <Feather name="skip-forward" size={16} color={C.onPurple} /><Text style={styles.nextBigText}>{t("nextEp")}</Text>
             </Pressable>
           </View>
         ) : null}
@@ -920,7 +921,7 @@ export function PlayerPage({
         {!isPlaying && !ended && !locked && !error ? (
           <View pointerEvents="none" style={styles.centerMask}>
             <View style={styles.pausedBtn}>
-              <Text style={styles.pausedBtnText}>▶</Text>
+              <Feather name="play" size={26} color={C.textOnMedia} />
             </View>
           </View>
         ) : null}
@@ -948,7 +949,7 @@ export function PlayerPage({
         {error ? (
           <View style={styles.errorMask}>
             <Pressable style={styles.errorBack} onPress={onClose} accessibilityLabel={t("back")}>
-              <Text style={styles.errorBackText}>←</Text>
+              <Feather name="arrow-left" size={22} color={C.textOnMedia} />
             </Pressable>
             <Text style={styles.errorTitle}>{t("playbackFailed")}</Text>
             <Text style={styles.errorDesc}>{t("playFailedDesc")}</Text>
@@ -960,11 +961,11 @@ export function PlayerPage({
                   setRetryTick((n) => n + 1);
                 }}
               >
-                <Text style={styles.errorBtnText}>↻ {t("retry")}</Text>
+                <Feather name="refresh-cw" size={14} color={C.onPurple} /><Text style={styles.errorBtnText}>{t("retry")}</Text>
               </Pressable>
               {fastest ? (
                 <Pressable style={styles.errorBtn} onPress={() => onSwitchSource(fastest.src, currentTimeRef.current)}>
-                  <Text style={styles.errorBtnText}>⇄ {tf("switchFastBtn", { v0: fastest.src.name, v1: fastest.pr.ms })}</Text>
+                  <Feather name="repeat" size={14} color={C.onPurple} /><Text style={styles.errorBtnText}>{tf("switchFastBtn", { v0: fastest.src.name, v1: fastest.pr.ms })}</Text>
                 </Pressable>
               ) : null}
               <Pressable style={styles.errorGhost} onPress={() => setSheet("sources")}>
@@ -978,7 +979,7 @@ export function PlayerPage({
         {showUi ? (
           <View style={styles.topbar} pointerEvents="box-none">
             <Pressable style={styles.topBtn} onPress={onClose} accessibilityLabel={t("back")}>
-              <Text style={styles.topBtnText}>←</Text>
+              <Feather name="arrow-left" size={22} color={C.textOnMedia} />
             </Pressable>
             <Text style={styles.topTitle} numberOfLines={1}>
               {item.title}
@@ -998,11 +999,11 @@ export function PlayerPage({
                 resetHideTimer();
               }}
             >
-              <Text style={styles.topIconText}>{muted ? "🔇" : "🔊"}</Text>
+              <Feather name={muted ? "volume-x" : "volume-2"} size={19} color={C.textOnMedia} />
               <Text style={styles.topIconLabel} numberOfLines={1}>{t("volumeLabel")}</Text>
             </Pressable>
             <Pressable style={styles.topIconBtn} accessibilityLabel={t("cast")} onPress={() => showToast(t("castUnsupported"))}>
-              <Text style={styles.topIconText}>🖥</Text>
+              <Feather name="cast" size={19} color={C.textOnMedia} />
               <Text style={styles.topIconLabel} numberOfLines={1}>{t("cast")}</Text>
             </Pressable>
             {/* 画中画按钮恒显（对齐参考版），不支持时 Toast */}
@@ -1021,7 +1022,7 @@ export function PlayerPage({
                 }
               }}
             >
-              <Text style={styles.topIconText}>▣</Text>
+              <Feather name="layout" size={19} color={C.textOnMedia} />
               <Text style={styles.topIconLabel} numberOfLines={1}>{t("pip")}</Text>
             </Pressable>
           </View>
@@ -1030,12 +1031,12 @@ export function PlayerPage({
         {/* 锁屏按钮（右边缘） */}
         {controlsVisible && !locked && !error ? (
           <Pressable style={styles.lockBtn} onPress={lockPlayer} accessibilityLabel={t("lockBtn")}>
-            <Text style={styles.lockBtnText}>🔒</Text>
+            <Feather name="lock" size={17} color={C.textOnMedia} />
           </Pressable>
         ) : null}
         {locked ? (
           <View pointerEvents="none" style={styles.lockedBadge}>
-            <Text style={styles.lockBtnText}>🔒</Text>
+            <Feather name="lock" size={17} color={C.textOnMedia} />
           </View>
         ) : null}
 
@@ -1060,16 +1061,16 @@ export function PlayerPage({
             ) : null}
             <View style={styles.controls} pointerEvents="box-none">
               <Pressable style={styles.ctlBtn} onPress={togglePlay} accessibilityLabel={isPlaying ? t("pause") : t("play")}>
-                <Text style={styles.ctlText}>{isPlaying ? "⏸" : "▶"}</Text>
+                <Feather name={isPlaying ? "pause" : "play"} size={21} color={C.textOnMedia} />
               </Pressable>
               {isDrama ? (
                 <Pressable style={styles.ctlBtn} onPress={playPrevEpisode} accessibilityLabel={t("prevEp")} disabled={selectedEpisode <= 1}>
-                  <Text style={[styles.ctlText, selectedEpisode <= 1 ? styles.ctlDisabled : null]}>⏮</Text>
+                  <Feather name="skip-back" size={20} color={C.textOnMedia} style={selectedEpisode <= 1 ? styles.ctlDisabled : null} />
                 </Pressable>
               ) : null}
               {isDrama ? (
                 <Pressable style={styles.ctlBtn} onPress={() => playNextEpisode()} accessibilityLabel={t("nextEp")} disabled={selectedEpisode >= (item.episodes || 1)}>
-                  <Text style={[styles.ctlText, selectedEpisode >= (item.episodes || 1) ? styles.ctlDisabled : null]}>⏭</Text>
+                  <Feather name="skip-forward" size={20} color={C.textOnMedia} style={selectedEpisode >= (item.episodes || 1) ? styles.ctlDisabled : null} />
                 </Pressable>
               ) : null}
               <View style={styles.ctlSpacer} />
@@ -1091,12 +1092,12 @@ export function PlayerPage({
                   }}
                   accessibilityLabel={t("episodes")}
                 >
-                  <Text style={styles.ctlText}>☰</Text>
+                  <Feather name="list" size={20} color={C.textOnMedia} />
                 </Pressable>
               ) : null}
               {!isLive ? (
                 <Pressable style={styles.ctlBtn} onPress={() => setSheet("sources")} accessibilityLabel={t("sourcesBtn")}>
-                  <Text style={styles.ctlText}>⇄</Text>
+                  <Feather name="repeat" size={19} color={C.textOnMedia} />
                 </Pressable>
               ) : null}
               <Pressable
@@ -1111,7 +1112,7 @@ export function PlayerPage({
                   }
                 }}
               >
-                <Text style={styles.ctlText}>{fullscreen ? "⤡" : "⛶"}</Text>
+                <Feather name={fullscreen ? "minimize" : "maximize"} size={19} color={C.textOnMedia} />
               </Pressable>
             </View>
           </View>
@@ -1128,7 +1129,7 @@ export function PlayerPage({
         </Text>
         {!isLive && enabledCount >= 1 ? (
           <View style={styles.sourceCard}>
-            <Text style={styles.sourceIcon}>▦</Text>
+            <Feather name="grid" size={18} color={C.purpleBright} />
             <View style={styles.sourceMain}>
               <Text style={styles.sourceName} numberOfLines={1}>
                 {item.cmsSourceName || videoSources.find((s) => s.api === item.cmsSourceApi)?.name || t("localRecord")}
@@ -1139,7 +1140,7 @@ export function PlayerPage({
             </View>
             {enabledCount > 1 ? (
               <Pressable style={styles.sourceSwitch} onPress={() => setSheet("sources")}>
-                <Text style={styles.sourceSwitchText}>⇄ {t("switchResource")}</Text>
+                <Feather name="repeat" size={13} color={C.onPurple} /><Text style={styles.sourceSwitchText}>{t("switchResource")}</Text>
               </Pressable>
             ) : null}
           </View>
@@ -1231,7 +1232,7 @@ export function PlayerPage({
               accessibilityLabel={q === "AUTO" ? t("qualityAuto") : q}
             >
               <Text style={[styles.sheetOptionText, !available ? styles.sheetOptionTextDisabled : null]}>{q === "AUTO" ? t("qualityAuto") : q}</Text>
-              {effectiveQuality === q ? <Text style={styles.sheetCheck}>✓</Text> : null}
+              {effectiveQuality === q ? <Feather name="check" size={17} color={C.purpleBright} /> : null}
             </Pressable>
           );
         })}
@@ -1248,7 +1249,7 @@ export function PlayerPage({
             accessibilityLabel={formatSpeedLabel(s)}
           >
             <Text style={styles.sheetOptionText}>{formatSpeedLabel(s)}</Text>
-            {prefs.speed === s ? <Text style={styles.sheetCheck}>✓</Text> : null}
+            {prefs.speed === s ? <Feather name="check" size={17} color={C.purpleBright} /> : null}
           </Pressable>
         ))}
       </Sheet>
@@ -1284,7 +1285,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     overflow: "hidden",
   },
   centerMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
-  nextBigBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 28, paddingVertical: 14, minHeight: 52, justifyContent: "center" },
+  nextBigBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 28, paddingVertical: 14, minHeight: 52, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 6 },
   nextBigText: { color: C.onPurple, fontSize: 16, fontWeight: "700" },
   hudWrap: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
   hudPill: { backgroundColor: "rgba(0,0,0,0.65)", borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
@@ -1323,7 +1324,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   errorTitle: { color: C.textOnMedia, fontSize: 17, fontWeight: "700" },
   errorDesc: { color: C.textOnMedia2, fontSize: 13, marginTop: 8, textAlign: "center" },
   errorActions: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 16, justifyContent: "center" },
-  errorBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center" },
+  errorBtn: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 6 },
   errorBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   errorGhost: { borderWidth: 1, borderColor: C.textOnMedia2, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center" },
   errorGhostText: { color: C.textOnMedia2, fontSize: 14 },
@@ -1399,7 +1400,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   sourceMain: { flex: 1 },
   sourceName: { color: C.text, fontSize: 14, fontWeight: "600" },
   sourceSub: { color: C.muted, fontSize: 12, marginTop: 2 },
-  sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8, minHeight: 36, justifyContent: "center" },
+  sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8, minHeight: 36, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   sourceSwitchText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   synopsis: { marginTop: 14 },
   synopsisText: { color: C.text2, fontSize: 14, lineHeight: 21 },

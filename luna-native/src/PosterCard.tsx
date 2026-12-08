@@ -4,7 +4,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Image, Pressable, StyleSheet, Text, View } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import { Feather, Ionicons } from "@expo/vector-icons";
 import type { VideoItem } from "./data";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
@@ -79,7 +79,7 @@ export function PosterCard({
           </>
         ) : (
           <View style={[styles.poster, styles.posterFallback]}>
-            <Text style={styles.posterFallbackText}>▶</Text>
+            <Feather name="play" size={22} color={C.muted} />
           </View>
         )}
         {onToggleWatchlist ? (

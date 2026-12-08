@@ -4,6 +4,7 @@
 
 import { useMemo, useState } from "react";
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Feather } from "@expo/vector-icons";
 import { displayTimeLeft, type VideoItem } from "./data";
 import { Sheet } from "./Sheet";
 import type { AppCtx } from "./ctx";
@@ -106,7 +107,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
             opts.onDelete?.();
           }}
         >
-          <Text style={styles.iconBtnText}>🗑</Text>
+          <Feather name="trash-2" size={18} color={C.text2} />
         </Pressable>
       ) : null}
       {opts.showPlay ? (
@@ -118,7 +119,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
             playItemWithDetail(item, opts.resumeEp || 1);
           }}
         >
-          <Text style={styles.playBtnText}>▶</Text>
+          <Feather name="play" size={16} color={C.onPurple} />
         </Pressable>
       ) : null}
     </Pressable>
@@ -126,7 +127,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
 
   const emptyView = (icon: string, title: string, desc: string, showGoHome = false) => (
     <View style={styles.empty}>
-      <Text style={styles.emptyIcon}>{icon}</Text>
+      <Feather name={icon as any} size={38} color={C.muted} />
       <Text style={styles.emptyTitle}>{title}</Text>
       <Text style={styles.emptyDesc}>{desc}</Text>
       {showGoHome ? (
@@ -150,7 +151,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
         <Text style={styles.pageTitle}>{t("hubTitle")}</Text>
         <View style={styles.headRight}>
           <Pressable style={styles.bellBtn} accessibilityLabel={t("notifications")} onPress={ctx.openNotifications}>
-            <Text style={styles.bellText}>🔔</Text>
+            <Feather name="bell" size={20} color={C.text2} />
             {ctx.unreadNotice && ctx.noticeCount > 0 ? <View style={styles.bellDot} /> : null}
           </Pressable>
           {hubTab === "watchlist" && sortedWatchlistItems.length > 0 ? (
@@ -193,7 +194,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
       <ScrollView style={styles.flex} contentContainerStyle={styles.listContent}>
         {hubTab === "watchlist" ? (
           sortedWatchlistItems.length === 0 ? (
-            emptyView("🔖", t("watchlistEmpty"), t("watchlistEmptyHint"), true)
+            emptyView("bookmark", t("watchlistEmpty"), t("watchlistEmptyHint"), true)
           ) : editMode ? (
             <>
               {sortedWatchlistItems.map((item) => {
@@ -207,7 +208,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                     accessibilityLabel={item.title}
                     onPress={() => setSelected((prev) => (prev.includes(item.id) ? prev.filter((x) => x !== item.id) : [...prev, item.id]))}
                   >
-                    <View style={[styles.check, checked ? styles.checkOn : null]}>{checked ? <Text style={styles.checkText}>✓</Text> : null}</View>
+                    <View style={[styles.check, checked ? styles.checkOn : null]}>{checked ? <Feather name="check" size={14} color={C.onPurple} /> : null}</View>
                     <View style={styles.thumb}>
                       {item.poster ? (
                         <Image source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }} style={styles.thumbImg} />
@@ -256,14 +257,14 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
               })}
               {sortedWatchlistItems.length <= 2 ? (
                 <Pressable style={styles.discover} accessibilityLabel={t("goDiscover")} onPress={goHome}>
-                  <Text style={styles.discoverText}>{t("goDiscover")} ›</Text>
+                  <Text style={styles.discoverText}>{t("goDiscover")}</Text><Feather name="chevron-right" size={15} color={C.purpleBright} />
                 </Pressable>
               ) : null}
             </>
           )
         ) : hubTab === "continue" ? (
           unfinishedWatching.length === 0 ? (
-            emptyView("🕐", t("noRecordTitle"), t("noRecordHint"))
+            emptyView("clock", t("noRecordTitle"), t("noRecordHint"))
           ) : (
             unfinishedWatching.map((item) =>
               hubRow(item, {
@@ -278,7 +279,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
             )
           )
         ) : watchHistory.length === 0 ? (
-          emptyView("↺", t("noRecordTitle"), t("noRecordHint"))
+          emptyView("rotate-ccw", t("noRecordTitle"), t("noRecordHint"))
         ) : (
           historyGroups.map((g) => (
             <View key={g.label}>

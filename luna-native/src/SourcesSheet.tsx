@@ -3,6 +3,7 @@
 
 import { useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Feather } from "@expo/vector-icons";
 import type { VideoSource } from "./data";
 import type { ProbeResult } from "./probe";
 import { useThemeTokens, type ThemeTokens } from "./theme";
@@ -38,7 +39,7 @@ export function SourcesSheetBody({
       <View style={styles.head}>
         <Text style={styles.count}>{tf("srcCount", { v0: ordered.length })}</Text>
         <Pressable onPress={onRetest} accessibilityLabel={t("retest")} style={styles.retestBtn}>
-          <Text style={styles.retestText}>↻ {t("retest")}</Text>
+          <Feather name="refresh-cw" size={13} color={C.purpleBright} /><Text style={styles.retestText}>{t("retest")}</Text>
         </Pressable>
       </View>
       {ordered.map((s) => {
@@ -86,7 +87,7 @@ const makeStyles = (C: ThemeTokens) =>
   StyleSheet.create({
   head: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 6 },
   count: { color: C.muted, fontSize: 13 },
-  retestBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 32, justifyContent: "center" },
+  retestBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 32, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 4 },
   retestText: { color: C.purpleBright, fontSize: 13 },
   row: {
     flexDirection: "row",

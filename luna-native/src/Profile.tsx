@@ -4,6 +4,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { Feather } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DEFAULT_DOUBAN_ENDPOINT, fetchWithTimeout, hashLockPassword } from "./data";
 import { tagLabel, type LangSetting } from "./i18n";
@@ -38,12 +39,12 @@ export function SubpageShell({
     <View style={styles.subpageLayer}>
       <View style={[styles.subpageHead, { paddingTop: insets.top + 8 }]}>
         <Pressable style={styles.backBtn} onPress={onBack} accessibilityLabel={backLabel}>
-          <Text style={styles.backText}>←</Text>
+          <Feather name="arrow-left" size={21} color={C.text} />
         </Pressable>
         <Text style={styles.subpageTitle}>{title}</Text>
         {onAdd ? (
           <Pressable style={styles.backBtn} onPress={onAdd} accessibilityLabel={addLabel}>
-            <Text style={styles.addText}>＋</Text>
+            <Feather name="plus" size={20} color={C.text2} />
           </Pressable>
         ) : (
           <View style={styles.backBtn} />
@@ -96,7 +97,7 @@ export function RadioRow({ label, checked, onPress }: { label: string; checked: 
   return (
     <Pressable style={styles.radioRow} accessibilityRole="radio" accessibilityState={{ checked }} accessibilityLabel={label} onPress={onPress}>
       <Text style={styles.radioLabel}>{label}</Text>
-      {checked ? <Text style={styles.radioCheck}>✓</Text> : null}
+      {checked ? <Feather name="check" size={14} color={C.onPurple} /> : null}
     </Pressable>
   );
 }
@@ -106,10 +107,10 @@ function MenuRow({ icon, label, badge, onPress }: { icon: string; label: string;
   const styles = useMemo(() => makeStyles(C), [C]);
   return (
     <Pressable style={styles.menuRow} accessibilityLabel={label} onPress={onPress}>
-      <Text style={styles.menuIcon}>{icon}</Text>
+      <Feather name={icon as any} size={18} color={C.purpleBright} style={styles.menuIcon} />
       <Text style={styles.menuLabel}>{label}</Text>
       {badge ? <Text style={styles.menuBadge}>{badge}</Text> : null}
-      <Text style={styles.menuArrow}>›</Text>
+      <Feather name="chevron-right" size={17} color={C.muted} />
     </Pressable>
   );
 }
@@ -126,7 +127,7 @@ export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: 
       <View style={styles.profileHead}>
         <Text style={styles.profileTitle}>{t("profileTitle")}</Text>
         <Pressable style={styles.bellBtn} accessibilityLabel={t("notifications")} onPress={ctx.openNotifications}>
-          <Text style={styles.bellText}>🔔</Text>
+          <Feather name="bell" size={20} color={C.text2} />
           {ctx.unreadNotice && ctx.noticeCount > 0 ? <View style={styles.bellDot} /> : null}
         </Pressable>
       </View>
@@ -153,19 +154,19 @@ export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: 
       </View>
       <Text style={styles.profileSection}>{t("sectionCommon")}</Text>
       <View style={styles.menuCard}>
-        <MenuRow icon="▶" label={t("menuPlayback")} onPress={() => onOpenPage("playback")} />
-        <MenuRow icon="⚙" label={t("menuRecommend")} onPress={() => onOpenPage("recommend")} />
-        <MenuRow icon="🌐" label={t("menuLanguage")} badge={langBadge} onPress={() => onOpenPage("language")} />
-        <MenuRow icon="📡" label={t("menuLive")} badge={`${liveSources.filter((s) => s.enabled).length}/${liveSources.length}`} onPress={() => onOpenPage("liveSource")} />
-        <MenuRow icon="🎬" label={t("menuVideo")} badge={`${videoSources.filter((s) => s.enabled).length}/${videoSources.length}`} onPress={() => onOpenPage("videoSource")} />
-        <MenuRow icon="🗂" label={t("menuTvbox")} badge={tf("badgeTvbox", { v0: tvboxSubs.length })} onPress={() => onOpenPage("tvbox")} />
+        <MenuRow icon="play" label={t("menuPlayback")} onPress={() => onOpenPage("playback")} />
+        <MenuRow icon="settings" label={t("menuRecommend")} onPress={() => onOpenPage("recommend")} />
+        <MenuRow icon="globe" label={t("menuLanguage")} badge={langBadge} onPress={() => onOpenPage("language")} />
+        <MenuRow icon="radio" label={t("menuLive")} badge={`${liveSources.filter((s) => s.enabled).length}/${liveSources.length}`} onPress={() => onOpenPage("liveSource")} />
+        <MenuRow icon="film" label={t("menuVideo")} badge={`${videoSources.filter((s) => s.enabled).length}/${videoSources.length}`} onPress={() => onOpenPage("videoSource")} />
+        <MenuRow icon="folder" label={t("menuTvbox")} badge={tf("badgeTvbox", { v0: tvboxSubs.length })} onPress={() => onOpenPage("tvbox")} />
       </View>
       <Text style={styles.profileSection}>{t("sectionSystem")}</Text>
       <View style={styles.menuCard}>
-        <MenuRow icon="🔒" label={t("menuLock")} badge={lockHash ? t("enabledOn") : t("enabledOff")} onPress={() => onOpenPage("lock")} />
-        <MenuRow icon="🌐" label={t("menuNetwork")} badge={networkBadge} onPress={() => onOpenPage("network")} />
-        <MenuRow icon="📄" label={t("menuData")} onPress={() => onOpenPage("data")} />
-        <MenuRow icon="ℹ" label={t("menuAbout")} badge={`Luna ${APP_VERSION}`} onPress={() => onOpenPage("about")} />
+        <MenuRow icon="lock" label={t("menuLock")} badge={lockHash ? t("enabledOn") : t("enabledOff")} onPress={() => onOpenPage("lock")} />
+        <MenuRow icon="wifi" label={t("menuNetwork")} badge={networkBadge} onPress={() => onOpenPage("network")} />
+        <MenuRow icon="file-text" label={t("menuData")} onPress={() => onOpenPage("data")} />
+        <MenuRow icon="info" label={t("menuAbout")} badge={`Luna ${APP_VERSION}`} onPress={() => onOpenPage("about")} />
       </View>
     </ScrollView>
   );
@@ -357,7 +358,7 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
             <View key={tag} style={styles.tagChip}>
               <Text style={styles.tagChipText} numberOfLines={1}>{tagLabel(lang, tag)}</Text>
               <Pressable style={styles.tagDel} accessibilityLabel={tf("deleteTagAria", { v0: tag })} onPress={() => removeTag(tag)}>
-                <Text style={styles.tagDelText}>✕</Text>
+                <Feather name="x" size={13} color={C.muted} />
               </Pressable>
             </View>
           ))}
@@ -501,7 +502,7 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
       <View style={styles.card}>
         {lockHash ? (
           <>
-            <MenuRow icon="🔒" label={t("changePassword")} onPress={() => openModal("change")} />
+            <MenuRow icon="lock" label={t("changePassword")} onPress={() => openModal("change")} />
             <MenuRow
               icon="🔓"
               label={t("turnOffLock")}
@@ -512,7 +513,7 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
             />
           </>
         ) : (
-          <MenuRow icon="🔒" label={t("setPwdTitle")} onPress={() => openModal("set")} />
+          <MenuRow icon="lock" label={t("setPwdTitle")} onPress={() => openModal("set")} />
         )}
       </View>
 
@@ -635,7 +636,7 @@ export function AboutPage({ ctx }: { ctx: AppCtx }) {
     <View>
       <View style={styles.aboutCard}>
         <View style={styles.aboutMark}>
-          <Text style={styles.aboutMarkText}>▶</Text>
+          <Feather name="play" size={26} color={C.onPurple} />
         </View>
         <Text style={styles.aboutName}>
           Luna <Text style={{ color: C.blue }}>TV</Text>
@@ -651,9 +652,9 @@ export function AboutPage({ ctx }: { ctx: AppCtx }) {
           <Text style={styles.infoLabel}>{t("author")}</Text>
           <Text style={styles.infoValue}>Lu</Text>
         </View>
-        <MenuRow icon="↗" label={t("githubRepo")} badge="aimlueexi/luna-app" onPress={() => void Linking.openURL("https://github.com/aimlueexi/luna-app")} />
-        <MenuRow icon="↻" label={checking ? t("checkingUpdate") : t("checkUpdate")} onPress={() => void checkForUpdate()} />
-        <MenuRow icon="📖" label={t("privacyServiceTitle")} onPress={() => setShowPolicy(true)} />
+        <MenuRow icon="external-link" label={t("githubRepo")} badge="aimlueexi/luna-app" onPress={() => void Linking.openURL("https://github.com/aimlueexi/luna-app")} />
+        <MenuRow icon="refresh-cw" label={checking ? t("checkingUpdate") : t("checkUpdate")} onPress={() => void checkForUpdate()} />
+        <MenuRow icon="book-open" label={t("privacyServiceTitle")} onPress={() => setShowPolicy(true)} />
       </View>
       <Sheet visible={showPolicy} title={t("privacyServiceTitle")} closeLabel={t("close")} onClose={() => setShowPolicy(false)}>
         <Text style={styles.policyText}>{t("disclaimerP1")}</Text>
@@ -689,7 +690,7 @@ const makeStyles = (C: ThemeTokens) =>
   profileSection: { color: C.muted, fontSize: 13, marginTop: 18, marginBottom: 8 },
   menuCard: { backgroundColor: C.surface, borderRadius: 14, overflow: "hidden" },
   menuRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 14, minHeight: 52, gap: 10 },
-  menuIcon: { fontSize: 16, width: 24, textAlign: "center" },
+  menuIcon: { width: 24, textAlign: "center" },
   menuLabel: { color: C.text, fontSize: 15, flex: 1 },
   menuBadge: { color: C.muted, fontSize: 12 },
   menuArrow: { color: C.muted, fontSize: 18 },
