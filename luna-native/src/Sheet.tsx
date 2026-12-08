@@ -3,7 +3,7 @@
 // 详情/播放器的资源、画质、倍速、选集抽屉共用。
 
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
-import { Animated, BackHandler, Modal, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Animated, BackHandler, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
 export function Sheet({
@@ -56,6 +56,7 @@ export function Sheet({
   ).current;
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : undefined}>
       <View style={styles.wrap}>
         <Pressable style={styles.shade} onPress={onClose} accessibilityLabel={closeLabel} />
         <Animated.View style={[styles.card, { transform: [{ translateY }] }]}>
@@ -68,17 +69,19 @@ export function Sheet({
               </Pressable>
             </View>
           </View>
-          <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
+          <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled">
             {children}
           </ScrollView>
         </Animated.View>
       </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
 
 const makeStyles = (C: ThemeTokens) =>
   StyleSheet.create({
+  flex: { flex: 1 },
   wrap: { flex: 1, justifyContent: "flex-end" },
   shade: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.shade },
   card: {
@@ -98,7 +101,7 @@ const makeStyles = (C: ThemeTokens) =>
     paddingBottom: 8,
   },
   title: { color: C.text, fontSize: 16, fontWeight: "700" },
-  closeBtn: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
+  closeBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   closeText: { color: C.muted, fontSize: 15 },
   body: { paddingHorizontal: 16 },
   bodyContent: { paddingBottom: 8 },

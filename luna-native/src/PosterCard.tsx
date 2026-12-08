@@ -100,7 +100,7 @@ export function PosterCard({
           </View>
         ) : null}
         {onPlayPress ? (
-          <Pressable style={styles.playBadge} hitSlop={6} accessibilityLabel={playLabel} onPress={onPlayPress}>
+          <Pressable style={styles.playBadge} hitSlop={8} accessibilityLabel={playLabel} onPress={onPlayPress}>
             <Ionicons name="play" size={14} color="#fff" />
           </Pressable>
         ) : null}
@@ -145,7 +145,7 @@ const makeStyles = (C: ThemeTokens) =>
     position: "absolute",
     left: 6,
     top: 6,
-    maxWidth: "75%",
+    maxWidth: "60%",
     backgroundColor: "rgba(0,0,0,0.55)",
     borderRadius: 999,
     paddingHorizontal: 7,

@@ -1900,7 +1900,7 @@ function AppContent() {
         <ProfileHome ctx={ctx} onOpenPage={setProfilePage} />
       )}
 
-      <View style={styles.tabBar}>
+      <View style={[styles.tabBar, { paddingBottom: insets.bottom + 4 }]}>
         {tabs.map((x) => (
           <Pressable
             key={x.id}
@@ -2100,7 +2100,7 @@ function AppContent() {
       </Sheet>
 
       {toast ? (
-        <View style={styles.toast}>
+        <View style={[styles.toast, { bottom: insets.bottom + 76 }]}>
           <View style={[styles.toastDot, toastKind === "success" ? styles.toastDotOk : toastKind === "error" ? styles.toastDotErr : styles.toastDotInfo]} />
           <Text style={styles.toastText}>{toast}</Text>
         </View>
@@ -2338,7 +2338,7 @@ const makeStyles = (C: ThemeTokens) =>
   bellBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   bellText: { fontSize: 18 },
   bellDot: { position: "absolute", top: 8, right: 9, width: 9, height: 9, borderRadius: 5, backgroundColor: C.red },
-  textInputFull: { backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10 },
+  textInputFull: { backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10, minHeight: 44 },
   noticeRow: { flexDirection: "row", alignItems: "center", paddingVertical: 12, gap: 8 },
   noticeText: { color: C.text2, fontSize: 14, flex: 1 },
   noticeMain: { flex: 1 },
@@ -2401,7 +2401,7 @@ const makeStyles = (C: ThemeTokens) =>
   chipActive: { backgroundColor: C.selected },
   chipText: { color: C.text2, fontSize: 13 },
   chipTextActive: { color: C.selectedText },
-  liveCard: { width: 112, height: 84, borderRadius: 10, backgroundColor: C.surface2, padding: 8, justifyContent: "space-between" },
+  liveCard: { width: 112, height: 84, borderRadius: 10, backgroundColor: C.surface2, padding: 8, justifyContent: "space-between", overflow: "hidden" },
   liveLogo: { width: "100%", height: 44, resizeMode: "contain" },
   liveName: { color: C.text, fontSize: 14, fontWeight: "600" },
   liveDotRow: { flexDirection: "row", alignItems: "center", gap: 4 },
@@ -2463,7 +2463,7 @@ const makeStyles = (C: ThemeTokens) =>
   tabLabel: { color: C.muted, fontSize: 11, marginTop: 2 },
   tabLabelActive: { color: C.tabActive },
   tabActive: { color: C.tabActive },
-  viewAllBtn: { paddingHorizontal: 4 },
+  viewAllBtn: { paddingHorizontal: 8, minHeight: 44, justifyContent: "center" },
   viewAllText: { color: C.muted, fontSize: 12 },
   placeholderWrap: { alignItems: "center", justifyContent: "center" },
   placeholderText: { color: C.muted, fontSize: 16 },
@@ -2481,7 +2481,7 @@ const makeStyles = (C: ThemeTokens) =>
     justifyContent: "center",
     gap: 8,
   },
-  toastText: { color: C.toastText, fontSize: 13 },
+  toastText: { color: C.toastText, fontSize: 13, flexShrink: 1 },
   toastDot: { width: 8, height: 8, borderRadius: 4 },
   toastDotOk: { backgroundColor: "#34D399" },
   toastDotErr: { backgroundColor: "#F87171" },
@@ -2492,7 +2492,7 @@ const makeStyles = (C: ThemeTokens) =>
   modalBody: { marginBottom: 8 },
   modalText: { color: C.text2, fontSize: 13, lineHeight: 20, marginBottom: 8 },
   modalActions: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 8 },
-  modalExit: { color: C.muted, fontSize: 14, padding: 8 },
+  modalExit: { color: C.muted, fontSize: 14, paddingHorizontal: 12, paddingVertical: 14 },
   // ---- 分类页 ----
   categoryContent: { paddingBottom: 24 },
   categoryHead: {
@@ -2550,15 +2550,15 @@ const makeStyles = (C: ThemeTokens) =>
   },
   searchFieldIcon: { color: C.muted, fontSize: 15, marginRight: 6 },
   searchInput: { flex: 1, color: C.text, fontSize: 15, paddingVertical: 10 },
-  searchClearX: { width: 32, height: 32, alignItems: "center", justifyContent: "center" },
+  searchClearX: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   searchClearXText: { color: C.muted, fontSize: 13 },
   searchPanel: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 24 },
   searchPanelSection: { marginBottom: 20 },
   searchPanelHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   searchPanelTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
-  searchClearBtn: { color: C.muted, fontSize: 13 },
+  searchClearBtn: { color: C.muted, fontSize: 13, paddingVertical: 12, paddingHorizontal: 8 },
   searchChipWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  searchChip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7 },
+  searchChip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 10, maxWidth: "88%", minHeight: 40, justifyContent: "center" },
   searchChipHistory: {
     flexDirection: "row",
     alignItems: "center",
@@ -2570,7 +2570,7 @@ const makeStyles = (C: ThemeTokens) =>
   },
   searchChipText: { color: C.text2, fontSize: 13 },
   searchChipTime: { color: C.muted, fontSize: 11 },
-  searchChipDel: { width: 28, height: 28, alignItems: "center", justifyContent: "center" },
+  searchChipDel: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
   searchChipDelText: { color: C.muted, fontSize: 11 },
   searchResultsContent: { paddingBottom: 24 },
   searchResultsHead: {

@@ -3,7 +3,8 @@
 // 已定决策：广告过滤原生端不做，推荐页不设开关（adFilter/filterRules 只在数据层保留兼容）。
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Linking, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DEFAULT_DOUBAN_ENDPOINT, fetchWithTimeout, hashLockPassword } from "./data";
 import { tagLabel, type LangSetting } from "./i18n";
 import { APP_VERSION } from "./storage";
@@ -31,10 +32,11 @@ export function SubpageShell({
   children: ReactNode;
 }) {
   const C = useThemeTokens();
+  const insets = useSafeAreaInsets();
   const styles = useMemo(() => makeStyles(C), [C]);
   return (
     <View style={styles.subpageLayer}>
-      <View style={styles.subpageHead}>
+      <View style={[styles.subpageHead, { paddingTop: insets.top + 8 }]}>
         <Pressable style={styles.backBtn} onPress={onBack} accessibilityLabel={backLabel}>
           <Text style={styles.backText}>←</Text>
         </Pressable>
@@ -47,9 +49,11 @@ export function SubpageShell({
           <View style={styles.backBtn} />
         )}
       </View>
-      <ScrollView style={styles.flex} contentContainerStyle={styles.subpageContent} keyboardShouldPersistTaps="handled">
-        {children}
-      </ScrollView>
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <ScrollView style={styles.flex} contentContainerStyle={styles.subpageContent} keyboardShouldPersistTaps="handled">
+          {children}
+        </ScrollView>
+      </KeyboardAvoidingView>
     </View>
   );
 }
@@ -351,7 +355,7 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
         <View style={styles.tagWrap}>
           {currentTags.map((tag) => (
             <View key={tag} style={styles.tagChip}>
-              <Text style={styles.tagChipText}>{tagLabel(lang, tag)}</Text>
+              <Text style={styles.tagChipText} numberOfLines={1}>{tagLabel(lang, tag)}</Text>
               <Pressable style={styles.tagDel} accessibilityLabel={tf("deleteTagAria", { v0: tag })} onPress={() => removeTag(tag)}>
                 <Text style={styles.tagDelText}>✕</Text>
               </Pressable>
@@ -664,7 +668,7 @@ const makeStyles = (C: ThemeTokens) =>
   StyleSheet.create({
   flex: { flex: 1 },
   subpageLayer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.bg, zIndex: 30 },
-  subpageHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 8, paddingTop: 8, paddingBottom: 4 },
+  subpageHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 8, paddingBottom: 4 },
   backBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   backText: { color: C.text, fontSize: 20 },
   addText: { color: C.text, fontSize: 22 },
@@ -702,8 +706,8 @@ const makeStyles = (C: ThemeTokens) =>
   radioLabel: { color: C.text, fontSize: 15 },
   radioCheck: { color: C.purpleBright, fontSize: 16, fontWeight: "700" },
   fieldRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 10 },
-  textInput: { flex: 1, backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10 },
-  textInputFull: { backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10 },
+  textInput: { flex: 1, backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, minHeight: 44 },
+  textInputFull: { backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10, minHeight: 44 },
   fieldBtn: { backgroundColor: C.purple, borderRadius: 10, paddingHorizontal: 16, paddingVertical: 11, minHeight: 44, justifyContent: "center" },
   fieldBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   recentList: { marginTop: 12 },
@@ -716,9 +720,9 @@ const makeStyles = (C: ThemeTokens) =>
   segBtnText: { color: C.text2, fontSize: 13 },
   segBtnTextOn: { color: C.selectedText },
   tagWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  tagChip: { flexDirection: "row", alignItems: "center", backgroundColor: C.surface2, borderRadius: 999, paddingLeft: 10, paddingRight: 4, paddingVertical: 4 },
-  tagChipText: { color: C.text2, fontSize: 13 },
-  tagDel: { width: 26, height: 26, alignItems: "center", justifyContent: "center" },
+  tagChip: { flexDirection: "row", alignItems: "center", backgroundColor: C.surface2, borderRadius: 999, paddingLeft: 10, paddingRight: 4, paddingVertical: 4, maxWidth: "88%" },
+  tagChipText: { color: C.text2, fontSize: 13, flexShrink: 1 },
+  tagDel: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
   tagDelText: { color: C.muted, fontSize: 11 },
   qosStats: { paddingHorizontal: 14, paddingBottom: 12 },
   qosLine: { color: C.text2, fontSize: 13, marginTop: 4 },

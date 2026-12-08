@@ -181,7 +181,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
               setSelected([]);
             }}
           >
-            <Text style={[styles.tabText, hubTab === tb.id ? styles.tabTextActive : null]}>{tb.label}</Text>
+            <Text style={[styles.tabText, hubTab === tb.id ? styles.tabTextActive : null]} numberOfLines={1}>{tb.label}</Text>
           </Pressable>
         ))}
       </View>
@@ -336,7 +336,7 @@ const makeStyles = (C: ThemeTokens) =>
   editBtn: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8 },
   editBtnText: { color: C.purpleBright, fontSize: 14 },
   tabs: { flexDirection: "row", paddingHorizontal: 16, gap: 8, marginTop: 6 },
-  tab: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
+  tab: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 10, minHeight: 40, justifyContent: "center", flexShrink: 1 },
   tabActive: { backgroundColor: C.selected },
   tabText: { color: C.text2, fontSize: 13 },
   tabTextActive: { color: C.selectedText },

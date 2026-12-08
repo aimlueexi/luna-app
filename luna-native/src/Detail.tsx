@@ -4,6 +4,7 @@
 // 移植自 luna-prototype 详情层。
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Animated, Image, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
 import { displayTimeLeft, episodeRangeLabel, getEpisodePage, type VideoItem, type VideoSource } from "./data";
 import { catLabel, type LangCode } from "./i18n";
@@ -66,7 +67,8 @@ export function DetailPage({
   onOpenRelated: (item: VideoItem) => void;
 }) {
   const C = useThemeTokens();
-  const styles = useMemo(() => makeStyles(C), [C]);
+  const insets = useSafeAreaInsets();
+  const styles = useMemo(() => makeStyles(C, insets), [C, insets]);
   const [descExpanded, setDescExpanded] = useState(false);
   const [sourceSheet, setSourceSheet] = useState(false);
   const [episodePage, setEpisodePage] = useState(0);
@@ -168,7 +170,7 @@ export function DetailPage({
               </View>
               {item.rating ? <Text style={styles.rating}>★ {item.rating}</Text> : null}
             </View>
-            <Text style={styles.title}>{item.title}</Text>
+            <Text style={styles.title} numberOfLines={2}>{item.title}</Text>
             <Text style={styles.meta}>
               {[item.year, ...((item.genre || []) as string[]), item.director, item.area, item.lang].filter(Boolean).join(" · ")}
             </Text>
@@ -227,7 +229,7 @@ export function DetailPage({
               <View style={styles.castWrap}>
                 {(item.cast as string[]).map((name) => (
                   <Pressable key={name} style={styles.castChip} onPress={() => onCastSearch(name)} accessibilityLabel={name}>
-                    <Text style={styles.castChipText}>{name}</Text>
+                    <Text style={styles.castChipText} numberOfLines={1}>{name}</Text>
                   </Pressable>
                 ))}
               </View>
@@ -346,7 +348,7 @@ export function DetailPage({
   );
 }
 
-const makeStyles = (C: ThemeTokens) =>
+const makeStyles = (C: ThemeTokens, insets: { top: number }) =>
   StyleSheet.create({
   layer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.bg, zIndex: 20 },
   flex: { flex: 1 },
@@ -361,7 +363,8 @@ const makeStyles = (C: ThemeTokens) =>
     alignItems: "center",
     backgroundColor: C.miniBarBg,
     paddingHorizontal: 8,
-    paddingVertical: 6,
+    paddingTop: insets.top + 6,
+    paddingBottom: 6,
   },
   miniBack: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
   miniBackText: { color: C.text, fontSize: 20 },
@@ -373,7 +376,7 @@ const makeStyles = (C: ThemeTokens) =>
   backdropShade: { position: "absolute", left: 0, right: 0, bottom: 0, top: 0, backgroundColor: "rgba(11,15,42,0.35)" },
   backBtn: {
     position: "absolute",
-    top: 8,
+    top: insets.top + 8,
     left: 8,
     width: 40,
     height: 40,
@@ -409,7 +412,7 @@ const makeStyles = (C: ThemeTokens) =>
   section: { marginTop: 18 },
   sectionTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
   castWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  castChip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7 },
+  castChip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 10, minHeight: 40, justifyContent: "center", maxWidth: 160 },
   castChipText: { color: C.text2, fontSize: 13 },
   sourceCard: {
     flexDirection: "row",
@@ -428,7 +431,7 @@ const makeStyles = (C: ThemeTokens) =>
   sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8, minHeight: 36, justifyContent: "center" },
   sourceSwitchText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   episodesHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  epOrderBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 32, justifyContent: "center" },
+  epOrderBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 44, justifyContent: "center" },
   epOrderText: { color: C.purpleBright, fontSize: 13 },
   loadingText: { color: C.muted, fontSize: 14, marginTop: 8 },
   rangeRow: { gap: 8, flexDirection: "row", marginBottom: 10 },

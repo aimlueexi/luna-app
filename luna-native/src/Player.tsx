@@ -107,7 +107,7 @@ export function PlayerPage({
 }) {
   const C = useThemeTokens();
   const insets = useSafeAreaInsets();
-  const styles = useMemo(() => makeStyles(C, 6 + insets.top), [C, insets.top]);
+  const styles = useMemo(() => makeStyles(C, 6 + insets.top, insets.bottom + 6), [C, insets.top, insets.bottom]);
   const player = useVideoPlayer(null, (p: any) => {
     p.timeUpdateEventInterval = 0.5;
   });
@@ -863,7 +863,7 @@ export function PlayerPage({
 
         {/* 外挂字幕覆盖层：控制栏可见时上移到控制行上方，控制栏隐藏时回到底部默认位置 */}
         {activeCue ? (
-          <View pointerEvents="none" style={[styles.subtitleWrap, { bottom: showUi ? 150 : 64 }]}>
+          <View pointerEvents="none" style={[styles.subtitleWrap, { bottom: showUi ? 108 : 40 }]}>
             <Text style={styles.subtitleText}>{activeCue.text}</Text>
           </View>
         ) : null}
@@ -999,11 +999,11 @@ export function PlayerPage({
               }}
             >
               <Text style={styles.topIconText}>{muted ? "🔇" : "🔊"}</Text>
-              <Text style={styles.topIconLabel}>{t("volumeLabel")}</Text>
+              <Text style={styles.topIconLabel} numberOfLines={1}>{t("volumeLabel")}</Text>
             </Pressable>
             <Pressable style={styles.topIconBtn} accessibilityLabel={t("cast")} onPress={() => showToast(t("castUnsupported"))}>
               <Text style={styles.topIconText}>🖥</Text>
-              <Text style={styles.topIconLabel}>{t("cast")}</Text>
+              <Text style={styles.topIconLabel} numberOfLines={1}>{t("cast")}</Text>
             </Pressable>
             {/* 画中画按钮恒显（对齐参考版），不支持时 Toast */}
             <Pressable
@@ -1022,7 +1022,7 @@ export function PlayerPage({
               }}
             >
               <Text style={styles.topIconText}>▣</Text>
-              <Text style={styles.topIconLabel}>{t("pip")}</Text>
+              <Text style={styles.topIconLabel} numberOfLines={1}>{t("pip")}</Text>
             </Pressable>
           </View>
         ) : null}
@@ -1264,7 +1264,7 @@ export function PlayerPage({
   );
 }
 
-const makeStyles = (C: ThemeTokens, topbarPaddingTop: number) =>
+const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: number) =>
   StyleSheet.create({
   layer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.bg, zIndex: 30 },
   flex: { flex: 1 },
@@ -1318,7 +1318,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number) =>
     justifyContent: "center",
     paddingHorizontal: 24,
   },
-  errorBack: { position: "absolute", top: 8, left: 8, width: 40, height: 40, alignItems: "center", justifyContent: "center" },
+  errorBack: { position: "absolute", top: topbarPaddingTop + 2, left: 8, width: 40, height: 40, alignItems: "center", justifyContent: "center" },
   errorBackText: { color: C.textOnMedia, fontSize: 20 },
   errorTitle: { color: C.textOnMedia, fontSize: 17, fontWeight: "700" },
   errorDesc: { color: C.textOnMedia2, fontSize: 13, marginTop: 8, textAlign: "center" },
@@ -1341,13 +1341,13 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number) =>
   topBtn: { width: 40, height: 44, alignItems: "center", justifyContent: "center" },
   topBtnText: { color: C.textOnMedia, fontSize: 20 },
   topTitle: { flex: 1, color: C.textOnMedia, fontSize: 15, fontWeight: "600" },
-  topIconBtn: { width: 48, height: 44, alignItems: "center", justifyContent: "center" },
+  topIconBtn: { minWidth: 48, height: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 2 },
   topIconText: { fontSize: 16 },
   topIconLabel: { color: C.textOnMedia, fontSize: 10, marginTop: 1 },
   lockBtn: {
     position: "absolute",
     right: 8,
-    top: "45%",
+    top: "36%",
     width: 40,
     height: 40,
     borderRadius: 20,
@@ -1358,7 +1358,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number) =>
   lockedBadge: {
     position: "absolute",
     right: 8,
-    top: "45%",
+    top: "36%",
     width: 40,
     height: 40,
     borderRadius: 20,
@@ -1367,7 +1367,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number) =>
     justifyContent: "center",
   },
   lockBtnText: { fontSize: 16 },
-  bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.35)", paddingHorizontal: 10, paddingBottom: 6 },
+  bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.35)", paddingHorizontal: 10, paddingBottom: bottomPadding },
   progressRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 },
   timeText: { color: C.textOnMedia, fontSize: 12, minWidth: 40, textAlign: "center" },
   track: { flex: 1, height: 24, justifyContent: "center" },
@@ -1375,11 +1375,11 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number) =>
   trackPlayed: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: C.purple },
   trackThumb: { position: "absolute", width: 14, height: 14, borderRadius: 7, backgroundColor: C.textOnMedia, marginLeft: -7 },
   controls: { flexDirection: "row", alignItems: "center" },
-  ctlBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  ctlBtn: { width: 38, height: 44, alignItems: "center", justifyContent: "center" },
   ctlText: { color: C.textOnMedia, fontSize: 19 },
   ctlDisabled: { opacity: 0.35 },
   ctlSpacer: { flex: 1 },
-  ctlTextBtn: { minWidth: 52, height: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 6 },
+  ctlTextBtn: { minWidth: 44, height: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 4 },
   ctlTextSmall: { color: C.textOnMedia, fontSize: 13, fontWeight: "600" },
   content: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 32 },
   contentTitle: { color: C.text, fontSize: 18, fontWeight: "700" },
