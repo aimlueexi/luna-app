@@ -201,6 +201,18 @@ describe("播放器（批次 3）", () => {
     await waitFor(() => expect(mockPlayer.playbackRate).toBe(1.5));
   });
 
+  it("异常场景：轨道读不到时画质档位灰显不可选，只有自动可选", async () => {
+    const utils = await render(<App />);
+    await openPlayer(utils);
+    const { getByLabelText } = utils;
+    await fireEvent.press(getByLabelText("画质"));
+    await waitFor(() => expect(getByLabelText("1080P")).toBeTruthy());
+    // mock 播放器无轨道信息（trackHeights 为空）：档位必须 disabled，自动可用
+    expect(getByLabelText("1080P").props.accessibilityState?.disabled).toBe(true);
+    expect(getByLabelText("720P").props.accessibilityState?.disabled).toBe(true);
+    expect(getByLabelText("自动").props.accessibilityState?.disabled).toBeFalsy();
+  });
+
   it("选集 sheet 点按第 3 集切换", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
