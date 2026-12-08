@@ -83,10 +83,11 @@ jobs:
             --build-id "$BUILD_ID" \
             --non-interactive
           
+          APK_PATH=$(find /tmp -name "*${BUILD_ID}*.apk" -print -quit 2>/dev/null)
           test -n "$APK_PATH" || { echo "APK not found after download" >&2; exit 1; }
           mkdir -p artifacts
-          APK_PATH=$(find /tmp -name "*${BUILD_ID}*.apk" -print -quit 2>/dev/null)
           cp "$APK_PATH" artifacts/luna-preview.apk
+          
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v6
