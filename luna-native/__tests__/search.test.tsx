@@ -31,7 +31,7 @@ const mockFetch = jest.fn(async (url: string) => {
     const list = u.includes("cms1.example.com") ? src1Results : src2Results;
     return { ok: true, status: 200, json: async () => ({ list }), text: async () => "" };
   }
-  if (u.includes("ac=list")) {
+  if ((u.includes("ac=list") || u.includes("ac=videolist"))) {
     return { ok: true, status: 200, json: async () => ({ list: [], class: [] }), text: async () => "" };
   }
   if (u.includes("search_subjects")) {

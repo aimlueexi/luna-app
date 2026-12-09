@@ -43,10 +43,10 @@ const mockFetch = jest.fn(async (url: string) => {
   if (u.includes("ac=videolist") && u.includes("t=1")) {
     return { ok: true, status: 200, json: async () => ({ list: movies, pagecount: 1 }), text: async () => "" };
   }
-  if (u.includes("ac=list") && u.includes("pg=2")) {
+  if ((u.includes("ac=list") || u.includes("ac=videolist")) && u.includes("pg=2")) {
     return { ok: true, status: 200, json: async () => ({ list: page2, class: classes, pagecount: 2 }), text: async () => "" };
   }
-  if (u.includes("ac=list")) {
+  if ((u.includes("ac=list") || u.includes("ac=videolist"))) {
     return { ok: true, status: 200, json: async () => ({ list: page1, class: classes, pagecount: 2 }), text: async () => "" };
   }
   if (u.includes("search_subjects")) {

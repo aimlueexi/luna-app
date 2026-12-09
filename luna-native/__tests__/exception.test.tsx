@@ -45,7 +45,7 @@ const openDataAndConfig = async (utils: any) => {
 describe("异常场景：fetch 直接抛错", () => {
   it("1.1 首页取数抛错：不崩溃，显示重试按钮而非白屏/持续加载", async () => {
     fetchRule = (u) => {
-      if (u.includes("ac=list")) throw new TypeError("Network request failed");
+      if ((u.includes("ac=list") || u.includes("ac=videolist"))) throw new TypeError("Network request failed");
       if (u.includes("search_subjects"))
         return { ok: true, status: 200, json: async () => ({ subjects: [{ id: "d1", title: "豆瓣热片一", cover: "", url: "https://movie.douban.com/subject/1" }] }), text: async () => "" };
       throw new TypeError("Network request failed");
@@ -82,7 +82,7 @@ describe("异常场景：fetch 直接抛错", () => {
   it("1.4 详情取数抛错：CMS 详情接口失败不卡死加载态，详情页仍可渲染并返回", async () => {
     fetchRule = (u) => {
       if (u.includes("ids=")) throw new TypeError("Network request failed"); // 详情接口
-      if (u.includes("ac=list"))
+      if ((u.includes("ac=list") || u.includes("ac=videolist")))
         return { ok: true, status: 200, json: async () => ({ list: [listItem], class: [] }), text: async () => "" };
       return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
     };
@@ -99,8 +99,8 @@ describe("异常场景：fetch 直接抛错", () => {
 describe("异常场景：首页数据源失败自动切下一个源", () => {
   it("2.1 默认源取数失败/空时自动回落下一个启用源，显示第二个源数据并提示切换", async () => {
     fetchRule = (u) => {
-      if (u.includes("cms-a.example.com") && u.includes("ac=list")) throw new TypeError("Network request failed");
-      if (u.includes("cms-b.example.com") && u.includes("ac=list")) {
+      if (u.includes("cms-a.example.com") && (u.includes("ac=list") || u.includes("ac=videolist"))) throw new TypeError("Network request failed");
+      if (u.includes("cms-b.example.com") && (u.includes("ac=list") || u.includes("ac=videolist"))) {
         return {
           ok: true,
           status: 200,
@@ -225,8 +225,8 @@ describe("异常场景：分类分页第 2 页失败/空页", () => {
 
   it("6.1 分类第 2 页抛错：第 1 页保留、不清空、不重复，弹出重试提示", async () => {
     fetchRule = (u) => {
-      if (u.includes("pg=2") && u.includes("ac=list")) throw new TypeError("Network request failed");
-      if (u.includes("ac=list"))
+      if (u.includes("pg=2") && (u.includes("ac=list") || u.includes("ac=videolist"))) throw new TypeError("Network request failed");
+      if ((u.includes("ac=list") || u.includes("ac=videolist")))
         return { ok: true, status: 200, json: async () => ({ list: catPage1, class: [], pagecount: 2 }), text: async () => "" };
       return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
     };
@@ -241,9 +241,9 @@ describe("异常场景：分类分页第 2 页失败/空页", () => {
 
   it("6.2 分类第 2 页空页：第 1 页保留、不重复、不再出现加载更多", async () => {
     fetchRule = (u) => {
-      if (u.includes("pg=2") && u.includes("ac=list"))
+      if (u.includes("pg=2") && (u.includes("ac=list") || u.includes("ac=videolist")))
         return { ok: true, status: 200, json: async () => ({ list: [], class: [], pagecount: 2 }), text: async () => "" };
-      if (u.includes("ac=list"))
+      if ((u.includes("ac=list") || u.includes("ac=videolist")))
         return { ok: true, status: 200, json: async () => ({ list: catPage1, class: [], pagecount: 2 }), text: async () => "" };
       return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
     };
@@ -271,5 +271,31 @@ describe("异常场景：直播源 m3u 拉取失败", () => {
     // 直播源列表仍渲染，且源行显示读取失败（channelState 回退为 fail）
     await waitFor(() => expect(getByText("测试直播")).toBeTruthy(), { timeout: 6000 });
     await waitFor(() => expect(getByText("无法读取")).toBeTruthy(), { timeout: 6000 });
+  });
+});
+
+describe("异常场景：海报字段（ac=list 不带 vod_pic）", () => {
+  it("9.1 最新上映走 videolist 取海报，list 只供分类表", async () => {
+    fetchRule = (u) => {
+      if (u.includes("ac=videolist"))
+        return { ok: true, status: 200, json: async () => ({ list: [{ ...listItem, vod_name: "有海报剧", vod_pic: "https://img.example.com/p.jpg" }] }), text: async () => "" };
+      if (u.includes("ac=list"))
+        return { ok: true, status: 200, json: async () => ({ list: [{ ...listItem, vod_name: "无海报剧", vod_pic: undefined }], class: [{ type_id: 1, type_name: "电影" }] }), text: async () => "" };
+      return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
+    };
+    const { getByText, queryByText } = await render(<App />);
+    await waitFor(() => expect(getByText("有海报剧")).toBeTruthy(), { timeout: 6000 });
+    expect(queryByText("无海报剧")).toBeNull();
+  });
+
+  it("9.2 videolist 抛错时回落 list 条目，首页不空", async () => {
+    fetchRule = (u) => {
+      if (u.includes("ac=videolist")) throw new TypeError("Network request failed");
+      if (u.includes("ac=list"))
+        return { ok: true, status: 200, json: async () => ({ list: [{ ...listItem, vod_name: "回落剧" }], class: [] }), text: async () => "" };
+      return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
+    };
+    const { getByText } = await render(<App />);
+    await waitFor(() => expect(getByText("回落剧")).toBeTruthy(), { timeout: 6000 });
   });
 });

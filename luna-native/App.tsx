@@ -938,7 +938,7 @@ function AppContent() {
     [liveChannels, playLiveChannel],
   );
 
-  // ---- 分类页：按分类向 CMS 取数（?ac=videolist&t=，全部用 ?ac=list）；数据源与首页共用
+  // ---- 分类页：按分类向 CMS 取数（?ac=videolist&t=，全部用 ?ac=videolist）；数据源与首页共用
   // activeDataSource（首页取数成功后记录的源，含失败自动回退后的实际源），无匹配的分类名直接空态，不猜 id。
   const [selectedCategory, setSelectedCategory] = useState("全部");
   const [categoryItems, setCategoryItems] = useState<VideoItem[]>([]);
@@ -955,7 +955,7 @@ function AppContent() {
   const fetchCategoryPage = useCallback(
     async (src: VideoSource, cat: string, pg: number): Promise<any> => {
       const base = `${src.api.replace(/\/+$/, "")}/`;
-      if (cat === "全部") return fetchJsonViaProxy(`${base}?ac=list&pg=${pg}`);
+      if (cat === "全部") return fetchJsonViaProxy(`${base}?ac=videolist&pg=${pg}`); // videolist 带 vod_pic，list 多数源不带海报
       const targets = resolveCategoryClasses(cat, cmsClasses);
       if (targets.length === 0) return null;
       if (targets.length === 1) {

@@ -69,7 +69,7 @@ const mockFetch = jest.fn(async (url: string) => {
   const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
   if (u.includes("ids="))
     return { ok: true, status: 200, json: async () => ({ list: [{ vod_id: 601, vod_name: "播放测试剧", vod_pic: "", type_name: "电视剧", vod_year: 2024, vod_play_url: eps3 }] }), text: async () => "" };
-  if (u.includes("ac=list"))
+  if ((u.includes("ac=list") || u.includes("ac=videolist")))
     return { ok: true, status: 200, json: async () => ({ list: [{ vod_id: 601, vod_name: "播放测试剧", vod_pic: "", type_name: "电视剧", vod_year: 2024, vod_hits: 10, vod_play_url: eps3 }], class: [{ type_id: 2, type_name: "电视剧" }], pagecount: 1 }), text: async () => "" };
   if (u.includes("search_subjects")) return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
   return { ok: false, status: 404, json: async () => ({}), text: async () => "" };

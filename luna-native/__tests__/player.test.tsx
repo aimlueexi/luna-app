@@ -78,7 +78,7 @@ const mockFetch = jest.fn(async (url: string) => {
   if (u.includes("ac=videolist") && u.includes("ids=601")) {
     return { ok: true, status: 200, json: async () => ({ list: [detail] }), text: async () => "" };
   }
-  if (u.includes("ac=list")) {
+  if ((u.includes("ac=list") || u.includes("ac=videolist"))) {
     return {
       ok: true,
       status: 200,

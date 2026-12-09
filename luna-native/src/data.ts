@@ -498,12 +498,20 @@ export async function fetchSourceLatest(
   for (let idx = 0; idx < ordered.length; idx++) {
     const src = ordered[idx];
     try {
-      const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=list`, "");
-      const list = Array.isArray(d?.list) ? d.list : [];
+      // 条目走 ac=videolist（多数源 ac=list 不带 vod_pic 海报字段），分类表走 ac=list（videolist 不带 class）；
+      // 并行取、互不拖累：videolist 失败/空时回落 list 条目，list 失败时分类表为空
+      const base = `${src.api.replace(/\/+$/, "")}/`;
+      const [dv, dl] = await Promise.all([
+        fetchJsonViaProxy(`${base}?ac=videolist`, "").catch(() => null),
+        fetchJsonViaProxy(`${base}?ac=list`, "").catch(() => null),
+      ]);
+      const listV = Array.isArray(dv?.list) ? dv.list : [];
+      const listL = Array.isArray(dl?.list) ? dl.list : [];
+      const list = listV.length > 0 ? listV : listL;
       if (list.length === 0) continue;
       return {
         items: list.slice(0, 12).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")),
-        classes: Array.isArray(d?.class) ? d.class : [],
+        classes: Array.isArray(dl?.class) ? dl.class : [],
         source: src,
         fellBack: idx > 0,
       };
