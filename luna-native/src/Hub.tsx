@@ -71,7 +71,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
 
   const hubRow = (
     item: VideoItem,
-    opts: { subtitle: string; progress: number | null; onRowClick: () => void; showPlay: boolean; highlight?: boolean; resumeEp?: number; onDelete?: () => void; playLabel?: string; finished?: boolean; followed?: boolean },
+    opts: { subtitle: string; progress: number | null; onRowClick: () => void; showPlay: boolean; highlight?: boolean; resumeEp?: number; onDelete?: () => void; playLabel?: string; finished?: boolean },
   ) => (
     <Pressable key={item.id} style={styles.row} accessibilityLabel={item.title} onPress={opts.onRowClick}>
       <View style={styles.thumb}>
@@ -111,7 +111,6 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
           <Feather name="trash-2" size={18} color={C.text2} />
         </Pressable>
       ) : null}
-      {opts.followed ? <Feather name="heart" size={16} color={C.red} /> : null}
       {opts.showPlay ? (
         <Pressable
           style={styles.resumeBtn}
@@ -319,7 +318,6 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                   showPlay: true,
                   playLabel: (item.progress || 0) >= 100 ? t("replayBtn") : t("resumeBtn"),
                   finished: (item.progress || 0) >= 100,
-                  followed: myWatchlist.includes(item.id),
                   resumeEp: item.currentEpisode || 1,
                   onDelete: () => {
                     setWatchHistory((prev) => prev.filter((x) => x.id !== item.id));
