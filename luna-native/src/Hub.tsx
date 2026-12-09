@@ -1,4 +1,4 @@
-// 追剧页（移植自 luna-prototype renderHub）：三 tab（追剧 / 继续看 / 历史）+ 追剧编辑模式。
+// 追剧页：概览卡 + 三 tab（追剧双列卡 / 继续看 / 历史），取消追剧只支持卡片爱心单个取消。
 // 追剧候选池 = 观看历史 + 导入影片 + CMS 最新 + 源站搜索 + 分类 + 豆瓣（按 id 去重）；
 // 追剧排序：有更新置顶，其余按最近观看倒序；历史按 watchedAt 相对日期分组。
 
@@ -7,7 +7,6 @@ import { Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-nati
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
 import { displayTimeLeft, type VideoItem } from "./data";
-import { Sheet } from "./Sheet";
 import type { AppCtx } from "./ctx";
 import type { ThemeTokens } from "./theme";
 
@@ -29,12 +28,9 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, lang, watchHistory, setWatchHistory, myWatchlist, setMyWatchlist, showToast, openCmsDetail, playItemWithDetail, goHome } = ctx;
   const [hubTab, setHubTab] = useState<HubTab>("watchlist");
-  const [editMode, setEditMode] = useState(false);
-  const [selected, setSelected] = useState<string[]>([]);
-  const [confirmUnfollow, setConfirmUnfollow] = useState(false);
 
   const unfinishedWatching = watchHistory.filter((i) => (i.progress || 0) < 100);
-  // 追剧清单：候选池命中的条目 + 查不到条目的 ID 占位行（未知影片，可在编辑模式删除），
+  // 追剧清单：候选池命中的条目 + 查不到条目的 ID 占位卡（未知影片，点爱心可删除），
   // 保证清单与角标口径一致、不隐形占位
   const poolById = new Map(pool.map((item) => [item.id, item]));
   const watchlistItems = myWatchlist.map(
@@ -55,7 +51,6 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
     const watched = (it: VideoItem) => watchHistory.find((i) => i.id === it.id)?.watchedAt || 0;
     return upd(b) - upd(a) || watched(b) - watched(a);
   });
-  const allSelected = sortedWatchlistItems.length > 0 && sortedWatchlistItems.every((i) => selected.includes(i.id));
 
   // 历史按 watchedAt 分组（相对日期标签）
   const relDayLabel = (ts: number) => {
@@ -158,20 +153,6 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
     <View style={styles.flex}>
       <View style={styles.head}>
         <Text style={styles.pageTitle}>{t("hubTitle")}</Text>
-        <View style={styles.headRight}>
-          {hubTab === "watchlist" && sortedWatchlistItems.length > 0 ? (
-          <Pressable
-            style={styles.editBtn}
-            accessibilityLabel={editMode ? t("doneEditing") : t("edit")}
-            onPress={() => {
-              setEditMode((v) => !v);
-              setSelected([]);
-            }}
-          >
-            <Text style={styles.editBtnText}>{editMode ? t("doneEditing") : t("edit")}</Text>
-          </Pressable>
-          ) : null}
-        </View>
       </View>
       <View style={styles.overview}>
         <Text style={styles.overviewTitle}>{t("hubOverview")}</Text>
@@ -190,8 +171,6 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
               accessibilityLabel={`${pill.count} ${pill.label}`}
               onPress={() => {
                 setHubTab(pill.id);
-                setEditMode(false);
-                setSelected([]);
               }}
             >
               <Text style={styles.pillCount}>{pill.count}</Text>
@@ -210,8 +189,6 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
             accessibilityLabel={tb.label}
             onPress={() => {
               setHubTab(tb.id);
-              setEditMode(false);
-              setSelected([]);
             }}
           >
             <Text style={[styles.tabText, hubTab === tb.id ? styles.tabTextActive : null]} numberOfLines={1}>{tb.label}</Text>
@@ -227,49 +204,6 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
         {hubTab === "watchlist" ? (
           sortedWatchlistItems.length === 0 ? (
             emptyView("bookmark", t("watchlistEmpty"), t("watchlistEmptyHint"), true)
-          ) : editMode ? (
-            <>
-              {sortedWatchlistItems.map((item) => {
-                const checked = selected.includes(item.id);
-                return (
-                  <Pressable
-                    key={item.id}
-                    style={styles.row}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked }}
-                    accessibilityLabel={item.title}
-                    onPress={() => setSelected((prev) => (prev.includes(item.id) ? prev.filter((x) => x !== item.id) : [...prev, item.id]))}
-                  >
-                    <View style={[styles.check, checked ? styles.checkOn : null]}>{checked ? <Feather name="check" size={14} color={C.onPurple} /> : null}</View>
-                    <View style={styles.thumb}>
-                      {item.poster ? (
-                        <Image source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }} style={styles.thumbImg} />
-                      ) : (
-                        <Text style={styles.thumbFallback}>{(item.title || "?").slice(0, 1)}</Text>
-                      )}
-                    </View>
-                    <View style={styles.rowMain}>
-                      <Text style={styles.rowTitle} numberOfLines={1}>
-                        {item.title}
-                      </Text>
-                      <Text style={styles.rowSub} numberOfLines={1}>
-                        {item.currentUpdate || item.category || ""}
-                      </Text>
-                    </View>
-                  </Pressable>
-                );
-              })}
-              <View style={styles.editBar}>
-                <Pressable style={styles.selectAllBtn} accessibilityLabel={allSelected ? t("deselectAll") : t("selectAll")} onPress={() => setSelected(allSelected ? [] : sortedWatchlistItems.map((i) => i.id))}>
-                  <Text style={styles.selectAllText}>{allSelected ? t("deselectAll") : t("selectAll")}</Text>
-                </Pressable>
-                <Pressable style={[styles.unfollowBtn, selected.length === 0 ? styles.btnDisabled : null]} disabled={selected.length === 0} accessibilityLabel={t("unfollow")} onPress={() => setConfirmUnfollow(true)}>
-                  <Text style={styles.unfollowText}>
-                    {t("unfollow")}（{selected.length}）
-                  </Text>
-                </Pressable>
-              </View>
-            </>
           ) : (
             <>
               <View style={styles.grid}>
@@ -398,25 +332,6 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
         )}
       </ScrollView>
 
-      <Sheet visible={confirmUnfollow} title={t("unfollow")} closeLabel={t("close")} onClose={() => setConfirmUnfollow(false)}>
-        <Text style={styles.confirmText}>{tf("unfollowConfirmText", { v0: selected.length })}</Text>
-        <Pressable
-          style={styles.primaryBtn}
-          accessibilityLabel={t("confirmUnfollow")}
-          onPress={() => {
-            setMyWatchlist((prev) => prev.filter((id) => !selected.includes(id)));
-            showToast(tf("unfollowedToast", { v0: selected.length }));
-            setSelected([]);
-            setEditMode(false);
-            setConfirmUnfollow(false);
-          }}
-        >
-          <Text style={styles.primaryBtnText}>{t("confirmUnfollow")}</Text>
-        </Pressable>
-        <Pressable style={styles.ghostBtn} accessibilityLabel={t("thinkAgain")} onPress={() => setConfirmUnfollow(false)}>
-          <Text style={styles.ghostBtnText}>{t("thinkAgain")}</Text>
-        </Pressable>
-      </Sheet>
     </View>
   );
 }

@@ -82,16 +82,13 @@ beforeEach(async () => {
 });
 
 describe("追剧 hub（批次 4）", () => {
-  it("追剧 tab 显示追剧条目，编辑模式取消追剧后消失并落盘", async () => {
-    const { getByLabelText, getByText, queryByText } = await render(<App />);
+  it("追剧 tab 无编辑按钮，点卡片爱心单个取消后消失并落盘", async () => {
+    const { getByLabelText, getByText, queryByText, queryByLabelText } = await render(<App />);
     await waitFor(() => expect(getByLabelText("追剧")).toBeTruthy());
     await fireEvent.press(getByLabelText("追剧"));
     await waitFor(() => expect(getByText("历史剧")).toBeTruthy());
-    await fireEvent.press(getByLabelText("编辑"));
-    await fireEvent.press(getByLabelText("历史剧"));
+    expect(queryByLabelText("编辑")).toBeNull();
     await fireEvent.press(getByLabelText("取消追剧"));
-    await waitFor(() => expect(getByLabelText("确认取消追剧")).toBeTruthy());
-    await fireEvent.press(getByLabelText("确认取消追剧"));
     await waitFor(() => expect(queryByText("历史剧")).toBeNull());
     await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem("luna-watchlist")) || "[]")).toEqual([]));
   });
