@@ -573,7 +573,7 @@ export function NetworkPage({ ctx }: { ctx: AppCtx }) {
           style={styles.textInputFull}
           value={generalInput}
           onChangeText={setGeneralInput}
-          placeholder="https://m3u8-proxy.mutse.top"
+          placeholder={t("generalProxyEx")}
           placeholderTextColor={C.muted}
           accessibilityLabel={t("generalProxyLabel")}
           autoCapitalize="none"
