@@ -39,7 +39,7 @@ export function SourcesSheetBody({
       <View style={styles.head}>
         <Text style={styles.count}>{tf("srcCount", { v0: ordered.length })}</Text>
         <Pressable onPress={onRetest} accessibilityLabel={t("retest")} style={styles.retestBtn}>
-          <Feather name="refresh-cw" size={13} color={C.purpleBright} /><Text style={styles.retestText}>{t("retest")}</Text>
+          <Feather name="refresh-cw" size={14} color={C.purpleBright} /><Text style={styles.retestText}>{t("retest")}</Text>
         </Pressable>
       </View>
       {ordered.map((s) => {
@@ -93,7 +93,7 @@ const makeStyles = (C: ThemeTokens) =>
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: C.surface2,
-    borderRadius: 12,
+    borderRadius: 14,
     paddingHorizontal: 12,
     paddingVertical: 10,
     marginBottom: 8,
@@ -102,7 +102,7 @@ const makeStyles = (C: ThemeTokens) =>
   rowCurrent: { borderWidth: 1, borderColor: C.purple },
   main: { flex: 1 },
   name: { color: C.text, fontSize: 14, fontWeight: "600" },
-  sub: { color: C.muted, fontSize: 12, marginTop: 2 },
+  sub: { color: C.muted, fontSize: 13, marginTop: 2 },
   badge: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3, marginRight: 8 },
   badgeText: { color: C.onPurple, fontSize: 11 },
   ms: { fontSize: 13, fontWeight: "600" },

@@ -1005,11 +1005,11 @@ export function PlayerPage({
                 resetHideTimer();
               }}
             >
-              <Feather name={muted ? "volume-x" : "volume-2"} size={19} color={C.textOnMedia} />
+              <Feather name={muted ? "volume-x" : "volume-2"} size={20} color={C.textOnMedia} />
               <Text style={styles.topIconLabel} numberOfLines={1}>{t("volumeLabel")}</Text>
             </Pressable>
             <Pressable style={styles.topIconBtn} accessibilityLabel={t("cast")} onPress={() => showToast(t("castUnsupported"))}>
-              <Feather name="cast" size={19} color={C.textOnMedia} />
+              <Feather name="cast" size={20} color={C.textOnMedia} />
               <Text style={styles.topIconLabel} numberOfLines={1}>{t("cast")}</Text>
             </Pressable>
             {/* 画中画按钮恒显（对齐参考版），不支持时 Toast */}
@@ -1028,7 +1028,7 @@ export function PlayerPage({
                 }
               }}
             >
-              <Feather name="maximize" size={19} color={C.textOnMedia} />
+              <Feather name="maximize" size={20} color={C.textOnMedia} />
               <Text style={styles.topIconLabel} numberOfLines={1}>{t("pip")}</Text>
             </Pressable>
           </View>
@@ -1103,7 +1103,7 @@ export function PlayerPage({
               ) : null}
               {!isLive ? (
                 <Pressable style={styles.ctlBtn} onPress={() => setSheet("sources")} accessibilityLabel={t("sourcesBtn")}>
-                  <Feather name="repeat" size={19} color={C.textOnMedia} />
+                  <Feather name="repeat" size={20} color={C.textOnMedia} />
                 </Pressable>
               ) : null}
               <Pressable
@@ -1118,7 +1118,7 @@ export function PlayerPage({
                   }
                 }}
               >
-                <Feather name={fullscreen ? "minimize" : "maximize"} size={19} color={C.textOnMedia} />
+                <Feather name={fullscreen ? "minimize" : "maximize"} size={20} color={C.textOnMedia} />
               </Pressable>
             </View>
           </View>
@@ -1135,7 +1135,7 @@ export function PlayerPage({
         </Text>
         {!isLive && enabledCount >= 1 ? (
           <View style={styles.sourceCard}>
-            <Feather name="grid" size={18} color={C.purpleBright} />
+            <Feather name="grid" size={17} color={C.purpleBright} />
             <View style={styles.sourceMain}>
               <Text style={styles.sourceName} numberOfLines={1}>
                 {item.cmsSourceName || videoSources.find((s) => s.api === item.cmsSourceApi)?.name || t("localRecord")}
@@ -1147,7 +1147,7 @@ export function PlayerPage({
             {enabledCount > 1 ? (
               <Pressable style={styles.sourceSwitch} onPress={() => setSheet("sources")}>
                 <GradientFill />
-                <Feather name="repeat" size={13} color={C.onPurple} /><Text style={styles.sourceSwitchText}>{t("switchResource")}</Text>
+                <Feather name="repeat" size={14} color={C.onPurple} /><Text style={styles.sourceSwitchText}>{t("switchResource")}</Text>
               </Pressable>
             ) : null}
           </View>
@@ -1293,7 +1293,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   },
   centerMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
   nextBigBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 28, paddingVertical: 14, minHeight: 52, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 6 },
-  nextBigText: { color: C.onPurple, fontSize: 16, fontWeight: "700" },
+  nextBigText: { color: C.onPurple, fontSize: 15, fontWeight: "700" },
   hudWrap: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
   hudPill: { backgroundColor: "rgba(0,0,0,0.65)", borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
   hudText: { color: C.textOnMedia, fontSize: 14 },
@@ -1350,8 +1350,8 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   topBtnText: { color: C.textOnMedia, fontSize: 20 },
   topTitle: { flex: 1, color: C.textOnMedia, fontSize: 15, fontWeight: "600" },
   topIconBtn: { minWidth: 48, height: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 2 },
-  topIconText: { fontSize: 16 },
-  topIconLabel: { color: C.textOnMedia, fontSize: 10, marginTop: 1 },
+  topIconText: { fontSize: 15 },
+  topIconLabel: { color: C.textOnMedia, fontSize: 11, marginTop: 1 },
   lockBtn: {
     position: "absolute",
     right: 8,
@@ -1374,40 +1374,40 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     alignItems: "center",
     justifyContent: "center",
   },
-  lockBtnText: { fontSize: 16 },
+  lockBtnText: { fontSize: 15 },
   bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.35)", paddingHorizontal: 10, paddingBottom: bottomPadding },
   progressRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 },
-  timeText: { color: C.textOnMedia, fontSize: 12, minWidth: 40, textAlign: "center" },
+  timeText: { color: C.textOnMedia, fontSize: 13, minWidth: 40, textAlign: "center" },
   track: { flex: 1, height: 24, justifyContent: "center" },
   trackBuffered: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.45)" },
   trackPlayed: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: C.purple },
   trackThumb: { position: "absolute", width: 14, height: 14, borderRadius: 7, backgroundColor: C.textOnMedia, marginLeft: -7 },
   controls: { flexDirection: "row", alignItems: "center" },
   ctlBtn: { width: 38, height: 44, alignItems: "center", justifyContent: "center" },
-  ctlText: { color: C.textOnMedia, fontSize: 19 },
+  ctlText: { color: C.textOnMedia, fontSize: 17 },
   ctlDisabled: { opacity: 0.35 },
   ctlSpacer: { flex: 1 },
   ctlTextBtn: { minWidth: 44, height: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 4 },
   ctlTextSmall: { color: C.textOnMedia, fontSize: 13, fontWeight: "600" },
   content: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 32 },
-  contentTitle: { color: C.text, fontSize: 18, fontWeight: "700" },
-  contentMeta: { color: C.muted, fontSize: 12, marginTop: 5 },
+  contentTitle: { color: C.text, fontSize: 17, fontWeight: "700" },
+  contentMeta: { color: C.muted, fontSize: 13, marginTop: 5 },
 
   sourceCard: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: C.surface,
-    borderRadius: 12,
+    borderRadius: 14,
     paddingHorizontal: 12,
     paddingVertical: 10,
     marginTop: 14,
     gap: 10,
   },
-  sourceIcon: { color: C.purpleBright, fontSize: 18 },
+  sourceIcon: { color: C.purpleBright, fontSize: 17 },
   sourceMain: { flex: 1 },
   sourceName: { color: C.text, fontSize: 14, fontWeight: "600" },
-  sourceSub: { color: C.muted, fontSize: 12, marginTop: 2 },
-  sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 12, paddingVertical: 8, minHeight: 36, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
+  sourceSub: { color: C.muted, fontSize: 13, marginTop: 2 },
+  sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 12, paddingVertical: 8, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   sourceSwitchText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   synopsis: { marginTop: 14 },
   synopsisText: { color: C.text2, fontSize: 14, lineHeight: 21 },
@@ -1424,7 +1424,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   chipText: { color: C.text2, fontSize: 13 },
   chipTextActive: { color: C.selectedText },
   epGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  epBtn: { width: 52, height: 44, borderRadius: 10, backgroundColor: C.surface2, alignItems: "center", justifyContent: "center" },
+  epBtn: { width: 52, height: 44, borderRadius: 14, backgroundColor: C.surface2, alignItems: "center", justifyContent: "center" },
   epBtnCurrent: { backgroundColor: C.purple },
   epBtnText: { color: C.text2, fontSize: 14 },
   epBtnTextCurrent: { color: C.onPurple, fontWeight: "700" },
@@ -1437,11 +1437,11 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     alignItems: "center",
     justifyContent: "space-between",
     backgroundColor: C.surface2,
-    borderRadius: 12,
+    borderRadius: 14,
     paddingHorizontal: 14,
     paddingVertical: 13,
     marginBottom: 8,
-    minHeight: 48,
+    minHeight: 52,
   },
   sheetOptionOn: { borderWidth: 1, borderColor: C.purple },
   sheetOptionDisabled: { opacity: 0.4 },

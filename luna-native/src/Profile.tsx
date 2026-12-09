@@ -103,7 +103,7 @@ export function RadioRow({ label, checked, onPress }: { label: string; checked: 
   );
 }
 
-const MENU_ICON_COLORS: Record<string, string> = { sliders: "#7A3BFF", star: "#C63B6B", globe: "#0E7490", radio: "#B91C1C", film: "#5B21B6", package: "#92400E", shield: "#334155", wifi: "#065F46", database: "#1D4ED8", info: "#7A3BFF", key: "#334155", unlock: "#065F46", "external-link": "#1F2937", "refresh-cw": "#0E7490", "book-open": "#92400E" };
+const MENU_ICON_COLORS: Record<string, string> = { sliders: "#7A3BFF", star: "#C63BFF", globe: "#00A3CC", radio: "#7A3BFF", film: "#5B21B6", package: "#C63BFF", shield: "#334155", wifi: "#00A3CC", database: "#2563EB", info: "#7A3BFF", key: "#334155", unlock: "#00A3CC", "external-link": "#334155", "refresh-cw": "#00A3CC", "book-open": "#C63BFF" };
 
 function MenuRow({ icon, label, badge, onPress }: { icon: string; label: string; badge?: string; onPress: () => void }) {
   const C = useThemeTokens();
@@ -363,7 +363,7 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
             <View key={tag} style={styles.tagChip}>
               <Text style={styles.tagChipText} numberOfLines={1}>{tagLabel(lang, tag)}</Text>
               <Pressable style={styles.tagDel} accessibilityLabel={tf("deleteTagAria", { v0: tag })} onPress={() => removeTag(tag)}>
-                <Feather name="x" size={13} color={C.muted} />
+                <Feather name="x" size={14} color={C.muted} />
               </Pressable>
             </View>
           ))}
@@ -677,47 +677,47 @@ const makeStyles = (C: ThemeTokens) =>
   subpageHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 8, paddingBottom: 4 },
   backBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   backText: { color: C.text, fontSize: 20 },
-  addText: { color: C.text, fontSize: 22 },
+  addText: { color: C.text, fontSize: 20 },
   subpageTitle: { color: C.text, fontSize: 17, fontWeight: "700" },
   subpageContent: { paddingHorizontal: 16, paddingBottom: 24 },
   profileContent: { paddingHorizontal: 16, paddingBottom: 24 },
   profileTitle: { color: C.text, fontSize: 20, fontWeight: "700", marginTop: 8, marginBottom: 12 },
   profileHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   bellBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  bellText: { fontSize: 18 },
+  bellText: { fontSize: 17 },
   bellDot: { position: "absolute", top: 8, right: 8, width: 8, height: 8, borderRadius: 4, backgroundColor: C.red },
   overviewCard: { backgroundColor: C.surface, borderRadius: 14, padding: 16 },
-  overviewBadge: { color: C.accentText, fontSize: 12 },
-  overviewTitle: { color: C.text, fontSize: 16, fontWeight: "600", marginTop: 4 },
+  overviewBadge: { color: C.accentText, fontSize: 13 },
+  overviewTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginTop: 4 },
   overviewChips: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 },
   overviewChip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6 },
-  overviewChipText: { color: C.text2, fontSize: 12 },
+  overviewChipText: { color: C.text2, fontSize: 13 },
   profileSection: { color: C.muted, fontSize: 13, marginTop: 18, marginBottom: 8 },
   menuCard: { backgroundColor: C.surface, borderRadius: 14, overflow: "hidden" },
   menuRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 14, minHeight: 52, gap: 10 },
   menuIconTile: { width: 36, height: 36, borderRadius: 11, alignItems: "center", justifyContent: "center" },
   menuLabel: { color: C.text, fontSize: 15, flex: 1 },
-  menuBadge: { color: C.muted, fontSize: 12 },
-  menuArrow: { color: C.muted, fontSize: 18 },
+  menuBadge: { color: C.muted, fontSize: 13 },
+  menuArrow: { color: C.muted, fontSize: 17 },
   card: { backgroundColor: C.surface, borderRadius: 14, overflow: "hidden", marginBottom: 4 },
   cardPad: { padding: 14 },
   settingRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 14, paddingVertical: 12, minHeight: 52, gap: 10 },
   settingRowDisabled: { opacity: 0.55 },
   settingRowMain: { flex: 1 },
   settingRowLabel: { color: C.text, fontSize: 15 },
-  settingRowDesc: { color: C.muted, fontSize: 12, marginTop: 3, lineHeight: 17 },
+  settingRowDesc: { color: C.muted, fontSize: 13, marginTop: 3, lineHeight: 17 },
   labelGap: { marginTop: 14 },
   subpageSection: { color: C.muted, fontSize: 13, marginTop: 16, marginBottom: 8 },
   radioRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 14, minHeight: 52 },
   radioLabel: { color: C.text, fontSize: 15 },
-  radioCheck: { color: C.purpleBright, fontSize: 16, fontWeight: "700" },
+  radioCheck: { color: C.purpleBright, fontSize: 15, fontWeight: "700" },
   fieldRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 10 },
-  textInput: { flex: 1, backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, minHeight: 44 },
-  textInputFull: { backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10, minHeight: 44 },
-  fieldBtn: { backgroundColor: C.purple, borderRadius: 10, paddingHorizontal: 16, paddingVertical: 11, minHeight: 44, justifyContent: "center" },
+  textInput: { flex: 1, backgroundColor: C.surface2, borderRadius: 14, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, minHeight: 44 },
+  textInputFull: { backgroundColor: C.surface2, borderRadius: 14, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10, minHeight: 44 },
+  fieldBtn: { backgroundColor: C.purple, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 11, minHeight: 44, justifyContent: "center" },
   fieldBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   recentList: { marginTop: 12 },
-  recentTitle: { color: C.muted, fontSize: 12, marginBottom: 6, marginTop: 10 },
+  recentTitle: { color: C.muted, fontSize: 13, marginBottom: 6, marginTop: 10 },
   recentItem: { paddingVertical: 8 },
   recentItemText: { color: C.text2, fontSize: 13 },
   segRow: { flexDirection: "row", gap: 8, marginTop: 12 },
@@ -736,7 +736,7 @@ const makeStyles = (C: ThemeTokens) =>
   qosResetText: { color: C.purpleBright, fontSize: 13 },
   primaryBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center", alignItems: "center" },
   primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
-  sheetNote: { color: C.muted, fontSize: 12, marginTop: 10 },
+  sheetNote: { color: C.muted, fontSize: 13, marginTop: 10 },
   aboutCard: { alignItems: "center", paddingVertical: 20 },
   aboutMark: { width: 64, height: 64, borderRadius: 32, backgroundColor: C.purple, alignItems: "center", justifyContent: "center" },
   aboutMarkText: { color: C.onPurple, fontSize: 26 },

@@ -147,7 +147,7 @@ export function DetailPage({
           </Text>
           <Pressable style={styles.miniPlay} onPress={() => doPlay(histEntry?.currentEpisode || 1)}>
             <GradientFill />
-            <Feather name="play" size={13} color={C.onPurple} /><Text style={styles.miniPlayText}>{playLabel}</Text>
+            <Feather name="play" size={14} color={C.onPurple} /><Text style={styles.miniPlayText}>{playLabel}</Text>
           </Pressable>
         </View>
       ) : null}
@@ -243,7 +243,7 @@ export function DetailPage({
           {/* 源卡：当前源 + 测速摘要 + 切换资源 */}
           {enabledCount >= 1 ? (
             <View style={styles.sourceCard}>
-              <Feather name="grid" size={18} color={C.purpleBright} />
+              <Feather name="grid" size={17} color={C.purpleBright} />
               <View style={styles.sourceMain}>
                 <Text style={styles.sourceName} numberOfLines={1}>
                   {item.cmsSourceName || videoSources.find((s) => s.api === item.cmsSourceApi)?.name || t("localRecord")}
@@ -255,7 +255,7 @@ export function DetailPage({
               {enabledCount > 1 ? (
                 <Pressable style={styles.sourceSwitch} onPress={() => setSourceSheet(true)}>
                   <GradientFill />
-                  <Feather name="repeat" size={13} color={C.onPurple} /><Text style={styles.sourceSwitchText}>{t("switchResource")}</Text>
+                  <Feather name="repeat" size={14} color={C.onPurple} /><Text style={styles.sourceSwitchText}>{t("switchResource")}</Text>
                 </Pressable>
               ) : null}
             </View>
@@ -374,7 +374,7 @@ const makeStyles = (C: ThemeTokens, insets: { top: number }) =>
   miniBack: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
   miniBackText: { color: C.text, fontSize: 20 },
   miniTitle: { flex: 1, color: C.text, fontSize: 15, fontWeight: "600" },
-  miniPlay: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 14, paddingVertical: 8, minHeight: 36, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
+  miniPlay: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 14, paddingVertical: 8, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   miniPlayText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   backdrop: { width: "100%", aspectRatio: 16 / 9, backgroundColor: C.surface2, overflow: "hidden" },
   backdropImg: { position: "absolute", top: -60, left: 0, right: 0, bottom: 0, resizeMode: "cover" },
@@ -394,46 +394,46 @@ const makeStyles = (C: ThemeTokens, insets: { top: number }) =>
   backdropInfo: { position: "absolute", left: 16, right: 16, bottom: 12 },
   chipRow: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 6 },
   catChip: { backgroundColor: C.purple, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3 },
-  catChipText: { color: C.onPurple, fontSize: 12, fontWeight: "600" },
+  catChipText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   rating: { color: C.amber, fontSize: 13, fontWeight: "600" },
   title: { color: C.textOnMedia, fontSize: 20, fontWeight: "700" },
-  meta: { color: C.textOnMedia2, fontSize: 12, marginTop: 4 },
+  meta: { color: C.textOnMedia2, fontSize: 13, marginTop: 4 },
   body: { paddingHorizontal: 16, paddingTop: 14 },
   synopsis: { borderTopWidth: 1, borderTopColor: C.border, paddingTop: 12 },
   synopsisText: { color: C.text2, fontSize: 14, lineHeight: 21 },
   synopsisToggle: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center" },
   synopsisToggleText: { color: C.purpleBright, fontSize: 13 },
   actions: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 14 },
-  playBtn: { flex: 1, backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", minHeight: 48, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, flexDirection: "row", gap: 6 },
+  playBtn: { flex: 1, backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", minHeight: 52, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, flexDirection: "row", gap: 6 },
   playBtnText: { color: C.onPurple, fontSize: 15, fontWeight: "700" },
-  sideBtn: { backgroundColor: C.surface2, borderRadius: 999, minHeight: 48, justifyContent: "center", paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 5 },
+  sideBtn: { backgroundColor: C.surface2, borderRadius: 999, minHeight: 52, justifyContent: "center", paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 5 },
   sideBtnOn: { backgroundColor: C.purple },
   sideBtnText: { color: C.text2, fontSize: 13, fontWeight: "600" },
   sideBtnTextOn: { color: C.onPurple },
   progressRow: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 14 },
   progressTrack: { flex: 1, height: 4, borderRadius: 2, backgroundColor: C.surface2, overflow: "hidden" },
   progressFill: { height: 4, backgroundColor: C.purple },
-  progressText: { color: C.muted, fontSize: 12 },
+  progressText: { color: C.muted, fontSize: 13 },
   section: { marginTop: 18 },
   sectionTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
   castWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  castChip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 10, minHeight: 40, justifyContent: "center", maxWidth: 160 },
+  castChip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 10, minHeight: 44, justifyContent: "center", maxWidth: 160 },
   castChipText: { color: C.text2, fontSize: 13 },
   sourceCard: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: C.surface,
-    borderRadius: 12,
+    borderRadius: 14,
     paddingHorizontal: 12,
     paddingVertical: 10,
     marginTop: 18,
     gap: 10,
   },
-  sourceIcon: { color: C.purpleBright, fontSize: 18 },
+  sourceIcon: { color: C.purpleBright, fontSize: 17 },
   sourceMain: { flex: 1 },
   sourceName: { color: C.text, fontSize: 14, fontWeight: "600" },
-  sourceSub: { color: C.muted, fontSize: 12, marginTop: 2 },
-  sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 12, paddingVertical: 8, minHeight: 36, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
+  sourceSub: { color: C.muted, fontSize: 13, marginTop: 2 },
+  sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 12, paddingVertical: 8, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   sourceSwitchText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   episodesHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   epOrderBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 44, justifyContent: "center" },
@@ -448,7 +448,7 @@ const makeStyles = (C: ThemeTokens, insets: { top: number }) =>
   epBtn: {
     width: 52,
     height: 44,
-    borderRadius: 10,
+    borderRadius: 14,
     backgroundColor: C.surface2,
     alignItems: "center",
     justifyContent: "center",

@@ -1606,7 +1606,7 @@ function AppContent() {
                       accessibilityLabel={tf("ariaDelete", { v0: h.keyword })}
                       style={styles.searchChipDel}
                     >
-                      <Feather name="x" size={13} color={C.muted} />
+                      <Feather name="x" size={14} color={C.muted} />
                     </Pressable>
                   </View>
                 ))}
@@ -1975,7 +1975,7 @@ function AppContent() {
             ) : null}
           </View>
           <Pressable style={styles.searchEntry} accessibilityLabel={t("searchPlaceholder")} onPress={openSearch}>
-            <Feather name="search" size={15} color={C.muted} /><Text style={styles.searchEntryText}>{t("searchPlaceholder")}</Text>
+            <Feather name="search" size={14} color={C.muted} /><Text style={styles.searchEntryText}>{t("searchPlaceholder")}</Text>
           </Pressable>
           {tab === "home" ? renderHome() : renderCategory()}
         </>
@@ -2422,14 +2422,14 @@ const makeStyles = (C: ThemeTokens) =>
   },
   logo: { color: C.text, fontSize: 20, fontWeight: "700" },
   bellBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  bellText: { fontSize: 18 },
+  bellText: { fontSize: 17 },
   bellDot: { position: "absolute", top: 8, right: 9, width: 9, height: 9, borderRadius: 5, backgroundColor: C.red },
-  textInputFull: { backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10, minHeight: 44 },
+  textInputFull: { backgroundColor: C.surface2, borderRadius: 14, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10, minHeight: 44 },
   noticeRow: { flexDirection: "row", alignItems: "center", paddingVertical: 12, gap: 8 },
   noticeText: { color: C.text2, fontSize: 14, flex: 1 },
   noticeMain: { flex: 1 },
-  noticeBody: { color: C.muted, fontSize: 12, marginTop: 2 },
-  noticeArrow: { color: C.muted, fontSize: 18 },
+  noticeBody: { color: C.muted, fontSize: 13, marginTop: 2 },
+  noticeArrow: { color: C.muted, fontSize: 17 },
   noticeEmpty: { color: C.muted, fontSize: 14, textAlign: "center", paddingVertical: 24 },
   searchEntry: {
     marginHorizontal: 16,
@@ -2453,20 +2453,20 @@ const makeStyles = (C: ThemeTokens) =>
     marginBottom: 10,
   },
   sectionBar: { width: 3, height: 14, borderRadius: 2, backgroundColor: C.purple, marginRight: 8 },
-  sectionTitle: { flex: 1, color: C.text, fontSize: 16, fontWeight: "600" },
+  sectionTitle: { flex: 1, color: C.text, fontSize: 15, fontWeight: "600" },
   rowContent: { paddingHorizontal: 16, gap: 10, flexDirection: "row" },
   card: { width: 112 },
   cardFluid: { flex: 1 },
-  posterWrap: { width: 112, height: 168, borderRadius: 10, overflow: "hidden", backgroundColor: C.surface2 },
-  posterWrapFluid: { width: "100%", aspectRatio: 2 / 3, borderRadius: 10, overflow: "hidden", backgroundColor: C.surface2 },
+  posterWrap: { width: 112, height: 168, borderRadius: 14, overflow: "hidden", backgroundColor: C.surface2 },
+  posterWrapFluid: { width: "100%", aspectRatio: 2 / 3, borderRadius: 14, overflow: "hidden", backgroundColor: C.surface2 },
   poster: { width: "100%", height: "100%" },
   posterFallback: { alignItems: "center", justifyContent: "center", backgroundColor: C.surface2 },
-  posterFallbackText: { color: C.purpleBright, fontSize: 24 },
+  posterFallbackText: { color: C.purpleBright, fontSize: 20 },
   progressTrack: { position: "absolute", left: 0, right: 0, bottom: 0, height: 3, backgroundColor: "rgba(255,255,255,0.2)" },
   progressFill: { height: 3, backgroundColor: C.purple },
   cardTitle: { color: C.text, fontSize: 13, marginTop: 6 },
-  cardSub: { color: C.muted, fontSize: 12, marginTop: 2 },
-  skeleton: { height: 168, borderRadius: 10, backgroundColor: C.surface2, opacity: 0.6 },
+  cardSub: { color: C.muted, fontSize: 13, marginTop: 2 },
+  skeleton: { height: 168, borderRadius: 14, backgroundColor: C.surface2, opacity: 0.6 },
   continuePage: { width: Dimensions.get("window").width, paddingHorizontal: 16 },
   continueCard: { borderRadius: 22, overflow: "hidden", backgroundColor: C.surface2, minHeight: 280 },
   continueImg: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0, width: "100%", height: "100%" },
@@ -2477,8 +2477,8 @@ const makeStyles = (C: ThemeTokens) =>
   continueTitle: { color: "#fff", fontSize: 26, fontWeight: "800", marginTop: 14, marginBottom: 8 },
   continueSub: { color: "rgba(255,255,255,0.88)", fontSize: 15, lineHeight: 24 },
   continueTrack: { height: 6, backgroundColor: "rgba(255,255,255,0.3)", borderRadius: 3, marginTop: 14, marginBottom: 16 },
-  continueFill: { height: 6, backgroundColor: "#FFC46B", borderRadius: 3 },
-  continueBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: C.purple, borderRadius: 18, overflow: "hidden", minHeight: 54 },
+  continueFill: { height: 6, backgroundColor: "#00C6FF", borderRadius: 3 },
+  continueBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: C.purple, borderRadius: 18, overflow: "hidden", minHeight: 52 },
   continueBtnText: { color: C.onPurple, fontSize: 17, fontWeight: "700" },
   dots: { flexDirection: "row", justifyContent: "center", gap: 6, marginTop: 10 },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: C.muted },
@@ -2486,7 +2486,7 @@ const makeStyles = (C: ThemeTokens) =>
   heroCard: { marginHorizontal: 16, borderRadius: 14, overflow: "hidden", backgroundColor: C.surface2 },
   heroImg: { width: "100%", aspectRatio: 16 / 9 },
   heroShade: { position: "absolute", left: 0, right: 0, bottom: 0, padding: 12, backgroundColor: C.heroShade },
-  heroLabel: { color: C.blue, fontSize: 12 },
+  heroLabel: { color: C.blue, fontSize: 13 },
   heroPlayBtn: {
     position: "absolute",
     right: 12,
@@ -2498,7 +2498,7 @@ const makeStyles = (C: ThemeTokens) =>
     alignItems: "center",
     justifyContent: "center",
   },
-  heroTitle: { color: C.textOnMedia, fontSize: 16, fontWeight: "600", marginTop: 2 },
+  heroTitle: { color: C.textOnMedia, fontSize: 15, fontWeight: "600", marginTop: 2 },
   retryText: { color: C.muted, fontSize: 13, paddingHorizontal: 16 },
   chipRow: { paddingHorizontal: 16, gap: 8, flexDirection: "row", marginBottom: 10 },
   chipRowInner: { gap: 8, flexDirection: "row", paddingRight: 16 },
@@ -2506,7 +2506,7 @@ const makeStyles = (C: ThemeTokens) =>
   chipActive: { backgroundColor: C.selected },
   chipText: { color: C.text2, fontSize: 13 },
   chipTextActive: { color: C.selectedText },
-  liveCard: { width: 112, height: 84, borderRadius: 10, backgroundColor: C.surface2, padding: 8, justifyContent: "space-between", overflow: "hidden" },
+  liveCard: { width: 112, height: 84, borderRadius: 14, backgroundColor: C.surface2, padding: 8, justifyContent: "space-between", overflow: "hidden" },
   liveLogo: { width: "100%", height: 44, resizeMode: "contain" },
   liveName: { color: C.text, fontSize: 14, fontWeight: "600" },
   liveDotRow: { flexDirection: "row", alignItems: "center", gap: 4 },
@@ -2523,9 +2523,9 @@ const makeStyles = (C: ThemeTokens) =>
     paddingHorizontal: 5,
     paddingVertical: 2,
   },
-  liveBadgeText: { color: "#fff", fontSize: 9, fontWeight: "700" },
+  liveBadgeText: { color: "#fff", fontSize: 11, fontWeight: "700" },
   liveSub: { color: C.muted, fontSize: 11, flex: 1 },
-  feedEnd: { color: C.muted, fontSize: 12, textAlign: "center", marginTop: 24 },
+  feedEnd: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 24 },
   emptyWrap: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 32 },
   emptyMark: {
     width: 72,
@@ -2536,7 +2536,7 @@ const makeStyles = (C: ThemeTokens) =>
     justifyContent: "center",
     marginBottom: 16,
   },
-  emptyMarkText: { color: C.onPurple, fontSize: 28 },
+  emptyMarkText: { color: C.onPurple, fontSize: 26 },
   emptyTitle: { color: C.text, fontSize: 17, fontWeight: "600", textAlign: "center" },
   emptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
   primaryBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center" },
@@ -2565,14 +2565,14 @@ const makeStyles = (C: ThemeTokens) =>
     justifyContent: "center",
     paddingHorizontal: 4,
   },
-  tabBadgeText: { color: "#fff", fontSize: 10, fontWeight: "700" },
+  tabBadgeText: { color: "#fff", fontSize: 11, fontWeight: "700" },
   tabLabel: { color: C.muted, fontSize: 11, marginTop: 2 },
   tabLabelActive: { color: C.tabActive },
   tabActive: { color: C.tabActive },
   viewAllBtn: { paddingHorizontal: 8, minHeight: 44, justifyContent: "center" },
-  viewAllText: { color: C.muted, fontSize: 12 },
+  viewAllText: { color: C.muted, fontSize: 13 },
   placeholderWrap: { alignItems: "center", justifyContent: "center" },
-  placeholderText: { color: C.muted, fontSize: 16 },
+  placeholderText: { color: C.muted, fontSize: 15 },
   toast: {
     position: "absolute",
     left: 24,
@@ -2609,20 +2609,20 @@ const makeStyles = (C: ThemeTokens) =>
     marginTop: 6,
     marginBottom: 10,
   },
-  categoryName: { color: C.text, fontSize: 16, fontWeight: "600" },
+  categoryName: { color: C.text, fontSize: 15, fontWeight: "600" },
   filterToggle: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
   filterToggleActive: { backgroundColor: C.selected },
   filterToggleText: { color: C.text2, fontSize: 13 },
   filterRow: { flexDirection: "row", alignItems: "center", paddingLeft: 16, marginBottom: 8 },
   filterRowLabel: { color: C.muted, fontSize: 13, marginRight: 8 },
-  filterScopeNote: { color: C.muted, fontSize: 12, paddingHorizontal: 16, marginBottom: 8 },
+  filterScopeNote: { color: C.muted, fontSize: 13, paddingHorizontal: 16, marginBottom: 8 },
   gridRow: { paddingHorizontal: 16, gap: 10, marginBottom: 14 },
   categoryLoading: { color: C.muted, fontSize: 14, textAlign: "center", marginTop: 48 },
   retryBar: {
     marginHorizontal: 16,
     marginTop: 48,
     backgroundColor: C.surface2,
-    borderRadius: 10,
+    borderRadius: 14,
     paddingVertical: 12,
     alignItems: "center",
     flexDirection: "row",
@@ -2667,7 +2667,7 @@ const makeStyles = (C: ThemeTokens) =>
   searchPanelTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
   searchClearBtn: { color: C.muted, fontSize: 13, paddingVertical: 12, paddingHorizontal: 8 },
   searchChipWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  searchChip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 10, maxWidth: "88%", minHeight: 40, justifyContent: "center" },
+  searchChip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 10, maxWidth: "88%", minHeight: 44, justifyContent: "center" },
   searchChipHistory: {
     flexDirection: "row",
     alignItems: "center",
@@ -2692,7 +2692,7 @@ const makeStyles = (C: ThemeTokens) =>
   },
   searchResultsTitle: { color: C.text, fontSize: 15, fontWeight: "600", flex: 1 },
   searchResultsQuery: { color: C.purpleBright },
-  searchResultsCount: { color: C.muted, fontSize: 12 },
+  searchResultsCount: { color: C.muted, fontSize: 13 },
   searchLoading: { color: C.muted, fontSize: 14, textAlign: "center", marginTop: 48 },
   searchEmpty: { alignItems: "center", marginTop: 64, paddingHorizontal: 32 },
   searchEmptyMark: {
@@ -2704,8 +2704,8 @@ const makeStyles = (C: ThemeTokens) =>
     justifyContent: "center",
     marginBottom: 16,
   },
-  searchEmptyMarkText: { color: C.muted, fontSize: 30 },
-  searchEmptyTitle: { color: C.text, fontSize: 16, fontWeight: "600", textAlign: "center" },
+  searchEmptyMarkText: { color: C.muted, fontSize: 26 },
+  searchEmptyTitle: { color: C.text, fontSize: 15, fontWeight: "600", textAlign: "center" },
   searchEmptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
   gridWrap: { flexDirection: "row", flexWrap: "wrap", paddingHorizontal: 11 },
   gridCell: { width: "33.333%", paddingHorizontal: 5, marginBottom: 14 },

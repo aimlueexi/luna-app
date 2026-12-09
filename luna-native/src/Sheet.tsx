@@ -66,7 +66,7 @@ export function Sheet({
             <View style={styles.head}>
               <Text style={styles.title}>{title}</Text>
               <Pressable style={styles.closeBtn} onPress={onClose} accessibilityLabel={closeLabel}>
-                <Feather name="x" size={18} color={C.text2} />
+                <Feather name="x" size={17} color={C.text2} />
               </Pressable>
             </View>
           </View>
@@ -101,7 +101,7 @@ const makeStyles = (C: ThemeTokens) =>
     paddingTop: 14,
     paddingBottom: 8,
   },
-  title: { color: C.text, fontSize: 16, fontWeight: "700" },
+  title: { color: C.text, fontSize: 15, fontWeight: "700" },
   closeBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   closeText: { color: C.muted, fontSize: 15 },
   body: { paddingHorizontal: 16 },

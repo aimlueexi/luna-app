@@ -108,7 +108,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
             opts.onDelete?.();
           }}
         >
-          <Feather name="trash-2" size={18} color={C.text2} />
+          <Feather name="trash-2" size={17} color={C.text2} />
         </Pressable>
       ) : null}
       {opts.showPlay ? (
@@ -121,7 +121,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
           }}
         >
           <GradientFill />
-          <Feather name="play" size={13} color={C.onPurple} />
+          <Feather name="play" size={14} color={C.onPurple} />
           <Text style={styles.resumeBtnText}>{opts.playLabel || t("resumeBtn")}</Text>
         </Pressable>
       ) : null}
@@ -257,7 +257,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                             onPress={() => playItemWithDetail(item, hist?.currentEpisode || 1)}
                           >
                             <GradientFill />
-                            <Feather name="play" size={13} color={C.onPurple} />
+                            <Feather name="play" size={14} color={C.onPurple} />
                             <Text style={styles.resumeBtnText}>{t("resumeBtn")}</Text>
                           </Pressable>
                           <Pressable style={styles.cardDetail} accessibilityLabel={t("details")} onPress={openDetail}>
@@ -271,7 +271,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
               </View>
               {sortedWatchlistItems.length <= 2 ? (
                 <Pressable style={styles.discover} accessibilityLabel={t("goDiscover")} onPress={goHome}>
-                  <Text style={styles.discoverText}>{t("goDiscover")}</Text><Feather name="chevron-right" size={15} color={C.purpleBright} />
+                  <Text style={styles.discoverText}>{t("goDiscover")}</Text><Feather name="chevron-right" size={14} color={C.purpleBright} />
                 </Pressable>
               ) : null}
             </>
@@ -344,27 +344,27 @@ const makeStyles = (C: ThemeTokens) =>
   head: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingTop: 8, paddingBottom: 4 },
   headRight: { flexDirection: "row", alignItems: "center", gap: 4 },
   bellBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  bellText: { fontSize: 18 },
+  bellText: { fontSize: 17 },
   bellDot: { position: "absolute", top: 8, right: 8, width: 8, height: 8, borderRadius: 4, backgroundColor: C.red },
   pageTitle: { color: C.text, fontSize: 20, fontWeight: "700" },
   editBtn: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8 },
   editBtnText: { color: C.purpleBright, fontSize: 14 },
   tabs: { flexDirection: "row", paddingHorizontal: 16, gap: 8, marginTop: 6 },
-  tab: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 10, minHeight: 40, justifyContent: "center", flexShrink: 1 },
+  tab: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 10, minHeight: 44, justifyContent: "center", flexShrink: 1 },
   tabActive: { backgroundColor: C.selected },
   tabText: { color: C.text2, fontSize: 13 },
   tabTextActive: { color: C.selectedText },
   sectionHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, marginTop: 14, marginBottom: 6 },
   sectionTitle: { color: C.text, fontSize: 15, fontWeight: "600" },
-  sectionCount: { color: C.muted, fontSize: 12 },
+  sectionCount: { color: C.muted, fontSize: 13 },
   listContent: { paddingHorizontal: 16, paddingBottom: 24 },
-  row: { flexDirection: "row", alignItems: "center", backgroundColor: C.surface, borderRadius: 12, padding: 10, marginBottom: 10, gap: 10 },
+  row: { flexDirection: "row", alignItems: "center", backgroundColor: C.surface, borderRadius: 14, padding: 10, marginBottom: 10, gap: 10 },
   thumb: { width: 48, height: 72, borderRadius: 8, overflow: "hidden", backgroundColor: C.surface2, alignItems: "center", justifyContent: "center" },
   thumbImg: { width: "100%", height: "100%" },
   thumbFallback: { color: C.purpleBright, fontSize: 20, fontWeight: "600" },
   rowMain: { flex: 1 },
   rowTitle: { color: C.text, fontSize: 14, fontWeight: "600" },
-  rowSub: { color: C.muted, fontSize: 12, marginTop: 4 },
+  rowSub: { color: C.muted, fontSize: 13, marginTop: 4 },
   rowSubHl: { color: C.accentText },
   progressTrack: { height: 3, borderRadius: 2, backgroundColor: C.surface2, marginTop: 8 },
   progressFill: { height: 3, borderRadius: 2, backgroundColor: C.purple },
@@ -372,7 +372,7 @@ const makeStyles = (C: ThemeTokens) =>
   iconBtnText: { fontSize: 15 },
   playBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: C.purple, alignItems: "center", justifyContent: "center" },
   playBtnText: { color: C.onPurple, fontSize: 15 },
-  check: { width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: C.muted, alignItems: "center", justifyContent: "center" },
+  check: { width: 24, height: 24, borderRadius: 14, borderWidth: 2, borderColor: C.muted, alignItems: "center", justifyContent: "center" },
   checkOn: { backgroundColor: C.purple, borderColor: C.purple },
   checkText: { color: C.onPurple, fontSize: 13, fontWeight: "700" },
   editBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 4 },
@@ -383,15 +383,15 @@ const makeStyles = (C: ThemeTokens) =>
   btnDisabled: { opacity: 0.4 },
   discover: { alignItems: "center", paddingVertical: 14 },
   discoverText: { color: C.link, fontSize: 14 },
-  groupLabel: { color: C.muted, fontSize: 12, marginTop: 10, marginBottom: 8 },
+  groupLabel: { color: C.muted, fontSize: 13, marginTop: 10, marginBottom: 8 },
   groupHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  clearBtn: { minHeight: 36, justifyContent: "center", paddingHorizontal: 4 },
-  clearText: { color: C.muted, fontSize: 12 },
+  clearBtn: { minHeight: 44, justifyContent: "center", paddingHorizontal: 4 },
+  clearText: { color: C.muted, fontSize: 13 },
   overview: { marginHorizontal: 16, marginTop: 8, backgroundColor: C.surface, borderWidth: 1, borderColor: C.border, borderRadius: 18, padding: 16 },
-  overviewTitle: { color: C.text, fontSize: 18, fontWeight: "700" },
+  overviewTitle: { color: C.text, fontSize: 17, fontWeight: "700" },
   overviewDesc: { color: C.muted, fontSize: 13, lineHeight: 19, marginTop: 6, marginBottom: 12 },
   pills: { flexDirection: "row", gap: 10 },
-  pill: { flexDirection: "row", alignItems: "center", gap: 6, borderWidth: 1, borderColor: C.border, borderRadius: 999, paddingHorizontal: 14, minHeight: 40, justifyContent: "center" },
+  pill: { flexDirection: "row", alignItems: "center", gap: 6, borderWidth: 1, borderColor: C.border, borderRadius: 999, paddingHorizontal: 14, minHeight: 44, justifyContent: "center" },
   pillOn: { borderColor: C.purple, backgroundColor: C.selected },
   pillCount: { color: C.text, fontSize: 15, fontWeight: "700" },
   pillLabel: { color: C.text2, fontSize: 13 },
@@ -405,19 +405,19 @@ const makeStyles = (C: ThemeTokens) =>
   cardHeart: { position: "absolute", top: 8, right: 8, width: 36, height: 36, borderRadius: 18, backgroundColor: "rgba(11,15,42,0.72)", alignItems: "center", justifyContent: "center" },
   cardTitle: { position: "absolute", left: 12, right: 12, bottom: 10, color: "#fff", fontSize: 15, fontWeight: "700", textShadowColor: "rgba(0,0,0,0.6)", textShadowRadius: 6 },
   cardBody: { padding: 12 },
-  cardSub: { color: C.muted, fontSize: 12, marginBottom: 10 },
+  cardSub: { color: C.muted, fontSize: 13, marginBottom: 10 },
   cardBtns: { flexDirection: "row", gap: 8, marginTop: 10 },
-  cardPlay: { flex: 1.2, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, backgroundColor: C.purple, borderRadius: 12, overflow: "hidden", minHeight: 44 },
-  cardDetail: { flex: 1, borderWidth: 1, borderColor: C.border, borderRadius: 12, alignItems: "center", justifyContent: "center", minHeight: 44 },
+  cardPlay: { flex: 1.2, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, backgroundColor: C.purple, borderRadius: 14, overflow: "hidden", minHeight: 44 },
+  cardDetail: { flex: 1, borderWidth: 1, borderColor: C.border, borderRadius: 14, alignItems: "center", justifyContent: "center", minHeight: 44 },
   cardDetailText: { color: C.text2, fontSize: 14 },
-  resumeBtn: { flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 14, minHeight: 40, justifyContent: "center" },
+  resumeBtn: { flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 14, minHeight: 44, justifyContent: "center" },
   resumeBtnText: { color: C.onPurple, fontSize: 13, fontWeight: "700" },
   doneBadge: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(11,15,42,0.78)", alignItems: "center", paddingVertical: 2 },
-  doneBadgeText: { color: "#fff", fontSize: 10 },
+  doneBadgeText: { color: "#fff", fontSize: 11 },
   empty: { alignItems: "center", marginTop: 64, paddingHorizontal: 32 },
   emptyIconCircle: { width: 76, height: 76, borderRadius: 38, backgroundColor: C.surface2, alignItems: "center", justifyContent: "center", marginBottom: 14 },
   emptyIcon: { fontSize: 36, marginBottom: 12 },
-  emptyTitle: { color: C.text, fontSize: 16, fontWeight: "600", textAlign: "center" },
+  emptyTitle: { color: C.text, fontSize: 15, fontWeight: "600", textAlign: "center" },
   emptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
   primaryBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center", alignItems: "center" },
   primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },

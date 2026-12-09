@@ -567,7 +567,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
           <View style={styles.card}>
             {liveFavorites.map((f: any, i: number) => (
               <Pressable key={`${f.m3u}-${i}`} style={styles.favRow} accessibilityLabel={f.name} onPress={() => playLiveChannel({ name: f.name, url: f.m3u, logo: f.logo || "", group: f.group || "", tvgId: "" })}>
-                <Feather name="heart" size={15} color={C.red} />
+                <Feather name="heart" size={14} color={C.red} />
                 <Text style={styles.favName} numberOfLines={1}>
                   {f.name}
                 </Text>
@@ -583,7 +583,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
           <View style={styles.card}>
             {liveRecent.map((r: any, i: number) => (
               <Pressable key={`${r.m3u}-${i}`} style={styles.favRow} accessibilityLabel={r.name} onPress={() => playLiveChannel({ name: r.name, url: r.m3u, logo: r.logo || "", group: r.group || "", tvgId: "" })}>
-                <Feather name="clock" size={15} color={C.muted} />
+                <Feather name="clock" size={14} color={C.muted} />
                 <Text style={styles.favName} numberOfLines={1}>
                   {r.name}
                 </Text>
@@ -899,33 +899,33 @@ const makeStyles = (C: ThemeTokens) =>
   badge: { fontSize: 11, borderRadius: 6, paddingHorizontal: 5, paddingVertical: 1, overflow: "hidden" },
   badgeDefault: { backgroundColor: C.purple, color: C.onPurple },
   badgeAdult: { backgroundColor: C.red, color: C.onPurple },
-  srcUrl: { color: C.muted, fontSize: 12, marginTop: 3 },
-  srcMeta: { color: C.muted, fontSize: 12, marginTop: 3 },
+  srcUrl: { color: C.muted, fontSize: 13, marginTop: 3 },
+  srcMeta: { color: C.muted, fontSize: 13, marginTop: 3 },
   srcActions: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 2 },
   iconBtn: { width: 38, height: 44, alignItems: "center", justifyContent: "center" },
-  iconBtnText: { color: C.text2, fontSize: 16 },
+  iconBtnText: { color: C.text2, fontSize: 15 },
   starOn: { color: C.amber },
   starOff: { color: C.muted },
   heartOn: { color: C.red },
   empty: { alignItems: "center", marginTop: 48, paddingHorizontal: 32 },
   emptyIcon: { fontSize: 36, marginBottom: 12 },
-  emptyTitle: { color: C.text, fontSize: 16, fontWeight: "600", textAlign: "center" },
+  emptyTitle: { color: C.text, fontSize: 15, fontWeight: "600", textAlign: "center" },
   emptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
   primaryBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 20, paddingVertical: 12, marginTop: 12, minHeight: 44, justifyContent: "center", alignItems: "center" },
   primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   ghostBtn: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 10, minHeight: 44, justifyContent: "center", alignItems: "center" },
   ghostBtnText: { color: C.text2, fontSize: 14, fontWeight: "600" },
-  textInput: { flex: 1, backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, minHeight: 44 },
-  textInputFull: { backgroundColor: C.surface2, borderRadius: 10, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10, minHeight: 44 },
+  textInput: { flex: 1, backgroundColor: C.surface2, borderRadius: 14, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, minHeight: 44 },
+  textInputFull: { backgroundColor: C.surface2, borderRadius: 14, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10, minHeight: 44 },
   textArea: { minHeight: 96, textAlignVertical: "top" },
   fieldRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 10 },
-  fieldBtn: { backgroundColor: C.purple, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 11, minHeight: 44, justifyContent: "center" },
+  fieldBtn: { backgroundColor: C.purple, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 11, minHeight: 44, justifyContent: "center" },
   fieldBtnText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   confirmText: { color: C.text2, fontSize: 14, lineHeight: 20 },
   settingRowLabel: { color: C.text, fontSize: 15 },
-  settingRowDesc: { color: C.muted, fontSize: 12, marginTop: 3, lineHeight: 17 },
+  settingRowDesc: { color: C.muted, fontSize: 13, marginTop: 3, lineHeight: 17 },
   subpageSection: { color: C.muted, fontSize: 13, marginTop: 16, marginBottom: 8 },
-  favRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 14, minHeight: 48, gap: 10 },
+  favRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 14, minHeight: 52, gap: 10 },
   favIcon: { color: C.red, fontSize: 15 },
   favName: { color: C.text, fontSize: 14, flex: 1 },
   favPlay: { color: C.purpleBright, fontSize: 14 },
@@ -934,6 +934,6 @@ const makeStyles = (C: ThemeTokens) =>
   epgTime: { color: C.text2, fontSize: 13, width: 46 },
   epgMain: { flex: 1 },
   epgTitle: { color: C.text, fontSize: 14 },
-  epgChannel: { color: C.muted, fontSize: 12, marginTop: 2 },
-  epgNow: { color: C.accentText, fontSize: 12 },
+  epgChannel: { color: C.muted, fontSize: 13, marginTop: 2 },
+  epgNow: { color: C.accentText, fontSize: 13 },
 });

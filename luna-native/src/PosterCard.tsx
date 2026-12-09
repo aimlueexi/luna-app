@@ -124,11 +124,11 @@ const makeStyles = (C: ThemeTokens) =>
   StyleSheet.create({
   card: { width: 112 },
   cardFluid: { flex: 1 },
-  posterWrap: { width: 112, height: 168, borderRadius: 10, overflow: "hidden", backgroundColor: C.surface2 },
-  posterWrapFluid: { width: "100%", aspectRatio: 2 / 3, borderRadius: 10, overflow: "hidden", backgroundColor: C.surface2 },
+  posterWrap: { width: 112, height: 168, borderRadius: 14, overflow: "hidden", backgroundColor: C.surface2 },
+  posterWrapFluid: { width: "100%", aspectRatio: 2 / 3, borderRadius: 14, overflow: "hidden", backgroundColor: C.surface2 },
   poster: { width: "100%", height: "100%" },
   posterFallback: { alignItems: "center", justifyContent: "center", backgroundColor: C.surface2 },
-  posterFallbackText: { color: C.purpleBright, fontSize: 24 },
+  posterFallbackText: { color: C.purpleBright, fontSize: 20 },
   posterSkeleton: { position: "absolute", left: 0, top: 0, backgroundColor: C.surface2 },
   playBadge: {
     position: "absolute",
@@ -151,7 +151,7 @@ const makeStyles = (C: ThemeTokens) =>
     paddingHorizontal: 7,
     paddingVertical: 2,
   },
-  sourceBadgeText: { color: "#fff", fontSize: 10 },
+  sourceBadgeText: { color: "#fff", fontSize: 11 },
   heartBtn: {
     position: "absolute",
     top: 6,
@@ -166,5 +166,5 @@ const makeStyles = (C: ThemeTokens) =>
   progressTrack: { position: "absolute", left: 0, right: 0, bottom: 0, height: 3, backgroundColor: "rgba(255,255,255,0.2)" },
   progressFill: { height: 3, backgroundColor: C.purple },
   cardTitle: { color: C.text, fontSize: 13, marginTop: 6 },
-  cardSub: { color: C.muted, fontSize: 12, marginTop: 2 },
+  cardSub: { color: C.muted, fontSize: 13, marginTop: 2 },
 });
