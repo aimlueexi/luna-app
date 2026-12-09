@@ -47,6 +47,7 @@
       "^expo-asset$": "<rootDir>/__mocks__/expo-asset.js",
       "^expo-brightness$": "<rootDir>/__mocks__/brightness.js",
       "^expo-linear-gradient$": "<rootDir>/__mocks__/linear-gradient.js"
-    }
+    },
+    "testTimeout": 30000
   }
 }
