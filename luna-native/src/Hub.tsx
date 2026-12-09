@@ -287,6 +287,10 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                 onRowClick: () => playItemWithDetail(item, item.currentEpisode || 1),
                 showPlay: true,
                 resumeEp: item.currentEpisode || 1,
+                onDelete: () => {
+                  setWatchHistory((prev) => prev.filter((x) => x.id !== item.id));
+                  showToast(t("historyDeleted"));
+                },
               }),
             )
           )
