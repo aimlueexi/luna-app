@@ -129,3 +129,49 @@ describe("追剧 hub（批次 4）", () => {
     await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem("luna-watch-history")) || "[]")).toEqual([]));
   });
 });
+
+describe("追剧页布局优化（概览卡/双列卡/统一续播钮）", () => {
+  it("概览卡显示三计数，点胶囊跳对应 tab", async () => {
+    const { getByLabelText, getByText } = await render(<App />);
+    await waitFor(() => expect(getByLabelText("追剧")).toBeTruthy());
+    await fireEvent.press(getByLabelText("追剧"));
+    await waitFor(() => expect(getByText("片单与记录")).toBeTruthy());
+    expect(getByLabelText("1 追剧")).toBeTruthy();
+    expect(getByLabelText("1 历史")).toBeTruthy();
+    expect(getByLabelText("1 继续看")).toBeTruthy();
+    await fireEvent.press(getByLabelText("1 历史"));
+    await waitFor(() => expect(getByText("观看历史")).toBeTruthy());
+  });
+
+  it("追剧双列卡：状态角标 + 续播/详情按钮，点爱心取消追剧", async () => {
+    const { getByLabelText, getByText, queryByText } = await render(<App />);
+    await waitFor(() => expect(getByLabelText("追剧")).toBeTruthy());
+    await fireEvent.press(getByLabelText("追剧"));
+    await waitFor(() => expect(getByText("历史剧")).toBeTruthy());
+    expect(getByText("追剧中")).toBeTruthy();
+    expect(getByLabelText("续播")).toBeTruthy();
+    expect(getByLabelText("详情")).toBeTruthy();
+    await fireEvent.press(getByLabelText("取消追剧"));
+    await waitFor(() => expect(queryByText("历史剧")).toBeNull());
+  });
+
+  it("继续看与历史统一续播钮；历史已看完显示重播并可清空", async () => {
+    await AsyncStorage.setItem(
+      "luna-watch-history",
+      JSON.stringify([histItem, { ...histItem, id: "h2", title: "看完剧", progress: 100 }]),
+    );
+    const { getByLabelText, getAllByLabelText, getByText, queryByText } = await render(<App />);
+    await waitFor(() => expect(getByLabelText("追剧")).toBeTruthy());
+    await fireEvent.press(getByLabelText("追剧"));
+    await waitFor(() => expect(getByText("片单与记录")).toBeTruthy());
+    await fireEvent.press(getByLabelText("继续看"));
+    await waitFor(() => expect(getAllByLabelText("续播").length).toBeGreaterThan(0));
+    expect(getByText(/已看 40%/)).toBeTruthy();
+    await fireEvent.press(getByLabelText("历史"));
+    await waitFor(() => expect(getByText("看完剧")).toBeTruthy());
+    expect(getByLabelText("重播")).toBeTruthy();
+    expect(getAllByLabelText("续播").length).toBeGreaterThan(0);
+    await fireEvent.press(getByLabelText("清空观看历史"));
+    await waitFor(() => expect(queryByText("看完剧")).toBeNull());
+  });
+});
