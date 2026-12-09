@@ -77,17 +77,16 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
-          BUILD_ID=$(node -e 'const fs=require("fs"); const data=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); const items=Array.isArray(data)?data:[data]; const find=(x)=>{ if(!x||typeof x!=="object") return null; if(typeof x.id==="string" && /^[0-9a-f-]{36}$/i.test(x.id)) return x.id; for(const v of Object.values(x)){ const id=find(v); if(id) return id; } return null; }; const id=items.map(find).find(Boolean); if(!id) throw new Error("Could not find EAS build ID in build output"); process.stdout.write(id);' "$RUNNER_TEMP/eas-build.json")
-          echo "Downloading EAS build $BUILD_ID"
+          BUILD_ID=$(node -e 'const fs=require("fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); const xs=Array.isArray(d)?d:[d]; const walk=x=>{if(!x||typeof x!=="object")return null;if(typeof x.id==="string"&&/^[0-9a-f-]{36}$/i.test(x.id))return x.id;for(const v of Object.values(x)){const id=walk(v);if(id)return id;}return null;}; const id=xs.map(walk).find(Boolean);if(!id)throw Error("EAS build ID missing");process.stdout.write(id);' "$RUNNER_TEMP/eas-build.json")
           npx --yes eas-cli@latest build:download \
             --build-id "$BUILD_ID" \
-            --non-interactive
-          
-          APK_PATH=$(find /tmp/runner -name "*${BUILD_ID}*.apk" -print -quit 2>/dev/null || true)
-          test -n "$APK_PATH" || { echo "APK not found after download" >&2; exit 1; }
+            --non-interactive \
+            --json > "$RUNNER_TEMP/eas-download.json"
+            
+          APK_PATH=$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(!d.path)throw Error("EAS download path missing");process.stdout.write(d.path);' "$RUNNER_TEMP/eas-download.json")
+          test -f "$APK_PATH" || { echo "Downloaded APK not found: $APK_PATH" >&2; exit 1; }
           mkdir -p artifacts
-          cp "$APK_PATH" artifacts/luna-preview.apk
-          
+          cp "$APK_PATH" artifacts/luna-preview.apk  
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v6
