@@ -1915,17 +1915,19 @@ function AppContent() {
             <Text style={styles.logo}>
               Luna <Text style={{ color: C.blue }}>TV</Text>
             </Text>
-            <Pressable
-              style={styles.bellBtn}
-              accessibilityLabel={t("notifications")}
-              onPress={() => {
-                setNotifyDrawerOpen(true);
-                setUnreadNotice(false);
-              }}
-            >
-              <Feather name="bell" size={20} color={C.text2} />
-              {unreadNotice && noticeList.length > 0 ? <View style={styles.bellDot} /> : null}
-            </Pressable>
+            {tab === "home" ? (
+              <Pressable
+                style={styles.bellBtn}
+                accessibilityLabel={t("notifications")}
+                onPress={() => {
+                  setNotifyDrawerOpen(true);
+                  setUnreadNotice(false);
+                }}
+              >
+                <Feather name="bell" size={20} color={C.text2} />
+                {unreadNotice && noticeList.length > 0 ? <View style={styles.bellDot} /> : null}
+              </Pressable>
+            ) : null}
           </View>
           <Pressable style={styles.searchEntry} accessibilityLabel={t("searchPlaceholder")} onPress={openSearch}>
             <Feather name="search" size={15} color={C.muted} /><Text style={styles.searchEntryText}>{t("searchPlaceholder")}</Text>

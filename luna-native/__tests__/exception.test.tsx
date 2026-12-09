@@ -411,3 +411,22 @@ describe("异常场景：豆瓣点按直达详情 / 搜索限流", () => {
     expect(maxInflight).toBeGreaterThan(1);
   });
 });
+
+describe("通知铃铛入口范围", () => {
+  it("12.1 铃铛只在首页和我的显示，分类和追剧不显示", async () => {
+    fetchRule = (u) => {
+      if (u.includes("ac=list") || u.includes("ac=videolist"))
+        return { ok: true, status: 200, json: async () => ({ list: [{ ...listItem, vod_name: "首页片" }], class: [] }), text: async () => "" };
+      return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
+    };
+    const utils = await render(<App />);
+    await waitFor(() => expect(utils.getByText("首页片")).toBeTruthy(), { timeout: 6000 });
+    expect(utils.queryByLabelText("提醒")).toBeTruthy(); // 首页有
+    await fireEvent.press(utils.getByLabelText("分类"));
+    await waitFor(() => expect(utils.queryByLabelText("提醒")).toBeNull(), { timeout: 6000 });
+    await fireEvent.press(utils.getAllByLabelText("追剧").at(-1)!);
+    await waitFor(() => expect(utils.queryByLabelText("提醒")).toBeNull(), { timeout: 6000 });
+    await fireEvent.press(utils.getByLabelText("我的"));
+    await waitFor(() => expect(utils.queryByLabelText("提醒")).toBeTruthy(), { timeout: 6000 });
+  });
+});

@@ -152,10 +152,6 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
       <View style={styles.head}>
         <Text style={styles.pageTitle}>{t("hubTitle")}</Text>
         <View style={styles.headRight}>
-          <Pressable style={styles.bellBtn} accessibilityLabel={t("notifications")} onPress={ctx.openNotifications}>
-            <Feather name="bell" size={20} color={C.text2} />
-            {ctx.unreadNotice && ctx.noticeCount > 0 ? <View style={styles.bellDot} /> : null}
-          </Pressable>
           {hubTab === "watchlist" && sortedWatchlistItems.length > 0 ? (
           <Pressable
             style={styles.editBtn}
