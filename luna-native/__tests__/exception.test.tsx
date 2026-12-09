@@ -299,3 +299,58 @@ describe("异常场景：海报字段（ac=list 不带 vod_pic）", () => {
     await waitFor(() => expect(getByText("回落剧")).toBeTruthy(), { timeout: 6000 });
   });
 });
+
+describe("异常场景：父分类串行取数早停（真机并行超时）", () => {
+  const classes = [
+    { type_id: 20, type_pid: 0, type_name: "电影片" },
+    { type_id: 21, type_pid: 20, type_name: "动作片" },
+    { type_id: 22, type_pid: 20, type_name: "喜剧片" },
+    { type_id: 28, type_pid: 20, type_name: "纪录片" },
+  ];
+  const mk = (id: number, name: string) => ({ ...listItem, vod_id: id, vod_name: name });
+
+  it("10.1 父分类够一页即停，不再请求子分类", async () => {
+    const requested: string[] = [];
+    fetchRule = (u) => {
+      if (u.includes("ac=videolist") && u.includes("t=")) {
+        requested.push(u);
+        const list = Array.from({ length: 20 }, (_, i) => mk(1000 + i, `父类片${i}`));
+        return { ok: true, status: 200, json: async () => ({ list, pagecount: 5 }), text: async () => "" };
+      }
+      if (u.includes("ac=list"))
+        return { ok: true, status: 200, json: async () => ({ list: [mk(901, "首页片")], class: classes }), text: async () => "" };
+      if (u.includes("ac=videolist"))
+        return { ok: true, status: 200, json: async () => ({ list: [mk(901, "首页片")] }), text: async () => "" };
+      return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
+    };
+    const utils = await render(<App />);
+    await waitFor(() => expect(utils.getByText("首页片")).toBeTruthy(), { timeout: 6000 });
+    await fireEvent.press(utils.getByLabelText("分类"));
+    await waitFor(() => expect(utils.getByLabelText("电影")).toBeTruthy());
+    await fireEvent.press(utils.getByLabelText("电影"));
+    await waitFor(() => expect(utils.getByText("父类片0")).toBeTruthy(), { timeout: 6000 });
+    expect(requested).toHaveLength(1); // 只请求父分类 t=20，子分类未发
+    expect(requested[0]).toContain("t=20");
+  });
+
+  it("10.2 父分类请求失败时继续子分类，不空屏", async () => {
+    fetchRule = (u) => {
+      if (u.includes("ac=videolist") && u.includes("t=20")) throw new TypeError("Network request failed");
+      if (u.includes("ac=videolist") && u.includes("t=21"))
+        return { ok: true, status: 200, json: async () => ({ list: [mk(2001, "子分类片")], pagecount: 1 }), text: async () => "" };
+      if (u.includes("ac=videolist") && u.includes("t="))
+        return { ok: true, status: 200, json: async () => ({ list: [], pagecount: 1 }), text: async () => "" };
+      if (u.includes("ac=list"))
+        return { ok: true, status: 200, json: async () => ({ list: [mk(901, "首页片")], class: classes }), text: async () => "" };
+      if (u.includes("ac=videolist"))
+        return { ok: true, status: 200, json: async () => ({ list: [mk(901, "首页片")] }), text: async () => "" };
+      return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
+    };
+    const utils = await render(<App />);
+    await waitFor(() => expect(utils.getByText("首页片")).toBeTruthy(), { timeout: 6000 });
+    await fireEvent.press(utils.getByLabelText("分类"));
+    await waitFor(() => expect(utils.getByLabelText("电影")).toBeTruthy());
+    await fireEvent.press(utils.getByLabelText("电影"));
+    await waitFor(() => expect(utils.getByText("子分类片")).toBeTruthy(), { timeout: 6000 });
+  });
+});

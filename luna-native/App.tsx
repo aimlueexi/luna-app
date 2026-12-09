@@ -961,12 +961,16 @@ function AppContent() {
       if (targets.length === 1) {
         return fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(targets[0].type_id)}&pg=${pg}`);
       }
-      // 父分类展开：父+子分类同页并行取数，合并去重后按更新时间倒序，页数取各分类最大值
-      const results = await Promise.all(
-        targets.map((c: any) =>
-          fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(c.type_id)}&pg=${pg}`).catch(() => null),
-        ),
-      );
+      // 父分类展开：父+子分类串行取数、合并够一页（20 条）即停。
+      // 并行全发在真机上会互相抢带宽、全部撞 8 秒超时（暴风电影 11 个请求实测），串行早停最多 2-3 个请求
+      const results: any[] = [];
+      let collected = 0;
+      for (const c of targets) {
+        const d = await fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(c.type_id)}&pg=${pg}`).catch(() => null);
+        results.push(d);
+        collected += Array.isArray(d?.list) ? d.list.length : 0;
+        if (collected >= 20) break;
+      }
       const seen = new Set<string>();
       const merged: any[] = [];
       let pagecount = 0;
