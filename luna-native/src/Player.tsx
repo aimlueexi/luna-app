@@ -1028,7 +1028,7 @@ export function PlayerPage({
                 }
               }}
             >
-              <Feather name="layout" size={19} color={C.textOnMedia} />
+              <Feather name="maximize" size={19} color={C.textOnMedia} />
               <Text style={styles.topIconLabel} numberOfLines={1}>{t("pip")}</Text>
             </Pressable>
           </View>

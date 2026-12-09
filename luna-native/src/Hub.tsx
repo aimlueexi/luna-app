@@ -130,7 +130,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
 
   const emptyView = (icon: string, title: string, desc: string, showGoHome = false) => (
     <View style={styles.empty}>
-      <Feather name={icon as any} size={38} color={C.muted} />
+      <View style={styles.emptyIconCircle}><Feather name={icon as any} size={34} color={C.purpleBright} /></View>
       <Text style={styles.emptyTitle}>{title}</Text>
       <Text style={styles.emptyDesc}>{desc}</Text>
       {showGoHome ? (
@@ -415,6 +415,7 @@ const makeStyles = (C: ThemeTokens) =>
   doneBadge: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(11,15,42,0.78)", alignItems: "center", paddingVertical: 2 },
   doneBadgeText: { color: "#fff", fontSize: 10 },
   empty: { alignItems: "center", marginTop: 64, paddingHorizontal: 32 },
+  emptyIconCircle: { width: 76, height: 76, borderRadius: 38, backgroundColor: C.surface2, alignItems: "center", justifyContent: "center", marginBottom: 14 },
   emptyIcon: { fontSize: 36, marginBottom: 12 },
   emptyTitle: { color: C.text, fontSize: 16, fontWeight: "600", textAlign: "center" },
   emptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },

@@ -18,7 +18,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { Feather, Ionicons } from "@expo/vector-icons";
+import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./src/GradientFill";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -1398,7 +1398,7 @@ function AppContent() {
                 <View style={[styles.heroImg, styles.posterFallback]} />
               )}
               <View style={styles.heroPlayBtn}>
-                <Ionicons name="play" size={20} color="#fff" />
+                <Feather name="play" size={20} color="#fff" fill="#fff" />
               </View>
               <View style={styles.heroShade}>
                 <Text style={styles.heroLabel}>{t("heroKicker")}</Text>
@@ -1894,7 +1894,7 @@ function AppContent() {
 
   const tabs: Array<{ id: TabId; label: string; icon: string }> = [
     { id: "home", label: t("navHome"), icon: "home" },
-    { id: "category", label: t("navCategory"), icon: "grid" },
+    { id: "category", label: t("navCategory"), icon: "compass" },
     { id: "watchlist", label: t("navWatchlist"), icon: "heart" },
     { id: "profile", label: t("navProfile"), icon: "user" },
   ];
@@ -1996,7 +1996,7 @@ function AppContent() {
             }}
             accessibilityLabel={x.label}
           >
-            <View style={styles.tabIconWrap}>
+            <View style={[styles.tabIconWrap, tab === x.id && !showSearch ? styles.tabIconWrapOn : null]}>
               <Feather name={x.icon as any} size={22} color={tab === x.id && !showSearch ? C.tabActive : C.muted} />
               {x.id === "watchlist" && watchlistRenderCount > 0 ? (
                 <View style={styles.tabBadge}>
@@ -2551,6 +2551,7 @@ const makeStyles = (C: ThemeTokens) =>
     paddingBottom: 4,
   },
   tabItem: { flex: 1, alignItems: "center", paddingVertical: 6, minHeight: 44 },
+  tabIconWrapOn: { backgroundColor: C.tabActiveBg, borderRadius: 999, paddingHorizontal: 18, paddingVertical: 3 },
   tabIconWrap: { position: "relative" },
   tabBadge: {
     position: "absolute",

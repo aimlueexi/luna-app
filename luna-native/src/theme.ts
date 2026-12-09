@@ -32,6 +32,7 @@ export type ThemeTokens = {
   selected: string;
   selectedText: string;
   tabActive: string;
+  tabActiveBg: string;
   link: string;
   accentText: string;
   badge: string;
@@ -67,6 +68,7 @@ export const darkTokens: ThemeTokens = {
   selected: "#7A3BFF",
   selectedText: "#FFFFFF",
   tabActive: "#9D6BFF",
+  tabActiveBg: "rgba(122,59,255,0.28)",
   link: "#9D6BFF",
   accentText: "#00C6FF",
   badge: "#1E293B",
@@ -103,6 +105,7 @@ export const lightTokens: ThemeTokens = {
   selected: "#1D1D1F",
   selectedText: "#FFFFFF",
   tabActive: "#1D1D1F",
+  tabActiveBg: "rgba(29,29,31,0.10)",
   link: "#0066CC",
   accentText: "#7A3BFF",
   badge: "#ECECF1",

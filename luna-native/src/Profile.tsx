@@ -103,12 +103,16 @@ export function RadioRow({ label, checked, onPress }: { label: string; checked: 
   );
 }
 
+const MENU_ICON_COLORS: Record<string, string> = { sliders: "#7A3BFF", star: "#C63B6B", globe: "#0E7490", radio: "#B91C1C", film: "#5B21B6", package: "#92400E", shield: "#334155", wifi: "#065F46", database: "#1D4ED8", info: "#7A3BFF", key: "#334155", unlock: "#065F46", "external-link": "#1F2937", "refresh-cw": "#0E7490", "book-open": "#92400E" };
+
 function MenuRow({ icon, label, badge, onPress }: { icon: string; label: string; badge?: string; onPress: () => void }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
   return (
     <Pressable style={styles.menuRow} accessibilityLabel={label} onPress={onPress}>
-      <Feather name={icon as any} size={18} color={C.purpleBright} style={styles.menuIcon} />
+      <View style={[styles.menuIconTile, { backgroundColor: MENU_ICON_COLORS[icon] || "#7A3BFF" }]}>
+        <Feather name={icon as any} size={17} color="#fff" />
+      </View>
       <Text style={styles.menuLabel}>{label}</Text>
       {badge ? <Text style={styles.menuBadge}>{badge}</Text> : null}
       <Feather name="chevron-right" size={17} color={C.muted} />
@@ -155,18 +159,18 @@ export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: 
       </View>
       <Text style={styles.profileSection}>{t("sectionCommon")}</Text>
       <View style={styles.menuCard}>
-        <MenuRow icon="play" label={t("menuPlayback")} onPress={() => onOpenPage("playback")} />
-        <MenuRow icon="settings" label={t("menuRecommend")} onPress={() => onOpenPage("recommend")} />
+        <MenuRow icon="sliders" label={t("menuPlayback")} onPress={() => onOpenPage("playback")} />
+        <MenuRow icon="star" label={t("menuRecommend")} onPress={() => onOpenPage("recommend")} />
         <MenuRow icon="globe" label={t("menuLanguage")} badge={langBadge} onPress={() => onOpenPage("language")} />
         <MenuRow icon="radio" label={t("menuLive")} badge={`${liveSources.filter((s) => s.enabled).length}/${liveSources.length}`} onPress={() => onOpenPage("liveSource")} />
         <MenuRow icon="film" label={t("menuVideo")} badge={`${videoSources.filter((s) => s.enabled).length}/${videoSources.length}`} onPress={() => onOpenPage("videoSource")} />
-        <MenuRow icon="folder" label={t("menuTvbox")} badge={tf("badgeTvbox", { v0: tvboxSubs.length })} onPress={() => onOpenPage("tvbox")} />
+        <MenuRow icon="package" label={t("menuTvbox")} badge={tf("badgeTvbox", { v0: tvboxSubs.length })} onPress={() => onOpenPage("tvbox")} />
       </View>
       <Text style={styles.profileSection}>{t("sectionSystem")}</Text>
       <View style={styles.menuCard}>
-        <MenuRow icon="lock" label={t("menuLock")} badge={lockHash ? t("enabledOn") : t("enabledOff")} onPress={() => onOpenPage("lock")} />
+        <MenuRow icon="shield" label={t("menuLock")} badge={lockHash ? t("enabledOn") : t("enabledOff")} onPress={() => onOpenPage("lock")} />
         <MenuRow icon="wifi" label={t("menuNetwork")} badge={networkBadge} onPress={() => onOpenPage("network")} />
-        <MenuRow icon="file-text" label={t("menuData")} onPress={() => onOpenPage("data")} />
+        <MenuRow icon="database" label={t("menuData")} onPress={() => onOpenPage("data")} />
         <MenuRow icon="info" label={t("menuAbout")} badge={`Luna ${APP_VERSION}`} onPress={() => onOpenPage("about")} />
       </View>
     </ScrollView>
@@ -503,7 +507,7 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
       <View style={styles.card}>
         {lockHash ? (
           <>
-            <MenuRow icon="lock" label={t("changePassword")} onPress={() => openModal("change")} />
+            <MenuRow icon="key" label={t("changePassword")} onPress={() => openModal("change")} />
             <MenuRow
               icon="unlock"
               label={t("turnOffLock")}
@@ -514,7 +518,7 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
             />
           </>
         ) : (
-          <MenuRow icon="lock" label={t("setPwdTitle")} onPress={() => openModal("set")} />
+          <MenuRow icon="key" label={t("setPwdTitle")} onPress={() => openModal("set")} />
         )}
       </View>
 
@@ -691,7 +695,7 @@ const makeStyles = (C: ThemeTokens) =>
   profileSection: { color: C.muted, fontSize: 13, marginTop: 18, marginBottom: 8 },
   menuCard: { backgroundColor: C.surface, borderRadius: 14, overflow: "hidden" },
   menuRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 14, minHeight: 52, gap: 10 },
-  menuIcon: { width: 24, textAlign: "center" },
+  menuIconTile: { width: 36, height: 36, borderRadius: 11, alignItems: "center", justifyContent: "center" },
   menuLabel: { color: C.text, fontSize: 15, flex: 1 },
   menuBadge: { color: C.muted, fontSize: 12 },
   menuArrow: { color: C.muted, fontSize: 18 },

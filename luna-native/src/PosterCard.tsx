@@ -4,7 +4,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Image, Pressable, StyleSheet, Text, View } from "react-native";
-import { Feather, Ionicons } from "@expo/vector-icons";
+import { Feather } from "@expo/vector-icons";
 import type { VideoItem } from "./data";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
@@ -89,7 +89,7 @@ export function PosterCard({
             accessibilityLabel={toggleLabel}
             onPress={() => onToggleWatchlist(item.id, item)}
           >
-            <Ionicons name={isWatchlisted ? "heart" : "heart-outline"} size={16} color="#fff" />
+            <Feather name="heart" size={16} color={isWatchlisted ? "#FF4D6D" : "#fff"} fill={isWatchlisted ? "#FF4D6D" : "none"} />
           </Pressable>
         ) : null}
         {sourceBadge ? (
@@ -101,7 +101,7 @@ export function PosterCard({
         ) : null}
         {onPlayPress ? (
           <Pressable style={styles.playBadge} hitSlop={8} accessibilityLabel={playLabel} onPress={onPlayPress}>
-            <Ionicons name="play" size={14} color="#fff" />
+            <Feather name="play" size={14} color="#fff" fill="#fff" />
           </Pressable>
         ) : null}
         {showProgress && progress > 0 ? (
