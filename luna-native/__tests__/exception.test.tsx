@@ -354,3 +354,60 @@ describe("异常场景：父分类串行取数早停（真机并行超时）", (
     await waitFor(() => expect(utils.getByText("子分类片")).toBeTruthy(), { timeout: 6000 });
   });
 });
+
+describe("异常场景：豆瓣点按直达详情 / 搜索限流", () => {
+  const doubanRule = (hit: boolean) => (u: string) => {
+    if (u.includes("search_subjects"))
+      return { ok: true, status: 200, json: async () => ({ subjects: [{ id: "d1", title: "豆瓣热片一", cover: "", url: "https://movie.douban.com/subject/1" }] }), text: async () => "" };
+    if (u.includes("wd="))
+      return { ok: true, status: 200, json: async () => ({ list: hit ? [{ ...listItem, vod_id: 777, vod_name: "豆瓣热片一" }] : [] }), text: async () => "" };
+    if (u.includes("ac=list") || u.includes("ac=videolist"))
+      return { ok: true, status: 200, json: async () => ({ list: [{ ...listItem, vod_name: "首页片" }], class: [] }), text: async () => "" };
+    return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
+  };
+
+  it("11.1 豆瓣卡精确匹配到源站影片时直达详情，不进搜索页", async () => {
+    fetchRule = doubanRule(true);
+    const utils = await render(<App />);
+    await waitFor(() => expect(utils.getAllByText("豆瓣热片一").length).toBeGreaterThan(0), { timeout: 6000 });
+    await fireEvent.press(utils.getAllByLabelText("豆瓣热片一")[0]);
+    await waitFor(() => expect(utils.getByText("立即播放")).toBeTruthy(), { timeout: 6000 });
+  });
+
+  it("11.2 豆瓣卡源站无精确匹配时落到搜索页", async () => {
+    fetchRule = doubanRule(false);
+    const utils = await render(<App />);
+    await waitFor(() => expect(utils.getAllByText("豆瓣热片一").length).toBeGreaterThan(0), { timeout: 6000 });
+    await fireEvent.press(utils.getAllByLabelText("豆瓣热片一")[0]);
+    await waitFor(() => expect(utils.queryByText("立即播放")).toBeNull(), { timeout: 6000 });
+    await waitFor(() => expect(utils.getByDisplayValue("豆瓣热片一")).toBeTruthy(), { timeout: 6000 });
+  });
+
+  it("11.3 搜索并发不超过 4 个源", async () => {
+    await setSources(
+      Array.from({ length: 8 }, (_, i) => ({ id: `s${i}`, name: `源${i}`, api: `https://cms-${i}.example.com/api`, enabled: true, isDefault: i === 0 })),
+    );
+    let inflight = 0;
+    let maxInflight = 0;
+    fetchRule = async (u: string) => {
+      if (u.includes("wd=")) {
+        inflight += 1;
+        maxInflight = Math.max(maxInflight, inflight);
+        await new Promise((r) => setTimeout(r, 30));
+        inflight -= 1;
+        return { ok: true, status: 200, json: async () => ({ list: [{ ...listItem, vod_name: "并发片" }] }), text: async () => "" };
+      }
+      if (u.includes("ac=list") || u.includes("ac=videolist"))
+        return { ok: true, status: 200, json: async () => ({ list: [{ ...listItem, vod_name: "首页片" }], class: [] }), text: async () => "" };
+      return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
+    };
+    const utils = await render(<App />);
+    await waitFor(() => expect(utils.getByText("首页片")).toBeTruthy(), { timeout: 6000 });
+    await fireEvent.press(utils.getByLabelText("搜索片名、演员或热播剧..."));
+    const input = await waitFor(() => utils.getByPlaceholderText("搜索片名、演员或热播剧..."), { timeout: 6000 });
+    await fireEvent.changeText(input, "并发片");
+    await waitFor(() => expect(utils.getAllByText("并发片").length).toBeGreaterThan(0), { timeout: 8000 });
+    expect(maxInflight).toBeLessThanOrEqual(4);
+    expect(maxInflight).toBeGreaterThan(1);
+  });
+});

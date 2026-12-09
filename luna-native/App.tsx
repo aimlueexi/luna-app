@@ -307,19 +307,37 @@ function AppContent() {
   // 换源测速（详情与播放器共用）
   const { probes: sourceProbes, probe: probeSourcesByTitle } = useSourceProbes(videoSources, adultFilter, hideAdultSource);
 
-  // 卡片点按入口：豆瓣条目走搜索（与原型一致），其余开详情
+  // 卡片点按入口：豆瓣条目无播放源，先按片名在源站找精确匹配直达详情（与最新上映一致），
+  // 找不到才落到搜索页；其余条目直接开详情
   const openItem = useCallback(
     (item: VideoItem) => {
       Keyboard.dismiss();
       if (String(item.id || "").startsWith("douban-")) {
-        setSearchQuery(item.title);
-        setShowSearch(true);
+        const pool = videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult));
+        const ordered = [...pool].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
+        (async () => {
+          for (const src of ordered) {
+            try {
+              const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(item.title)}`);
+              const list = Array.isArray(d?.list) ? d.list : [];
+              const hit = list.find((v: any) => String(v?.vod_name || "").trim() === item.title.trim());
+              if (hit) {
+                openCmsDetail(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""));
+                return;
+              }
+            } catch {
+              // 下一个源
+            }
+          }
+          setSearchQuery(item.title);
+          setShowSearch(true);
+        })();
         return;
       }
       openCmsDetail(item);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [videoSources, adultFilter, hideAdultSource],
   );
 
   // CMS 影片：先开详情页，再异步取详情（集数/播放地址）回填；无 cmsSourceApi 的历史/导入条目直接用本地数据开详情
@@ -1156,58 +1174,74 @@ function AppContent() {
     const searchTimer = setTimeout(() => {
       setSearchLoading(true);
       setSearchProgress({ done: 0, total: ordered.length });
-      Promise.allSettled(
-        ordered.map((s) =>
-          fetchJsonViaProxy(`${s.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(q)}`)
-            .then((d) => (Array.isArray(d?.list) ? d.list : []).slice(0, 9).map((v: any) => mapCmsVod(v, s.name, s.api, s.detailUrl || "")))
-            .finally(() => {
-              if (seq === searchSeqRef.current) setSearchProgress((pr) => ({ ...pr, done: pr.done + 1 }));
-            }),
-        ),
-      )
-        .then((settled) => {
-          if (seq !== searchSeqRef.current) return;
-          const seenKeys = new Set<string>();
-          const seenTitles = new Set<string>();
-          const seenIds = new Set<string>();
-          const merged: any[] = [];
-          const srcCounts = new Map<string, number>();
-          let contributing = 0;
-          settled.forEach((r) => {
-            if (r.status !== "fulfilled" || r.value.length === 0) return;
-            contributing += 1;
-            r.value.forEach((it: any) => {
-              // 去重键 = 片名 + 年份：同名不同年（翻拍/新版）不误合并；无年份时按片名去重
-              const t2 = (it.title || "").trim().toLowerCase();
-              const y = (it.year || "").trim();
-              if (!t2) return;
-              const key2 = y ? `${t2}|${y}` : t2;
-              srcCounts.set(key2, (srcCounts.get(key2) || 0) + 1);
-              if (y ? seenKeys.has(`${t2}|${y}`) : seenTitles.has(t2)) return;
-              seenKeys.add(`${t2}|${y}`);
-              seenTitles.add(t2);
-              if (seenIds.has(it.id)) it.id = `${it.id}@${it.cmsSourceName || ""}`;
-              seenIds.add(it.id);
-              merged.push(it);
-            });
+      // 限流并发（同时最多 4 个源）+ 渐进出结果：14 源全并行在真机上互相抢带宽、
+      // 多数撞 8 秒超时（与分类父子并行同一病）；哪个源先回来先合并显示，不等全部查完
+      const settled: PromiseSettledResult<any[]>[] = [];
+      const publish = () => {
+        if (seq !== searchSeqRef.current) return;
+        const seenKeys = new Set<string>();
+        const seenTitles = new Set<string>();
+        const seenIds = new Set<string>();
+        const merged: any[] = [];
+        const srcCounts = new Map<string, number>();
+        let contributing = 0;
+        settled.forEach((r) => {
+          if (r.status !== "fulfilled" || r.value.length === 0) return;
+          contributing += 1;
+          r.value.forEach((it: any) => {
+            const t2 = (it.title || "").trim().toLowerCase();
+            const y = (it.year || "").trim();
+            if (!t2) return;
+            const key2 = y ? `${t2}|${y}` : t2;
+            srcCounts.set(key2, (srcCounts.get(key2) || 0) + 1);
+            if (y ? seenKeys.has(`${t2}|${y}`) : seenTitles.has(t2)) return;
+            seenKeys.add(`${t2}|${y}`);
+            seenTitles.add(t2);
+            if (seenIds.has(it.id)) it.id = `${it.id}@${it.cmsSourceName || ""}`;
+            seenIds.add(it.id);
+            merged.push(it);
           });
+        });
+        const qNorm = q.trim().toLowerCase();
+        const relTier = (title: string) => {
+          const x = (title || "").toLowerCase();
+          return x === qNorm ? 0 : x.startsWith(qNorm) ? 1 : 2;
+        };
+        merged.forEach((it: any) => {
+          const t3 = (it.title || "").trim().toLowerCase();
+          const y3 = (it.year || "").trim();
+          it.srcCount = srcCounts.get(y3 ? `${t3}|${y3}` : t3) || 1;
+        });
+        merged.sort((a: any, b: any) => relTier(a.title) - relTier(b.title));
+        setSourceSearchResults(merged.slice(0, 18));
+        setSearchSourceCount(contributing);
+      };
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < ordered.length) {
+          if (seq !== searchSeqRef.current) return;
+          const src = ordered[cursor++];
+          try {
+            const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(q)}`);
+            const items = (Array.isArray(d?.list) ? d.list : []).slice(0, 9).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
+            settled.push({ status: "fulfilled", value: items });
+          } catch (e) {
+            settled.push({ status: "rejected", reason: e });
+          }
+          if (seq === searchSeqRef.current) {
+            setSearchProgress((pr) => ({ ...pr, done: pr.done + 1 }));
+            publish();
+          }
+        }
+      };
+      Promise.all(Array.from({ length: Math.min(4, ordered.length) }, () => worker()))
+        .then(() => {
+          if (seq !== searchSeqRef.current) return;
           if (settled.length > 0 && settled.every((r) => r.status === "rejected")) {
             setSearchAllFailed(true);
             showToast(t("searchFailed"));
           }
-          const qNorm = q.trim().toLowerCase();
-          const relTier = (title: string) => {
-            const x = (title || "").toLowerCase();
-            return x === qNorm ? 0 : x.startsWith(qNorm) ? 1 : 2;
-          };
-          merged.forEach((it: any) => {
-            const t3 = (it.title || "").trim().toLowerCase();
-            const y3 = (it.year || "").trim();
-            it.srcCount = srcCounts.get(y3 ? `${t3}|${y3}` : t3) || 1;
-          });
-          merged.sort((a: any, b: any) => relTier(a.title) - relTier(b.title));
-          setSourceSearchResults(merged.slice(0, 18));
-          setSearchSourceCount(contributing);
+          publish();
           setSearchLoading(false);
         })
         .catch(() => {
@@ -1311,10 +1345,7 @@ function AppContent() {
             <Pressable
               style={styles.heroCard}
               accessibilityLabel={heroItem.title}
-              onPress={() => {
-                setSearchQuery(heroItem.title);
-                openSearch();
-              }}
+              onPress={() => openItem(heroItem)}
             >
               {heroItem.poster ? (
                 <Image source={{ uri: heroItem.poster, headers: doubanImageHeaders(heroItem.poster) }} style={styles.heroImg} />
