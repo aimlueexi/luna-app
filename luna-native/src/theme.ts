@@ -91,7 +91,7 @@ export const lightTokens: ThemeTokens = {
   surface2: "#ECECF1",
   text: "#1D1D1F",
   text2: "#6E6E73",
-  muted: "#AEAEB2",
+  muted: "#6E6E73",
   purple: "#7A3BFF",
   // 浅底上 #9D6BFF 对比不足，强调文字改用品牌紫（原型浅色覆盖同此做法）
   purpleBright: "#7A3BFF",

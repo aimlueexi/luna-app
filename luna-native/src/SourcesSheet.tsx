@@ -87,7 +87,7 @@ const makeStyles = (C: ThemeTokens) =>
   StyleSheet.create({
   head: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 6 },
   count: { color: C.muted, fontSize: 13 },
-  retestBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 32, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 4 },
+  retestBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 4 },
   retestText: { color: C.purpleBright, fontSize: 13 },
   row: {
     flexDirection: "row",

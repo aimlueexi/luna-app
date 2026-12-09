@@ -1416,7 +1416,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   section: { marginTop: 18 },
   sectionTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
   episodesHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  epOrderBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 32, justifyContent: "center" },
+  epOrderBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 44, justifyContent: "center" },
   epOrderText: { color: C.purpleBright, fontSize: 13 },
   rangeRow: { gap: 8, flexDirection: "row", marginBottom: 10 },
   chip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },

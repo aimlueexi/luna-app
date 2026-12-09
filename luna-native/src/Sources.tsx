@@ -447,7 +447,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
       return;
     }
     const id = newId("live");
-    setLiveSources((prev) => [...prev, { id, name: "粘贴的 M3U", m3u: chans[0].url, epg: "", enabled: true, channelCount: chans.length, channelState: "ok" }]);
+    setLiveSources((prev) => [...prev, { id, name: t("pastedM3u"), m3u: chans[0].url, epg: "", enabled: true, channelCount: chans.length, channelState: "ok" }]);
     setLiveChannels((prev) => ({ ...prev, [id]: chans }));
     setImportText("");
     setShowImport(false);

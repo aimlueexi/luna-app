@@ -229,7 +229,7 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
       const m3u = typeof s?.m3u === "string" ? s.m3u : typeof s?.url === "string" ? s.url : "";
       if (!m3u || knownLive.has(m3u)) return;
       knownLive.add(m3u);
-      mergedLive.push({ id: newId("live"), name: typeof s.name === "string" && s.name ? s.name : "未命名直播源", m3u, epg: typeof s.epg === "string" ? s.epg : "", enabled: s.enabled !== false });
+      mergedLive.push({ id: newId("live"), name: typeof s.name === "string" && s.name ? s.name : ctx.t("unnamedLiveSource"), m3u, epg: typeof s.epg === "string" ? s.epg : "", enabled: s.enabled !== false });
       liveChanged = true;
       counts.live += 1;
     });
@@ -249,7 +249,7 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
     } else if (favs.every((x: any) => x && typeof x === "object")) {
       // 外部配置形状认 url 字段，Luna 形状认 m3u，两者都收（对齐参考版）
       const chans = favs
-        .map((x: any) => ({ name: typeof x.name === "string" && x.name ? x.name : "未命名直播源", m3u: typeof x.m3u === "string" && x.m3u ? x.m3u : typeof x.url === "string" ? x.url : "", logo: typeof x.logo === "string" ? x.logo : "", group: typeof x.group === "string" ? x.group : "" }))
+        .map((x: any) => ({ name: typeof x.name === "string" && x.name ? x.name : ctx.t("unnamedLiveSource"), m3u: typeof x.m3u === "string" && x.m3u ? x.m3u : typeof x.url === "string" ? x.url : "", logo: typeof x.logo === "string" ? x.logo : "", group: typeof x.group === "string" ? x.group : "" }))
         .filter((x: any) => x.m3u);
       if (chans.length > 0) ctx.setLiveFavorites(chans.slice(0, 50));
     }
@@ -258,7 +258,7 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
     const recent = parsed.live.recent;
     if (recent.every((x: any) => x && typeof x === "object")) {
       const chans = recent
-        .map((x: any) => ({ name: typeof x.name === "string" && x.name ? x.name : "未命名直播源", m3u: typeof x.m3u === "string" && x.m3u ? x.m3u : typeof x.url === "string" ? x.url : "", logo: typeof x.logo === "string" ? x.logo : "", group: typeof x.group === "string" ? x.group : "" }))
+        .map((x: any) => ({ name: typeof x.name === "string" && x.name ? x.name : ctx.t("unnamedLiveSource"), m3u: typeof x.m3u === "string" && x.m3u ? x.m3u : typeof x.url === "string" ? x.url : "", logo: typeof x.logo === "string" ? x.logo : "", group: typeof x.group === "string" ? x.group : "" }))
         .filter((x: any) => x.m3u);
       if (chans.length > 0) ctx.setLiveRecent(chans.slice(0, 14));
     }
