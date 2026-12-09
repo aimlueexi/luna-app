@@ -160,7 +160,7 @@ export function PlayerPage({
   const scrubTargetRef = useRef<number | null>(null);
   const slowBufferTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const gestureEngagedRef = useRef(false);
-  const resumeAppliedRef = useRef(false);
+  const resumeAppliedForRef = useRef(0);
   const historyWriteRef = useRef<{ ts: number; pct: number }>({ ts: 0, pct: -1 });
   // QoS 计时：换源/换集时记启动时刻，sourceLoad 记一次起播耗时，loading→playing 记缓冲
   const qosLaunchTsRef = useRef(0);
@@ -185,6 +185,7 @@ export function PlayerPage({
     scrubbing,
     qosEnabled,
     onQosEvent,
+    resumePosition,
   };
 
   // 关闭播放器时强制回写一次进度，避免节流窗口内退出导致进度没落盘；全屏中关闭时恢复竖屏
@@ -328,7 +329,7 @@ export function PlayerPage({
     setControlsVisible(true);
     setSeekIndicator(null);
     setFastForward(false);
-    resumeAppliedRef.current = false;
+    resumeAppliedForRef.current = 0;
     historyWriteRef.current = { ts: 0, pct: -1 };
     if (!sessionHintShown) {
       sessionHintShown = true;
@@ -424,15 +425,15 @@ export function PlayerPage({
       } catch {
         /* 轨道不可读时保持空 */
       }
-      // 只在刚打开播放器时做一次断点续播（>5 秒同集）
-      if (!resumeAppliedRef.current) {
-        resumeAppliedRef.current = true;
-        if (resumePosition > 5) {
-          try {
-            player.currentTime = resumePosition;
-          } catch {
-            /* 忽略 */
-          }
+      // 断点续播（>5 秒）：首次打开与切源（resumePosition 变化）各应用一次，
+      // 读 stateRef 最新值，避免事件闭包捕获旧 resumePosition
+      const rp = stateRef.current.resumePosition || 0;
+      if (rp > 5 && resumeAppliedForRef.current !== rp) {
+        resumeAppliedForRef.current = rp;
+        try {
+          player.currentTime = rp;
+        } catch {
+          /* 忽略 */
         }
       }
     });

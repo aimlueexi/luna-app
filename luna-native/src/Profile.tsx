@@ -505,7 +505,7 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
           <>
             <MenuRow icon="lock" label={t("changePassword")} onPress={() => openModal("change")} />
             <MenuRow
-              icon="🔓"
+              icon="unlock"
               label={t("turnOffLock")}
               onPress={() => {
                 setCurrent("");
