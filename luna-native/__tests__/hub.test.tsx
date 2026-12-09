@@ -187,3 +187,14 @@ describe("继续看单个清理", () => {
     await waitFor(() => expect(queryByText("历史剧")).toBeNull());
   });
 });
+
+describe("首页继续观看大卡", () => {
+  it("大卡显示继续观看角标与继续播按钮，无爱心、无从头看", async () => {
+    await AsyncStorage.setItem("luna-video-sources", JSON.stringify([{ id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true, isDefault: true }]));
+    const { getByText, getByLabelText, queryByText, queryByLabelText } = await render(<App />);
+    await waitFor(() => expect(getByText("继续观看")).toBeTruthy(), { timeout: 8000 });
+    expect(getByLabelText("继续播")).toBeTruthy();
+    expect(queryByText("从头看")).toBeNull();
+    expect(queryByLabelText("取消追剧")).toBeNull();
+  });
+});

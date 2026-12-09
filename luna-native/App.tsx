@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BackHandler,
+  Dimensions,
   FlatList,
   Image,
   Keyboard,
@@ -1083,6 +1084,7 @@ function AppContent() {
   const [showSearch, setShowSearch] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [continuePage, setContinuePage] = useState(0);
   const [sourceSearchResults, setSourceSearchResults] = useState<VideoItem[]>([]);
   const [searchSourceCount, setSearchSourceCount] = useState(0);
   const [searchAllFailed, setSearchAllFailed] = useState(false);
@@ -1316,27 +1318,70 @@ function AppContent() {
       <ScrollView style={styles.flex} contentContainerStyle={styles.homeContent}>
         {unfinishedWatching.length > 0 ? (
           <View>
-            <SectionTitle title={t("homeContinue")} color={C.blue} />
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
+            <ScrollView
+              horizontal
+              pagingEnabled
+              showsHorizontalScrollIndicator={false}
+              onMomentumScrollEnd={(e) => {
+                const w = e.nativeEvent.layoutMeasurement.width || 1;
+                setContinuePage(Math.round(e.nativeEvent.contentOffset.x / w));
+              }}
+            >
               {unfinishedWatching.map((item) => (
-                <PosterCard
-                  key={item.id}
-                  item={item}
-                  showProgress
-                  subText={
-                    (item.currentEpisode || 0) > 0
-                      ? tf("epWithSuffix", { v0: item.currentEpisode, v1: displayTimeLeft(lang, item.timeLeft || "") })
-                      : displayTimeLeft(lang, item.timeLeft || "")
-                  }
-                  onPress={() => openItem(item)}
-                  onPlayPress={() => playItemWithDetail(item, item.currentEpisode || 1)}
-                  playLabel={t("resumePlay")}
-                  isWatchlisted={myWatchlist.includes(item.id)}
-                  onToggleWatchlist={toggleWatchlist}
-                  toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")}
-                />
+                <View key={item.id} style={styles.continuePage}>
+                  <Pressable style={styles.continueCard} accessibilityLabel={item.title} onPress={() => openItem(item)}>
+                    {item.poster ? (
+                      <Image source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }} style={styles.continueImg} />
+                    ) : (
+                      <View style={[styles.continueImg, styles.posterFallback]} />
+                    )}
+                    <View style={styles.continueShade} />
+                    <View style={styles.continueIn}>
+                      <View style={styles.continueBadge}>
+                        <Text style={styles.continueBadgeText}>{t("homeContinue")}</Text>
+                      </View>
+                      <Text style={styles.continueTitle} numberOfLines={1}>
+                        {(item.currentEpisode || 0) > 0 && (item.episodes || 1) > 1
+                          ? `${item.title} ${tf("epTitle", { v0: item.currentEpisode })}`
+                          : item.title}
+                      </Text>
+                      <Text style={styles.continueSub} numberOfLines={1}>
+                        {displayTimeLeft(lang, item.timeLeft || "")} · {tf("watchedPct", { v0: Math.round(item.progress || 0) })}
+                      </Text>
+                      {item.watchedAt ? (
+                        <Text style={styles.continueSub}>
+                          {tf("watchedAtLabel", {
+                            v0: `${String(new Date(item.watchedAt).getMonth() + 1).padStart(2, "0")}-${String(new Date(item.watchedAt).getDate()).padStart(2, "0")} ${new Date(item.watchedAt).toTimeString().slice(0, 5)}`,
+                          })}
+                        </Text>
+                      ) : null}
+                      <View style={styles.continueTrack}>
+                        <View style={[styles.continueFill, { width: `${Math.min(100, Math.max(0, item.progress || 0))}%` }]} />
+                      </View>
+                      <Pressable
+                        style={styles.continueBtn}
+                        accessibilityLabel={t("continuePlayBtn")}
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          playItemWithDetail(item, item.currentEpisode || 1);
+                        }}
+                      >
+                        <GradientFill />
+                        <Feather name="play" size={16} color={C.onPurple} />
+                        <Text style={styles.continueBtnText}>{t("continuePlayBtn")}</Text>
+                      </Pressable>
+                    </View>
+                  </Pressable>
+                </View>
               ))}
             </ScrollView>
+            {unfinishedWatching.length > 1 ? (
+              <View style={styles.dots}>
+                {unfinishedWatching.map((item, i) => (
+                  <View key={item.id} style={[styles.dot, i === continuePage ? styles.dotOn : null]} />
+                ))}
+              </View>
+            ) : null}
           </View>
         ) : null}
 
@@ -2422,6 +2467,22 @@ const makeStyles = (C: ThemeTokens) =>
   cardTitle: { color: C.text, fontSize: 13, marginTop: 6 },
   cardSub: { color: C.muted, fontSize: 12, marginTop: 2 },
   skeleton: { height: 168, borderRadius: 10, backgroundColor: C.surface2, opacity: 0.6 },
+  continuePage: { width: Dimensions.get("window").width, paddingHorizontal: 16 },
+  continueCard: { borderRadius: 22, overflow: "hidden", backgroundColor: C.surface2, minHeight: 280 },
+  continueImg: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0, width: "100%", height: "100%" },
+  continueShade: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: "rgba(11,15,42,0.45)" },
+  continueIn: { padding: 20 },
+  continueBadge: { alignSelf: "flex-start", backgroundColor: "rgba(255,255,255,0.22)", borderWidth: 1, borderColor: "rgba(255,255,255,0.35)", borderRadius: 999, paddingHorizontal: 14, paddingVertical: 6 },
+  continueBadgeText: { color: "#fff", fontSize: 13 },
+  continueTitle: { color: "#fff", fontSize: 26, fontWeight: "800", marginTop: 14, marginBottom: 8 },
+  continueSub: { color: "rgba(255,255,255,0.88)", fontSize: 15, lineHeight: 24 },
+  continueTrack: { height: 6, backgroundColor: "rgba(255,255,255,0.3)", borderRadius: 3, marginTop: 14, marginBottom: 16 },
+  continueFill: { height: 6, backgroundColor: "#FFC46B", borderRadius: 3 },
+  continueBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: C.purple, borderRadius: 18, overflow: "hidden", minHeight: 54 },
+  continueBtnText: { color: C.onPurple, fontSize: 17, fontWeight: "700" },
+  dots: { flexDirection: "row", justifyContent: "center", gap: 6, marginTop: 10 },
+  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: C.muted },
+  dotOn: { backgroundColor: C.blue, width: 14 },
   heroCard: { marginHorizontal: 16, borderRadius: 14, overflow: "hidden", backgroundColor: C.surface2 },
   heroImg: { width: "100%", aspectRatio: 16 / 9 },
   heroShade: { position: "absolute", left: 0, right: 0, bottom: 0, padding: 12, backgroundColor: C.heroShade },
