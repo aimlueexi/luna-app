@@ -5,15 +5,14 @@ import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Appearance, StyleSheet } from "react-native";
 import App from "../App";
+import { installFetch, makeFetchMock } from "./mock-fetch";
 import { darkTokens, getTokens, lightTokens, resolveTheme } from "../src/theme";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
 );
 
-const mockFetch = jest.fn(async (url: string) => {
-  const rawU = String(url);
-  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
+const mockFetch = makeFetchMock(async (u) => {
   if (u.includes("search_subjects")) {
     return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
   }
@@ -26,8 +25,7 @@ beforeEach(async () => {
   await AsyncStorage.clear();
   await AsyncStorage.setItem("luna-language", "zh-CN");
   await AsyncStorage.setItem("luna-disclaimer-accepted", "1");
-  (globalThis as any).fetch = mockFetch;
-  mockFetch.mockClear();
+  installFetch(mockFetch);
   schemeListener = null;
   jest.spyOn(Appearance, "getColorScheme").mockReturnValue("dark");
   jest.spyOn(Appearance, "addChangeListener").mockImplementation(((cb: any) => {
@@ -62,14 +60,14 @@ describe("主题渲染（批次 5）", () => {
   it("存浅色：根容器背景 #F5F5F7", async () => {
     await AsyncStorage.setItem("luna-theme-mode", "light");
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByText("暂无首页内容")).toBeTruthy());
+    await waitFor(() => utils.getByText("暂无首页内容"));
     await waitFor(() => expect(rootBg(utils)).toBe("#F5F5F7"));
   });
 
   it("存深色：根容器背景 #0B0F2A", async () => {
     await AsyncStorage.setItem("luna-theme-mode", "dark");
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByText("暂无首页内容")).toBeTruthy());
+    await waitFor(() => utils.getByText("暂无首页内容"));
     await waitFor(() => expect(rootBg(utils)).toBe("#0B0F2A"));
   });
 
@@ -77,9 +75,9 @@ describe("主题渲染（批次 5）", () => {
     jest.spyOn(Appearance, "getColorScheme").mockReturnValue("light");
     await AsyncStorage.setItem("luna-theme-mode", "system");
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByText("暂无首页内容")).toBeTruthy());
+    await waitFor(() => utils.getByText("暂无首页内容"));
     await waitFor(() => expect(rootBg(utils)).toBe("#F5F5F7"));
-    expect(schemeListener).toBeTruthy();
+    expect(typeof schemeListener).toBe("function");
     await act(async () => {
       schemeListener?.({ colorScheme: "dark" });
     });
@@ -89,12 +87,12 @@ describe("主题渲染（批次 5）", () => {
   it("设置页切换主题：落盘 luna-theme-mode 且根背景随之变化", async () => {
     await AsyncStorage.setItem("luna-theme-mode", "dark");
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByLabelText("我的")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("我的"));
     await waitFor(() => expect(rootBg(utils)).toBe("#0B0F2A"));
     await fireEvent.press(utils.getByLabelText("我的"));
-    await waitFor(() => expect(utils.getByText("偏好与系统配置")).toBeTruthy());
+    await waitFor(() => utils.getByText("偏好与系统配置"));
     await fireEvent.press(utils.getByLabelText("播放与外观"));
-    await waitFor(() => expect(utils.getByText("自动连播下一集")).toBeTruthy());
+    await waitFor(() => utils.getByText("自动连播下一集"));
     await fireEvent.press(utils.getByLabelText("浅色"));
     await waitFor(async () => expect(await AsyncStorage.getItem("luna-theme-mode")).toBe("light"));
     await waitFor(() => expect(rootBg(utils)).toBe("#F5F5F7"));

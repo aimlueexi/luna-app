@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Share } from "react-native";
 import App from "../App";
+import { flushAsync, installFetch, makeFetchMock } from "./mock-fetch";
 import { checkStreamAlive } from "../src/probe";
 import { fetchWithTimeout } from "../src/data";
 
@@ -64,9 +65,7 @@ jest.mock("expo-video", () => {
 });
 
 const eps3 = [1, 2, 3].map((n) => `第${n}集$https://a.com/${n}.m3u8`).join("#");
-const mockFetch = jest.fn(async (url: string) => {
-  const rawU = String(url);
-  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
+const mockFetch = makeFetchMock(async (u) => {
   if (u.includes("ids="))
     return { ok: true, status: 200, json: async () => ({ list: [{ vod_id: 601, vod_name: "播放测试剧", vod_pic: "", type_name: "电视剧", vod_year: 2024, vod_play_url: eps3 }] }), text: async () => "" };
   if ((u.includes("ac=list") || u.includes("ac=videolist")))
@@ -83,8 +82,7 @@ beforeEach(async () => {
     "luna-video-sources",
     JSON.stringify([{ id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true, isDefault: true }]),
   );
-  (globalThis as any).fetch = mockFetch;
-  mockFetch.mockClear();
+  installFetch(mockFetch);
   mockSetBrightness.mockClear();
   mockSetBrightness.mockImplementation(async () => {});
   mockPlayer.currentTime = 0;
@@ -99,11 +97,11 @@ afterEach(() => {
 
 const openPlayer = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("分类"));
-  await waitFor(() => expect(utils.getByText("播放测试剧")).toBeTruthy());
+  await waitFor(() => utils.getByText("播放测试剧"));
   await fireEvent.press(utils.getByLabelText("播放测试剧"));
-  await waitFor(() => expect(utils.getByText(/播放第1集/)).toBeTruthy());
+  await waitFor(() => utils.getByText(/播放第1集/));
   await fireEvent.press(utils.getByText(/播放第1集/));
-  await waitFor(() => expect(utils.getByLabelText("暂停")).toBeTruthy());
+  await waitFor(() => utils.getByLabelText("暂停"));
 };
 // 手势层 = 带 onResponderGrant 且非进度条（无 accessibilityLabel）的 View
 const gestureZone = (utils: any) => {
@@ -154,24 +152,24 @@ const tap = async (zone: any, x: number, y = 200) => {
 describe("P1：i18n 切换与深层页", () => {
   it("P1-7.2 切繁体中文即时生效并落盘", async () => {
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByLabelText("我的")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("我的"));
     await fireEvent.press(utils.getByLabelText("我的"));
-    await waitFor(() => expect(utils.getByLabelText("语言")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("语言"));
     await fireEvent.press(utils.getByLabelText("语言"));
-    await waitFor(() => expect(utils.getByLabelText("繁体中文")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("繁体中文"));
     await fireEvent.press(utils.getByLabelText("繁体中文"));
     await waitFor(async () => expect(await AsyncStorage.getItem("luna-language")).toBe("zh-TW"));
-    await waitFor(() => expect(utils.getByLabelText("播放與外觀")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("播放與外觀"));
   });
 
   it("P1-7.3 英文深层页（播放与外观）无中文残留", async () => {
     await AsyncStorage.setItem("luna-language", "en");
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByLabelText("Me")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("Me"));
     await fireEvent.press(utils.getByLabelText("Me"));
-    await waitFor(() => expect(utils.getByLabelText("Playback & appearance")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("Playback & appearance"));
     await fireEvent.press(utils.getByLabelText("Playback & appearance"));
-    await waitFor(() => expect(utils.getByText("Autoplay next episode")).toBeTruthy());
+    await waitFor(() => utils.getByText("Autoplay next episode"));
     const texts: string[] = [];
     const walk = (n: any) => {
       if (!n) return;
@@ -214,7 +212,7 @@ describe("P1：播放器手势（PanResponder 模拟）", () => {
     const v = mockSetBrightness.mock.calls.at(-1)![0];
     expect(v).toBeGreaterThan(0.05);
     expect(v).toBeLessThanOrEqual(1);
-    await waitFor(() => expect(utils.getByText(/亮度 \d+%/)).toBeTruthy());
+    await waitFor(() => utils.getByText(/亮度 \d+%/));
     await touch(zone, "responderRelease", 40, 150);
   });
 
@@ -225,7 +223,7 @@ describe("P1：播放器手势（PanResponder 模拟）", () => {
     await touch(zone, "responderGrant", 280, 300);
     await touch(zone, "responderMove", 280, 210);
     await waitFor(() => expect(mockPlayer.volume).toBeCloseTo(0.8, 5));
-    await waitFor(() => expect(utils.getByText(/音量 \d+%/)).toBeTruthy());
+    await waitFor(() => utils.getByText(/音量 \d+%/));
     await touch(zone, "responderRelease", 280, 210);
   });
 
@@ -253,25 +251,23 @@ describe("P1：异常补充（超时/存储/平台拒绝）", () => {
     const t0 = Date.now();
     await expect(checkStreamAlive("https://x.example.com/1.m3u8", 300)).resolves.toBe(false);
     expect(Date.now() - t0).toBeLessThan(3000);
-    await expect(fetchWithTimeout("https://x.example.com/api", undefined, 300)).rejects.toBeTruthy();
+    await expect(fetchWithTimeout("https://x.example.com/api", undefined, 300)).rejects.toThrow();
   });
 
   it("P1-10.2 AsyncStorage 写失败不崩，界面仍可操作", async () => {
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByLabelText("我的")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("我的"));
     const origSetItem = AsyncStorage.setItem;
     (AsyncStorage as any).setItem = jest.fn(async () => {
       throw new Error("disk full");
     });
     await fireEvent.press(utils.getByLabelText("我的"));
-    await waitFor(() => expect(utils.getByText("偏好与系统配置")).toBeTruthy());
+    await waitFor(() => utils.getByText("偏好与系统配置"));
     await fireEvent.press(utils.getByLabelText("推荐与过滤"));
-    await waitFor(() => expect(utils.getByText("启用豆瓣热门推荐")).toBeTruthy());
+    await waitFor(() => utils.getByText("启用豆瓣热门推荐"));
     await fireEvent.press(utils.getAllByLabelText("过滤成人内容")[0]);
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 200));
-    });
-    expect(utils.getByText("启用豆瓣热门推荐")).toBeTruthy();
+    await flushAsync();
+    utils.getByText("启用豆瓣热门推荐");
     (AsyncStorage as any).setItem = origSetItem;
   });
 
@@ -284,23 +280,21 @@ describe("P1：异常补充（超时/存储/平台拒绝）", () => {
     const zone = gestureZone(utils);
     await touch(zone, "responderGrant", 40, 300);
     await touch(zone, "responderMove", 40, 150);
-    await waitFor(() => expect(utils.getByText(/亮度 \d+%/)).toBeTruthy());
+    await waitFor(() => utils.getByText(/亮度 \d+%/));
     await touch(zone, "responderRelease", 40, 150);
-    expect(utils.getByLabelText("暂停")).toBeTruthy();
+    utils.getByLabelText("暂停");
   });
 
   it("P1-10.4 分享 reject 不崩，详情页仍在", async () => {
     jest.spyOn(Share, "share").mockRejectedValue(new Error("share cancelled"));
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByLabelText("分类")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("分类"));
     await fireEvent.press(utils.getByLabelText("分类"));
-    await waitFor(() => expect(utils.getByText("播放测试剧")).toBeTruthy(), { timeout: 8000 });
+    await waitFor(() => utils.getByText("播放测试剧"), { timeout: 8000 });
     await fireEvent.press(utils.getByLabelText("播放测试剧"));
-    await waitFor(() => expect(utils.getByLabelText("分享")).toBeTruthy(), { timeout: 8000 });
+    await waitFor(() => utils.getByLabelText("分享"), { timeout: 8000 });
     await fireEvent.press(utils.getByLabelText("分享"));
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 200));
-    });
-    expect(utils.getByText(/播放第1集/)).toBeTruthy();
+    await flushAsync();
+    utils.getByText(/播放第1集/);
   });
 });

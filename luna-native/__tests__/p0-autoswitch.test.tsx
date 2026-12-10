@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { BackHandler } from "react-native";
 import App from "../App";
+import { flushAsync, installFetch, makeFetchMock } from "./mock-fetch";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
@@ -76,9 +77,7 @@ const vod = (h: { id: number; stream: string }) => ({
   vod_play_url: [1,2,3].map((n)=>`第${n}集$${h.stream}`).join("#"),
 });
 let liveM3u = "";
-const mockFetch = jest.fn(async (url: string) => {
-  const rawU = String(url);
-  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
+const mockFetch = makeFetchMock(async (u) => {
   const host = Object.keys(HOSTS).find((h) => u.includes(h));
   if (u.endsWith(".ts")) return { ok: true, status: 206, json: async () => ({}), text: async () => "" };
   if (u.includes("a.com")) return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
@@ -124,8 +123,7 @@ beforeEach(async () => {
     ]),
   );
   liveM3u = "";
-  (globalThis as any).fetch = mockFetch;
-  mockFetch.mockClear();
+  installFetch(mockFetch);
   mockPlayer.currentTime = 0;
   mockPlayer.duration = 100;
   mockPlayer.replace.mockClear();
@@ -148,11 +146,11 @@ afterEach(() => {
 
 const openPlayer = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("分类"));
-  await waitFor(() => expect(utils.getByText("播放测试剧")).toBeTruthy());
+  await waitFor(() => utils.getByText("播放测试剧"));
   await fireEvent.press(utils.getByLabelText("播放测试剧"));
-  await waitFor(() => expect(utils.getByText(/播放第1集/)).toBeTruthy());
+  await waitFor(() => utils.getByText(/播放第1集/));
   await fireEvent.press(utils.getByText(/播放第1集/));
-  await waitFor(() => expect(utils.getByLabelText("暂停")).toBeTruthy());
+  await waitFor(() => utils.getByLabelText("暂停"));
 };
 const replacedUris = () => mockPlayer.replace.mock.calls.map((c: any[]) => String(c[0]?.uri || ""));
 
@@ -162,7 +160,7 @@ describe("P0：播放失败自动切源", () => {
     await openPlayer(utils);
     expect(replacedUris().some((u: string) => u.includes("a.com"))).toBe(true);
     await emit("statusChange", { status: "error" });
-    await waitFor(() => expect(utils.getByText("播放失败，已自动切换到源C")).toBeTruthy(), { timeout: 8000 });
+    await waitFor(() => utils.getByText("播放失败，已自动切换到源C"), { timeout: 8000 });
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("c.com"))).toBe(true), { timeout: 8000 });
     expect(replacedUris().some((u: string) => u.includes("b.com"))).toBe(false);
   }, 20000);
@@ -173,7 +171,7 @@ describe("P0：播放失败自动切源", () => {
     await emit("statusChange", { status: "error" });
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("c.com"))).toBe(true), { timeout: 8000 });
     await emit("statusChange", { status: "error" });
-    await waitFor(() => expect(utils.getByText("播放失败，已自动切换到源B")).toBeTruthy(), { timeout: 8000 });
+    await waitFor(() => utils.getByText("播放失败，已自动切换到源B"), { timeout: 8000 });
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("b.com"))).toBe(true), { timeout: 8000 });
   }, 20000);
 
@@ -186,13 +184,13 @@ describe("P0：播放失败自动切源", () => {
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("b.com"))).toBe(true), { timeout: 8000 });
     const before = replacedUris().length;
     await emit("statusChange", { status: "error" });
-    await waitFor(() => expect(utils.getByText("播放失败")).toBeTruthy(), { timeout: 8000 });
+    await waitFor(() => utils.getByText("播放失败"), { timeout: 8000 });
     // 给探活/自动切留足时间，确认没有第三次切换
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 600));
-    });
+    jest.useFakeTimers();
+    await flushAsync(600);
+    jest.useRealTimers();
     expect(replacedUris().length).toBe(before);
-    expect(utils.getByText("重试")).toBeTruthy();
+    utils.getByText("重试");
   }, 20000);
 });
 
@@ -202,10 +200,10 @@ describe("P0：15 秒缓冲超时切源", () => {
     await openPlayer(utils);
     // 先打开资源抽屉触发探活并等结果落定，再关抽屉
     await fireEvent.press(utils.getByLabelText("资源"));
-    await waitFor(() => expect(utils.getByText(/源C/)).toBeTruthy(), { timeout: 8000 });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 300));
-    });
+    await waitFor(() => utils.getByText(/源C/), { timeout: 8000 });
+    jest.useFakeTimers();
+    await flushAsync(300);
+    jest.useRealTimers();
     await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
     // 播放到 42 秒后开始缓冲
     mockPlayer.currentTime = 42;
@@ -220,7 +218,7 @@ describe("P0：15 秒缓冲超时切源", () => {
       jest.advanceTimersByTime(200);
     });
     jest.useRealTimers();
-    await waitFor(() => expect(utils.getByText("播放失败，已自动切换到源C")).toBeTruthy(), { timeout: 8000 });
+    await waitFor(() => utils.getByText("播放失败，已自动切换到源C"), { timeout: 8000 });
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("c.com"))).toBe(true), { timeout: 8000 });
   }, 20000);
 
@@ -231,10 +229,10 @@ describe("P0：15 秒缓冲超时切源", () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     await fireEvent.press(utils.getByLabelText("资源"));
-    await waitFor(() => expect(utils.getByText(/源C/)).toBeTruthy(), { timeout: 8000 });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 300));
-    });
+    await waitFor(() => utils.getByText(/源C/), { timeout: 8000 });
+    jest.useFakeTimers();
+    await flushAsync(300);
+    jest.useRealTimers();
     await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
     mockPlayer.currentTime = 42;
     await emit("timeUpdate", { currentTime: 42, bufferedPosition: 42 });
@@ -263,9 +261,9 @@ describe("P0：15 秒缓冲超时切源", () => {
       jest.advanceTimersByTime(20000);
     });
     jest.useRealTimers();
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 300));
-    });
+    jest.useFakeTimers();
+    await flushAsync(300);
+    jest.useRealTimers();
     expect(replacedUris().some((u: string) => u.includes("c.com") || u.includes("b.com"))).toBe(false);
     expect(utils.queryByText(/已自动切换/)).toBeNull();
   });
@@ -276,40 +274,40 @@ describe("P0：安卓返回键层级顺序", () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     await fireEvent.press(utils.getByLabelText("资源"));
-    await waitFor(() => expect(utils.getByText("资源与测速")).toBeTruthy());
+    await waitFor(() => utils.getByText("资源与测速"));
     expect(await pressBack()).toBe(true);
     await waitFor(() => expect(utils.queryByText("资源与测速")).toBeNull());
-    expect(utils.getByLabelText("暂停")).toBeTruthy();
+    utils.getByLabelText("暂停");
   });
 
   it("P0-3.2 详情打开时返回键关详情回列表；搜索打开时关搜索", async () => {
     const utils = await render(<App />);
     await fireEvent.press(utils.getByLabelText("分类"));
-    await waitFor(() => expect(utils.getByText("播放测试剧")).toBeTruthy());
+    await waitFor(() => utils.getByText("播放测试剧"));
     await fireEvent.press(utils.getByLabelText("播放测试剧"));
-    await waitFor(() => expect(utils.getByText(/播放第1集/)).toBeTruthy());
+    await waitFor(() => utils.getByText(/播放第1集/));
     expect(await pressBack()).toBe(true);
     await waitFor(() => expect(utils.queryByText(/播放第1集/)).toBeNull());
-    expect(utils.getByText("播放测试剧")).toBeTruthy();
+    utils.getByText("播放测试剧");
     // 搜索层
     await fireEvent.press(utils.getByLabelText("首页"));
     await fireEvent.press(utils.getByLabelText("搜索片名、演员或热播剧..."));
-    await waitFor(() => expect(utils.getByLabelText("返回")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("返回"));
     expect(await pressBack()).toBe(true);
     await waitFor(() => expect(utils.queryByLabelText("返回")).toBeNull());
   });
 
   it("P0-3.3 设置子页返回键回「我的」；首页无层时返回键不消费（交系统）", async () => {
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByLabelText("我的")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("我的"));
     expect(await pressBack()).toBe(false);
     await fireEvent.press(utils.getByLabelText("我的"));
-    await waitFor(() => expect(utils.getByText("偏好与系统配置")).toBeTruthy());
+    await waitFor(() => utils.getByText("偏好与系统配置"));
     await fireEvent.press(utils.getByLabelText("网络与代理"));
-    await waitFor(() => expect(utils.getByText("保存代理设置")).toBeTruthy());
+    await waitFor(() => utils.getByText("保存代理设置"));
     expect(await pressBack()).toBe(true);
     await waitFor(() => expect(utils.queryByText("保存代理设置")).toBeNull());
-    expect(utils.getByText("偏好与系统配置")).toBeTruthy();
+    utils.getByText("偏好与系统配置");
   });
 });
 
@@ -325,16 +323,16 @@ describe("P0：直播链路", () => {
 
   it("P0-4.1 首页正在直播行渲染解析出的频道", async () => {
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByText("正在直播")).toBeTruthy(), { timeout: 8000 });
-    await waitFor(() => expect(utils.getByText("CCTV-1 综合")).toBeTruthy(), { timeout: 8000 });
-    expect(utils.getByText("湖南卫视")).toBeTruthy();
+    await waitFor(() => utils.getByText("正在直播"), { timeout: 8000 });
+    await waitFor(() => utils.getByText("CCTV-1 综合"), { timeout: 8000 });
+    utils.getByText("湖南卫视");
   });
 
   it("P0-4.2 点频道进入直播播放（隐藏选集、replace 频道流、记最近）", async () => {
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByText("CCTV-1 综合")).toBeTruthy(), { timeout: 8000 });
+    await waitFor(() => utils.getByText("CCTV-1 综合"), { timeout: 8000 });
     await fireEvent.press(utils.getByLabelText("CCTV-1 综合"));
-    await waitFor(() => expect(utils.getByLabelText("暂停")).toBeTruthy(), { timeout: 8000 });
+    await waitFor(() => utils.getByLabelText("暂停"), { timeout: 8000 });
     expect(replacedUris().some((u: string) => u.includes("cctv1.m3u8"))).toBe(true);
     expect(utils.queryByLabelText("选集")).toBeNull();
     await waitFor(async () => {
@@ -368,11 +366,11 @@ describe("P0：通知抽屉", () => {
   it("P0-5.1 有未看完时铃铛红点显示，打开抽屉列通知且红点清除（已读）", async () => {
     await seedHistory(3);
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByLabelText("提醒")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("提醒"));
     // 红点是铃铛内第二个子节点（图标 + 红点 View）
     await waitFor(() => expect(utils.getByLabelText("提醒").children.length).toBe(2), { timeout: 8000 });
     await fireEvent.press(utils.getByLabelText("提醒"));
-    await waitFor(() => expect(utils.getByText("通知")).toBeTruthy());
+    await waitFor(() => utils.getByText("通知"));
     expect(utils.getAllByText("历史剧2").length).toBeGreaterThan(0);
     expect(utils.getAllByText("更新至第5集").length).toBeGreaterThan(0);
     expect(utils.getAllByText("继续观看").length).toBeGreaterThan(0);
@@ -382,9 +380,9 @@ describe("P0：通知抽屉", () => {
 
   it("P0-5.2 无未看完时无红点，抽屉显示暂无新通知", async () => {
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByLabelText("提醒")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("提醒"));
     expect(utils.getByLabelText("提醒").children.length).toBe(1);
     await fireEvent.press(utils.getByLabelText("提醒"));
-    await waitFor(() => expect(utils.getByText("暂无新通知")).toBeTruthy());
+    await waitFor(() => utils.getByText("暂无新通知"));
   });
 });

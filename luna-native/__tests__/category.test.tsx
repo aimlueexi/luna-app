@@ -2,6 +2,7 @@ import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import App from "../App";
+import { installFetch, makeFetchMock } from "./mock-fetch";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
@@ -37,9 +38,7 @@ const page1 = [
 const page2 = [vod(207, "分页片G", "剧情", 2024, "中国大陆"), vod(208, "分页片H", "动作", 2023, "美国")];
 const movies = [vod(301, "电影甲", "剧情", 2024, "中国大陆"), vod(302, "电影乙", "科幻", 2023, "美国")];
 
-const mockFetch = jest.fn(async (url: string) => {
-  const rawU = String(url);
-  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
+const mockFetch = makeFetchMock(async (u) => {
   if (u.includes("ac=videolist") && u.includes("t=1")) {
     return { ok: true, status: 200, json: async () => ({ list: movies, pagecount: 1 }), text: async () => "" };
   }
@@ -63,67 +62,66 @@ beforeEach(async () => {
     "luna-video-sources",
     JSON.stringify([{ id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true, isDefault: true }]),
   );
-  (globalThis as any).fetch = mockFetch;
-  mockFetch.mockClear();
+  installFetch(mockFetch);
 });
 
 describe("分类页（批次 2）", () => {
   it("源站分类表渲染（固定置顶 + 源站自有）与全部列表", async () => {
     const { getByLabelText, getByText } = await render(<App />);
     await fireEvent.press(getByLabelText("分类"));
-    await waitFor(() => expect(getByText("科幻片A")).toBeTruthy());
-    expect(getByLabelText("国产剧")).toBeTruthy();
-    expect(getByLabelText("电影")).toBeTruthy();
-    expect(getByText("动作片F")).toBeTruthy();
+    await waitFor(() => getByText("科幻片A"));
+    getByLabelText("国产剧");
+    getByLabelText("电影");
+    getByText("动作片F");
   });
 
   it("切换分类按 t 取数", async () => {
     const { getByLabelText, getByText, queryByText } = await render(<App />);
     await fireEvent.press(getByLabelText("分类"));
-    await waitFor(() => expect(getByText("科幻片A")).toBeTruthy());
+    await waitFor(() => getByText("科幻片A"));
     await fireEvent.press(getByLabelText("电影"));
-    await waitFor(() => expect(getByText("电影甲")).toBeTruthy());
-    expect(getByText("电影乙")).toBeTruthy();
+    await waitFor(() => getByText("电影甲"));
+    getByText("电影乙");
     expect(queryByText("科幻片A")).toBeNull();
   });
 
   it("题材+年份 AND 筛选与筛选范围小字", async () => {
     const { getByLabelText, getByText, queryByText } = await render(<App />);
     await fireEvent.press(getByLabelText("分类"));
-    await waitFor(() => expect(getByText("科幻片A")).toBeTruthy());
+    await waitFor(() => getByText("科幻片A"));
     await fireEvent.press(getByLabelText("筛选"));
-    await waitFor(() => expect(getByText("筛选仅作用于当前列表")).toBeTruthy());
+    await waitFor(() => getByText("筛选仅作用于当前列表"));
     await fireEvent.press(getByLabelText("科幻"));
     await waitFor(() => expect(queryByText("剧情片C")).toBeNull());
-    expect(getByText("科幻片B")).toBeTruthy();
-    expect(getByText("科幻片E")).toBeTruthy();
+    getByText("科幻片B");
+    getByText("科幻片E");
     await fireEvent.press(getByLabelText("2023"));
     await waitFor(() => expect(queryByText("科幻片A")).toBeNull());
-    expect(getByText("科幻片B")).toBeTruthy();
+    getByText("科幻片B");
     // 筛选生效时副行显「年份 · 地区」
-    expect(getByText("2023 · 美国")).toBeTruthy();
+    getByText("2023 · 美国");
   });
 
   it("筛选无结果显筛选空状态，清除筛选恢复", async () => {
     const { getByLabelText, getByText } = await render(<App />);
     await fireEvent.press(getByLabelText("分类"));
-    await waitFor(() => expect(getByText("科幻片A")).toBeTruthy());
+    await waitFor(() => getByText("科幻片A"));
     await fireEvent.press(getByLabelText("筛选"));
     await fireEvent.press(getByLabelText("科幻"));
     await fireEvent.press(getByLabelText("2022"));
-    await waitFor(() => expect(getByText("当前筛选下暂无内容")).toBeTruthy());
+    await waitFor(() => getByText("当前筛选下暂无内容"));
     await fireEvent.press(getByText("清除筛选"));
-    await waitFor(() => expect(getByText("科幻片A")).toBeTruthy());
-    expect(getByText("动作片F")).toBeTruthy();
+    await waitFor(() => getByText("科幻片A"));
+    getByText("动作片F");
   });
 
   it("分页加载更多追加第 2 页", async () => {
     const { getByLabelText, getByText } = await render(<App />);
     await fireEvent.press(getByLabelText("分类"));
-    await waitFor(() => expect(getByText("科幻片A")).toBeTruthy());
+    await waitFor(() => getByText("科幻片A"));
     await fireEvent.press(getByText("加载更多"));
-    await waitFor(() => expect(getByText("分页片G")).toBeTruthy());
-    expect(getByText("分页片H")).toBeTruthy();
-    expect(getByText("科幻片A")).toBeTruthy();
+    await waitFor(() => getByText("分页片G"));
+    getByText("分页片H");
+    getByText("科幻片A");
   });
 });

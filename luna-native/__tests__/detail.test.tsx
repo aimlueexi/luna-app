@@ -2,6 +2,7 @@ import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import App from "../App";
+import { installFetch, makeFetchMock } from "./mock-fetch";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
@@ -27,9 +28,7 @@ const detailA = {
 const detailB = { ...detailA, vod_id: 502, vod_play_url: epsUrl(10, "b.com") };
 const listItem = { vod_id: 501, vod_name: "测试剧", vod_pic: "", type_name: "电视剧", vod_year: 2024, vod_hits: 10, vod_score: 8.5, vod_play_url: epsUrl(65, "a.com") };
 
-const mockFetch = jest.fn(async (url: string) => {
-  const rawU = String(url);
-  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
+const mockFetch = makeFetchMock(async (u) => {
   if (u.includes("ac=videolist") && u.includes("ids=501")) {
     return { ok: true, status: 200, json: async () => ({ list: [detailA] }), text: async () => "" };
   }
@@ -69,15 +68,14 @@ beforeEach(async () => {
       { id: "s2", name: "测试源B", api: "https://cms-b.example.com/api", enabled: true },
     ]),
   );
-  (globalThis as any).fetch = mockFetch;
-  mockFetch.mockClear();
+  installFetch(mockFetch);
 });
 
 const openDetail = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("分类"));
-  await waitFor(() => expect(utils.getByText("测试剧")).toBeTruthy());
+  await waitFor(() => utils.getByText("测试剧"));
   await fireEvent.press(utils.getByLabelText("测试剧"));
-  await waitFor(() => expect(utils.getByText("选集 · 共 65 集")).toBeTruthy());
+  await waitFor(() => utils.getByText("选集 · 共 65 集"));
 };
 
 describe("详情页（批次 3）", () => {
@@ -85,21 +83,21 @@ describe("详情页（批次 3）", () => {
     const utils = await render(<App />);
     await openDetail(utils);
     const { getByText, getByLabelText, queryByLabelText } = utils;
-    expect(getByText("8.5")).toBeTruthy();
-    expect(getByText("张三")).toBeTruthy();
-    expect(getByText(/播放第1集/)).toBeTruthy();
+    getByText("8.5");
+    getByText("张三");
+    getByText(/播放第1集/);
     // 第 1 页 30 集
-    expect(getByLabelText("第1集")).toBeTruthy();
-    expect(getByLabelText("第30集")).toBeTruthy();
+    getByLabelText("第1集");
+    getByLabelText("第30集");
     expect(queryByLabelText("第31集")).toBeNull();
     // 切到第 2 页
     await fireEvent.press(getByLabelText("显示 31-60 集"));
-    await waitFor(() => expect(getByLabelText("第31集")).toBeTruthy());
+    await waitFor(() => getByLabelText("第31集"));
     expect(queryByLabelText("第1集")).toBeNull();
     // 倒序后第一页从第 65 集开始
     await fireEvent.press(getByLabelText("倒序"));
-    await waitFor(() => expect(getByLabelText("第65集")).toBeTruthy());
-    expect(getByLabelText("第36集")).toBeTruthy();
+    await waitFor(() => getByLabelText("第65集"));
+    getByLabelText("第36集");
   });
 
   it("详情页点追剧：条目本体存入本地条目库（导出不再只剩 ID）", async () => {
@@ -118,9 +116,9 @@ describe("详情页（批次 3）", () => {
     const utils = await render(<App />);
     await openDetail(utils);
     const { getByText, queryByText } = utils;
-    await waitFor(() => expect(getByText("展开")).toBeTruthy());
+    await waitFor(() => getByText("展开"));
     await fireEvent.press(getByText("展开"));
-    await waitFor(() => expect(getByText("收起")).toBeTruthy());
+    await waitFor(() => getByText("收起"));
     expect(queryByText("展开")).toBeNull();
   });
 
@@ -128,16 +126,16 @@ describe("详情页（批次 3）", () => {
     const utils = await render(<App />);
     await openDetail(utils);
     const { getByText, getByLabelText, queryByText } = utils;
-    expect(getByText("测试源A")).toBeTruthy();
+    getByText("测试源A");
     await fireEvent.press(getByText("切换资源"));
-    await waitFor(() => expect(getByText("资源与测速")).toBeTruthy());
+    await waitFor(() => getByText("资源与测速"));
     // B 源探测命中 10 集，A 源为当前播放
-    await waitFor(() => expect(getByText("10 集")).toBeTruthy());
-    expect(getByText("当前播放")).toBeTruthy();
-    expect(getByLabelText("重新测速")).toBeTruthy();
+    await waitFor(() => getByText("10 集"));
+    getByText("当前播放");
+    getByLabelText("重新测速");
     // 点 B 源换源：详情在 B 源重开，集数变 10
     await fireEvent.press(getByLabelText("测试源B"));
-    await waitFor(() => expect(getByText("选集 · 共 10 集")).toBeTruthy());
+    await waitFor(() => getByText("选集 · 共 10 集"));
     expect(queryByText("资源与测速")).toBeNull();
   });
 
@@ -146,7 +144,7 @@ describe("详情页（批次 3）", () => {
     await openDetail(utils);
     const { getAllByText, getByText } = utils;
     await fireEvent.press(getAllByText("追剧").at(-1)!);
-    await waitFor(() => expect(getByText("已加入追剧")).toBeTruthy());
+    await waitFor(() => getByText("已加入追剧"));
     const stored = JSON.parse((await AsyncStorage.getItem("luna-watchlist")) || "[]");
     expect(stored).toContain("cms-501");
   });
@@ -156,7 +154,7 @@ describe("详情页（批次 3）", () => {
     await openDetail(utils);
     const { getByLabelText, getByDisplayValue, queryByText } = utils;
     await fireEvent.press(getByLabelText("张三"));
-    await waitFor(() => expect(getByDisplayValue("张三")).toBeTruthy());
+    await waitFor(() => getByDisplayValue("张三"));
     expect(queryByText("选集 · 共 65 集")).toBeNull();
   });
 });

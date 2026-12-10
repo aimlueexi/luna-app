@@ -2,6 +2,7 @@ import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import App from "../App";
+import { installFetch, makeFetchMock } from "./mock-fetch";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
@@ -72,9 +73,7 @@ const detail = {
   vod_content: "简介",
   vod_play_url: eps3,
 };
-const mockFetch = jest.fn(async (url: string) => {
-  const rawU = String(url);
-  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
+const mockFetch = makeFetchMock(async (u) => {
   if (u.includes("ac=videolist") && u.includes("ids=601")) {
     return { ok: true, status: 200, json: async () => ({ list: [detail] }), text: async () => "" };
   }
@@ -100,8 +99,7 @@ beforeEach(async () => {
     "luna-video-sources",
     JSON.stringify([{ id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true, isDefault: true }]),
   );
-  (globalThis as any).fetch = mockFetch;
-  mockFetch.mockClear();
+  installFetch(mockFetch);
   mockPlayer.currentTime = 0;
   mockPlayer.playbackRate = 1;
   mockPlayer.play.mockClear();
@@ -112,11 +110,11 @@ beforeEach(async () => {
 
 const openPlayer = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("分类"));
-  await waitFor(() => expect(utils.getByText("播放测试剧")).toBeTruthy());
+  await waitFor(() => utils.getByText("播放测试剧"));
   await fireEvent.press(utils.getByLabelText("播放测试剧"));
-  await waitFor(() => expect(utils.getByText(/播放第1集/)).toBeTruthy());
+  await waitFor(() => utils.getByText(/播放第1集/));
   await fireEvent.press(utils.getByText(/播放第1集/));
-  await waitFor(() => expect(utils.getByLabelText("暂停")).toBeTruthy());
+  await waitFor(() => utils.getByLabelText("暂停"));
 };
 
 describe("播放器（批次 3）", () => {
@@ -124,14 +122,14 @@ describe("播放器（批次 3）", () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     const { getByLabelText } = utils;
-    expect(getByLabelText("上一集")).toBeTruthy();
-    expect(getByLabelText("下一集")).toBeTruthy();
-    expect(getByLabelText("画质")).toBeTruthy();
-    expect(getByLabelText("倍速")).toBeTruthy();
-    expect(getByLabelText("选集")).toBeTruthy();
-    expect(getByLabelText("资源")).toBeTruthy();
-    expect(getByLabelText("全屏")).toBeTruthy();
-    expect(getByLabelText("播放进度")).toBeTruthy();
+    getByLabelText("上一集");
+    getByLabelText("下一集");
+    getByLabelText("画质");
+    getByLabelText("倍速");
+    getByLabelText("选集");
+    getByLabelText("资源");
+    getByLabelText("全屏");
+    getByLabelText("播放进度");
     expect(mockPlayer.replace).toHaveBeenCalled();
   });
 
@@ -157,9 +155,9 @@ describe("播放器（批次 3）", () => {
     // 模拟真实播到尾：currentTime 接近 duration
     mockPlayer.currentTime = mockPlayer.duration - 1;
     await emit("playToEnd", {});
-    await waitFor(() => expect(getByText("下一集")).toBeTruthy());
+    await waitFor(() => getByText("下一集"));
     await fireEvent.press(getByText("下一集"));
-    await waitFor(() => expect(getByText(/第2集/)).toBeTruthy());
+    await waitFor(() => getByText(/第2集/));
   });
 
   it("缓冲/失败阶段误发 playToEnd 不弹下一集、不标已看完", async () => {
@@ -181,8 +179,8 @@ describe("播放器（批次 3）", () => {
     await openPlayer(utils);
     const { getByText, queryByText } = utils;
     await emit("statusChange", { status: "error" });
-    await waitFor(() => expect(getByText("播放失败")).toBeTruthy());
-    expect(getByText("当前源无法播放，可重试或切换到其他源。")).toBeTruthy();
+    await waitFor(() => getByText("播放失败"));
+    getByText("当前源无法播放，可重试或切换到其他源。");
     await fireEvent.press(getByText("重试"));
     await waitFor(() => expect(queryByText("播放失败")).toBeNull());
   });
@@ -192,11 +190,11 @@ describe("播放器（批次 3）", () => {
     await openPlayer(utils);
     const { getByLabelText, getByText, getAllByLabelText } = utils;
     await fireEvent.press(getByLabelText("画质"));
-    await waitFor(() => expect(getByText("当前源为单码率，画质自动")).toBeTruthy());
-    expect(getByLabelText("自动")).toBeTruthy();
+    await waitFor(() => getByText("当前源为单码率，画质自动"));
+    getByLabelText("自动");
     await fireEvent.press(getAllByLabelText("关闭").at(-1)!);
     await fireEvent.press(getByLabelText("倍速"));
-    await waitFor(() => expect(getByLabelText("1.5×")).toBeTruthy());
+    await waitFor(() => getByLabelText("1.5×"));
     await fireEvent.press(getByLabelText("1.5×"));
     await waitFor(() => expect(mockPlayer.playbackRate).toBe(1.5));
   });
@@ -206,7 +204,7 @@ describe("播放器（批次 3）", () => {
     await openPlayer(utils);
     const { getByLabelText } = utils;
     await fireEvent.press(getByLabelText("画质"));
-    await waitFor(() => expect(getByLabelText("1080P")).toBeTruthy());
+    await waitFor(() => getByLabelText("1080P"));
     // mock 播放器无轨道信息（trackHeights 为空）：档位必须 disabled，自动可用
     expect(getByLabelText("1080P").props.accessibilityState?.disabled).toBe(true);
     expect(getByLabelText("720P").props.accessibilityState?.disabled).toBe(true);
@@ -220,7 +218,7 @@ describe("播放器（批次 3）", () => {
     await fireEvent.press(getByLabelText("选集"));
     await waitFor(() => expect(utils.getAllByLabelText("第3集").length).toBeGreaterThan(0));
     await fireEvent.press(utils.getAllByLabelText("第3集")[0]);
-    await waitFor(() => expect(getByText(/第3集/)).toBeTruthy());
+    await waitFor(() => getByText(/第3集/));
   });
 
   it("资源 sheet 打开", async () => {
@@ -228,7 +226,7 @@ describe("播放器（批次 3）", () => {
     await openPlayer(utils);
     const { getByLabelText, getByText } = utils;
     await fireEvent.press(getByLabelText("资源"));
-    await waitFor(() => expect(getByText("资源与测速")).toBeTruthy());
-    expect(getByLabelText("重新测速")).toBeTruthy();
+    await waitFor(() => getByText("资源与测速"));
+    getByLabelText("重新测速");
   });
 });

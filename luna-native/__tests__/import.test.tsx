@@ -2,15 +2,14 @@ import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import App from "../App";
+import { installFetch, makeFetchMock } from "./mock-fetch";
 import { buildExportJson } from "../src/DataConfig";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
 );
 
-const mockFetch = jest.fn(async (url: string) => {
-  const rawU = String(url);
-  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
+const mockFetch = makeFetchMock(async (u) => {
   if (u.includes("ids=173859")) {
     return {
       ok: true,
@@ -29,18 +28,17 @@ beforeEach(async () => {
   await AsyncStorage.clear();
   await AsyncStorage.setItem("luna-language", "zh-CN");
   await AsyncStorage.setItem("luna-disclaimer-accepted", "1");
-  (globalThis as any).fetch = mockFetch;
-  mockFetch.mockClear();
+  installFetch(mockFetch);
 });
 
 const openImportSheet = async (utils: any) => {
-  await waitFor(() => expect(utils.getByLabelText("我的")).toBeTruthy());
+  await waitFor(() => utils.getByLabelText("我的"));
   await fireEvent.press(utils.getByLabelText("我的"));
-  await waitFor(() => expect(utils.getByText("偏好与系统配置")).toBeTruthy());
+  await waitFor(() => utils.getByText("偏好与系统配置"));
   await fireEvent.press(utils.getByLabelText("数据与配置"));
-  await waitFor(() => expect(utils.getByLabelText("导入配置")).toBeTruthy());
+  await waitFor(() => utils.getByLabelText("导入配置"));
   await fireEvent.press(utils.getByLabelText("导入配置"));
-  await waitFor(() => expect(utils.getByLabelText("粘贴 JSON 文本")).toBeTruthy());
+  await waitFor(() => utils.getByLabelText("粘贴 JSON 文本"));
 };
 
 const pasteAndImport = async (utils: any, json: string) => {
@@ -154,16 +152,16 @@ describe("数据与配置导入导出（批次 4）", () => {
       JSON.stringify([{ id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true }]),
     );
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByLabelText("我的")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("我的"));
     await fireEvent.press(utils.getByLabelText("我的"));
-    await waitFor(() => expect(utils.getByText("偏好与系统配置")).toBeTruthy());
+    await waitFor(() => utils.getByText("偏好与系统配置"));
     await fireEvent.press(utils.getByLabelText("数据与配置"));
-    await waitFor(() => expect(utils.getByLabelText("恢复出厂设置")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("恢复出厂设置"));
     await fireEvent.press(utils.getByLabelText("恢复出厂设置"));
-    await waitFor(() => expect(utils.getByLabelText("确认恢复出厂")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("确认恢复出厂"));
     await fireEvent.press(utils.getByLabelText("确认恢复出厂"));
     // 恢复出厂后语言回跟随系统（测试环境系统语言为英文）
-    await waitFor(() => expect(utils.queryByText("使用声明") || utils.queryByText("Terms of Use")).toBeTruthy());
+    await waitFor(() => expect(utils.queryByText("使用声明") || utils.queryByText("Terms of Use")).not.toBeNull());
     await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem("luna-video-sources")) || "[]")).toEqual([]));
   });
 });

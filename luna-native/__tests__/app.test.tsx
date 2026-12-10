@@ -2,6 +2,7 @@ import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import App from "../App";
+import { installFetch, makeFetchMock } from "./mock-fetch";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
@@ -18,9 +19,7 @@ const cmsList = Array.from({ length: 8 }, (_, i) => ({
   vod_play_url: "https://a.com/1.m3u8",
 }));
 
-const mockFetch = jest.fn(async (url: string) => {
-  const rawU = String(url);
-  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
+const mockFetch = makeFetchMock(async (u) => {
   if ((u.includes("ac=list") || u.includes("ac=videolist"))) {
     return { ok: true, status: 200, json: async () => ({ list: cmsList, class: [] }), text: async () => "" };
   }
@@ -38,16 +37,15 @@ const mockFetch = jest.fn(async (url: string) => {
 beforeEach(async () => {
   await AsyncStorage.clear();
   await AsyncStorage.setItem("luna-language", "zh-CN");
-  (globalThis as any).fetch = mockFetch;
-  mockFetch.mockClear();
+  installFetch(mockFetch);
 });
 
 describe("Luna native app 首页（批次 1）", () => {
   it("无视频源时显示空态", async () => {
     await AsyncStorage.setItem("luna-disclaimer-accepted", "1");
     const { getByText } = await render(<App />);
-    await waitFor(() => expect(getByText("暂无首页内容")).toBeTruthy());
-    expect(getByText("去配置视频源")).toBeTruthy();
+    await waitFor(() => getByText("暂无首页内容"));
+    getByText("去配置视频源");
   });
 
   it("有源时最新上映渲染（排除热榜前 5）+ 豆瓣主推卡", async () => {
@@ -57,17 +55,17 @@ describe("Luna native app 首页（批次 1）", () => {
       JSON.stringify([{ id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true, isDefault: true }]),
     );
     const { getByText, getAllByText, queryByText } = await render(<App />);
-    await waitFor(() => expect(getByText("最新上映")).toBeTruthy());
-    await waitFor(() => expect(getByText("测试片6")).toBeTruthy());
+    await waitFor(() => getByText("最新上映"));
+    await waitFor(() => getByText("测试片6"));
     expect(queryByText("测试片1")).toBeNull();
     // 豆瓣第 1 条同时出现在主推卡与豆瓣行
     await waitFor(() => expect(getAllByText("豆瓣热片一")).toHaveLength(2));
-    expect(getByText("已经到底啦")).toBeTruthy();
+    getByText("已经到底啦");
   });
 
   it("首次启动弹使用声明，同意后消失并落盘", async () => {
     const { getByText, queryByText } = await render(<App />);
-    await waitFor(() => expect(getByText("使用声明")).toBeTruthy());
+    await waitFor(() => getByText("使用声明"));
     await fireEvent.press(getByText("同意并继续"));
     await waitFor(() => expect(queryByText("使用声明")).toBeNull());
     expect(await AsyncStorage.getItem("luna-disclaimer-accepted")).toBe("1");
@@ -76,9 +74,9 @@ describe("Luna native app 首页（批次 1）", () => {
   it("底部四 tab 与原型一致（首页/分类/追剧/我的）", async () => {
     await AsyncStorage.setItem("luna-disclaimer-accepted", "1");
     const { getByLabelText } = await render(<App />);
-    await waitFor(() => expect(getByLabelText("首页")).toBeTruthy());
-    expect(getByLabelText("分类")).toBeTruthy();
-    expect(getByLabelText("追剧")).toBeTruthy();
-    expect(getByLabelText("我的")).toBeTruthy();
+    await waitFor(() => getByLabelText("首页"));
+    getByLabelText("分类");
+    getByLabelText("追剧");
+    getByLabelText("我的");
   });
 });

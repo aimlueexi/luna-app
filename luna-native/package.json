@@ -48,6 +48,19 @@
       "^expo-brightness$": "<rootDir>/__mocks__/brightness.js",
       "^expo-linear-gradient$": "<rootDir>/__mocks__/linear-gradient.js"
     },
-    "testTimeout": 30000
+    "testTimeout": 30000,
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "__tests__/mock-fetch.ts",
+      "__tests__/ctx-fixture.ts"
+    ],
+    "collectCoverageFrom": [
+      "src/**/*.{ts,tsx}",
+      "App.tsx"
+    ],
+    "coverageReporters": [
+      "text-summary",
+      "json-summary"
+    ]
   }
 }

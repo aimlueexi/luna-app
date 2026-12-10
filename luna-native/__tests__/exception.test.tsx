@@ -2,6 +2,7 @@ import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import App from "../App";
+import { installFetch, makeFetchMock } from "./mock-fetch";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
@@ -15,9 +16,7 @@ const setLiveSources = (list: any[]) => AsyncStorage.setItem("luna-live-sources"
 
 // 按 URL 分流的 fetch 规则；不命中规则则抛网络错误（模拟离线/请求失败）
 let fetchRule: ((u: string) => any) | null = null;
-const mockFetch = jest.fn(async (url: string) => {
-  const rawU = String(url);
-  const u = rawU.includes("/proxy?url=") ? decodeURIComponent(rawU.split("/proxy?url=")[1]) : rawU;
+const mockFetch = makeFetchMock(async (u) => {
   if (fetchRule) return fetchRule(u);
   throw new TypeError("Network request failed");
 });
@@ -31,14 +30,13 @@ beforeEach(async () => {
     { id: "s2", name: "测试源B", api: "https://cms-b.example.com/api", enabled: true },
   ]);
   fetchRule = null;
-  (globalThis as any).fetch = mockFetch;
-  mockFetch.mockClear();
+  installFetch(mockFetch);
 });
 
 const openDataAndConfig = async (utils: any) => {
-  await waitFor(() => expect(utils.getByLabelText("我的")).toBeTruthy());
+  await waitFor(() => utils.getByLabelText("我的"));
   await fireEvent.press(utils.getByLabelText("我的"));
-  await waitFor(() => expect(utils.getByText("偏好与系统配置")).toBeTruthy());
+  await waitFor(() => utils.getByText("偏好与系统配置"));
   await fireEvent.press(utils.getByLabelText("数据与配置"));
 };
 
@@ -51,7 +49,7 @@ describe("异常场景：fetch 直接抛错", () => {
       throw new TypeError("Network request failed");
     };
     const { getByText, queryByText } = await render(<App />);
-    await waitFor(() => expect(getByText("加载失败，点击重试")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => getByText("加载失败，点击重试"), { timeout: 6000 });
     expect(queryByText("暂无首页内容")).toBeNull();
   });
 
@@ -62,7 +60,7 @@ describe("异常场景：fetch 直接抛错", () => {
     };
     const { getByLabelText, getByText } = await render(<App />);
     await fireEvent.press(getByLabelText("分类"));
-    await waitFor(() => expect(getByText("加载失败，点击重试")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => getByText("加载失败，点击重试"), { timeout: 6000 });
   });
 
   it("1.3 搜索取数抛错：所有源失败显示“视频源暂时不可用”+重新搜索，不卡死", async () => {
@@ -74,8 +72,8 @@ describe("异常场景：fetch 直接抛错", () => {
     await fireEvent.press(getByLabelText("搜索片名、演员或热播剧..."));
     const input = getByLabelText("搜索片名、演员或热播剧...");
     await fireEvent.changeText(input, "任意");
-    await waitFor(() => expect(getByText("视频源暂时不可用")).toBeTruthy(), { timeout: 8000 });
-    expect(getByText("重新搜索")).toBeTruthy();
+    await waitFor(() => getByText("视频源暂时不可用"), { timeout: 8000 });
+    getByText("重新搜索");
     expect(queryByText("没有找到匹配结果")).toBeNull();
   });
 
@@ -87,11 +85,11 @@ describe("异常场景：fetch 直接抛错", () => {
       return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
     };
     const { getByLabelText, getByText, getAllByText, queryByText } = await render(<App />);
-    await waitFor(() => expect(getByText("可点剧")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => getByText("可点剧"), { timeout: 6000 });
     await fireEvent.press(getByLabelText("可点剧"));
     // 详情页打开且不持续显示“加载中…”：标题与播放按钮可见即可判定加载态结束
     await waitFor(() => expect(getAllByText("可点剧").length).toBeGreaterThan(0));
-    await waitFor(() => expect(getByText("立即播放")).toBeTruthy());
+    await waitFor(() => getByText("立即播放"));
     expect(queryByText("无法获取播放地址")).toBeNull(); // 详情本身未报播放地址错误（仅取数失败）
   });
 });
@@ -111,17 +109,17 @@ describe("异常场景：首页数据源失败自动切下一个源", () => {
       return { ok: true, status: 200, json: async () => ({ subjects: [{ id: "d1", title: "豆瓣热片一", cover: "", url: "https://movie.douban.com/subject/1" }] }), text: async () => "" };
     };
     const { getByText } = await render(<App />);
-    await waitFor(() => expect(getByText("源B片")).toBeTruthy(), { timeout: 8000 });
-    await waitFor(() => expect(getByText("已切换到测试源B")).toBeTruthy(), { timeout: 8000 });
+    await waitFor(() => getByText("源B片"), { timeout: 8000 });
+    await waitFor(() => getByText("已切换到测试源B"), { timeout: 8000 });
   });
 });
 
 describe("异常场景：导入非法 JSON / 空字符串 / 截断 JSON", () => {
   const openImportSheet = async (utils: any) => {
     await openDataAndConfig(utils);
-    await waitFor(() => expect(utils.getByLabelText("导入配置")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("导入配置"));
     await fireEvent.press(utils.getByLabelText("导入配置"));
-    await waitFor(() => expect(utils.getByLabelText("粘贴 JSON 文本")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("粘贴 JSON 文本"));
   };
 
   const pasteAndPress = async (utils: any, json: string) => {
@@ -134,7 +132,7 @@ describe("异常场景：导入非法 JSON / 空字符串 / 截断 JSON", () => 
     const utils = await render(<App />);
     await openImportSheet(utils);
     await pasteAndPress(utils, "{invalid json");
-    await waitFor(() => expect(utils.getByText(/导入失败：/)).toBeTruthy());
+    await waitFor(() => utils.getByText(/导入失败：/));
     await waitFor(async () => {
       const list = JSON.parse((await AsyncStorage.getItem("luna-video-sources")) || "[]");
       expect(list.some((s: any) => s.name === "保留源")).toBe(true);
@@ -146,7 +144,7 @@ describe("异常场景：导入非法 JSON / 空字符串 / 截断 JSON", () => 
     const utils = await render(<App />);
     await openImportSheet(utils);
     await pasteAndPress(utils, '{"sources":[{"name":"断","api":"');
-    await waitFor(() => expect(utils.getByText(/导入失败：/)).toBeTruthy());
+    await waitFor(() => utils.getByText(/导入失败：/));
     await waitFor(async () => {
       const list = JSON.parse((await AsyncStorage.getItem("luna-video-sources")) || "[]");
       expect(list.some((s: any) => s.name === "保留源")).toBe(true);
@@ -158,7 +156,7 @@ describe("异常场景：导入非法 JSON / 空字符串 / 截断 JSON", () => 
     const utils = await render(<App />);
     await openImportSheet(utils);
     await pasteAndPress(utils, "");
-    await waitFor(() => expect(utils.getByText("请先粘贴 JSON 内容")).toBeTruthy());
+    await waitFor(() => utils.getByText("请先粘贴 JSON 内容"));
     await waitFor(async () => {
       const list = JSON.parse((await AsyncStorage.getItem("luna-video-sources")) || "[]");
       expect(list.some((s: any) => s.name === "保留源")).toBe(true);
@@ -172,8 +170,8 @@ describe("异常场景：本地存储坏数据", () => {
     await AsyncStorage.setItem("luna-watchlist", '{"not":"an array"}');
     await AsyncStorage.setItem("luna-watch-history", "null");
     const { getByText } = await render(<App />);
-    await waitFor(() => expect(getByText("暂无首页内容")).toBeTruthy(), { timeout: 6000 });
-    await waitFor(() => expect(getByText("去配置视频源")).toBeTruthy());
+    await waitFor(() => getByText("暂无首页内容"), { timeout: 6000 });
+    await waitFor(() => getByText("去配置视频源"));
     // 读取后回默认空数组，不崩
     await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem("luna-video-sources")) || "[]")).toEqual([]));
   });
@@ -197,7 +195,7 @@ describe("异常场景：搜索部分源失败", () => {
     await fireEvent.press(getByLabelText("搜索片名、演员或热播剧..."));
     const input = getByLabelText("搜索片名、演员或热播剧...");
     await fireEvent.changeText(input, "片");
-    await waitFor(() => expect(getByText("独一无二")).toBeTruthy(), { timeout: 8000 });
+    await waitFor(() => getByText("独一无二"), { timeout: 8000 });
     expect(queryByText("视频源暂时不可用")).toBeNull();
   });
 });
@@ -232,10 +230,10 @@ describe("异常场景：分类分页第 2 页失败/空页", () => {
     };
     const { getByText, getAllByText, getByLabelText } = await render(<App />);
     await fireEvent.press(getByLabelText("分类"));
-    await waitFor(() => expect(getByText("科幻片A")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => getByText("科幻片A"), { timeout: 6000 });
     await fireEvent.press(getByText("加载更多"));
-    await waitFor(() => expect(getByText("加载失败，请稍后重试")).toBeTruthy(), { timeout: 6000 });
-    expect(getByText("科幻片A")).toBeTruthy();
+    await waitFor(() => getByText("加载失败，请稍后重试"), { timeout: 6000 });
+    getByText("科幻片A");
     expect(getAllByText("科幻片A")).toHaveLength(1);
   });
 
@@ -249,10 +247,10 @@ describe("异常场景：分类分页第 2 页失败/空页", () => {
     };
     const { getByText, getAllByText, queryByText, getByLabelText } = await render(<App />);
     await fireEvent.press(getByLabelText("分类"));
-    await waitFor(() => expect(getByText("科幻片A")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => getByText("科幻片A"), { timeout: 6000 });
     await fireEvent.press(getByText("加载更多"));
     await waitFor(() => expect(queryByText("加载更多")).toBeNull(), { timeout: 6000 });
-    expect(getByText("科幻片A")).toBeTruthy();
+    getByText("科幻片A");
     expect(getAllByText("科幻片A")).toHaveLength(1);
   });
 });
@@ -266,11 +264,11 @@ describe("异常场景：直播源 m3u 拉取失败", () => {
     };
     const { getByLabelText, getByText } = await render(<App />);
     await fireEvent.press(getByLabelText("我的"));
-    await waitFor(() => expect(getByLabelText("直播源管理")).toBeTruthy());
+    await waitFor(() => getByLabelText("直播源管理"));
     await fireEvent.press(getByLabelText("直播源管理"));
     // 直播源列表仍渲染，且源行显示读取失败（channelState 回退为 fail）
-    await waitFor(() => expect(getByText("测试直播")).toBeTruthy(), { timeout: 6000 });
-    await waitFor(() => expect(getByText("无法读取")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => getByText("测试直播"), { timeout: 6000 });
+    await waitFor(() => getByText("无法读取"), { timeout: 6000 });
   });
 });
 
@@ -284,7 +282,7 @@ describe("异常场景：海报字段（ac=list 不带 vod_pic）", () => {
       return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
     };
     const { getByText, queryByText } = await render(<App />);
-    await waitFor(() => expect(getByText("有海报剧")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => getByText("有海报剧"), { timeout: 6000 });
     expect(queryByText("无海报剧")).toBeNull();
   });
 
@@ -296,7 +294,7 @@ describe("异常场景：海报字段（ac=list 不带 vod_pic）", () => {
       return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
     };
     const { getByText } = await render(<App />);
-    await waitFor(() => expect(getByText("回落剧")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => getByText("回落剧"), { timeout: 6000 });
   });
 });
 
@@ -324,11 +322,11 @@ describe("异常场景：父分类串行取数早停（真机并行超时）", (
       return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
     };
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByText("首页片")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => utils.getByText("首页片"), { timeout: 6000 });
     await fireEvent.press(utils.getByLabelText("分类"));
-    await waitFor(() => expect(utils.getByLabelText("电影")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("电影"));
     await fireEvent.press(utils.getByLabelText("电影"));
-    await waitFor(() => expect(utils.getByText("父类片0")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => utils.getByText("父类片0"), { timeout: 6000 });
     expect(requested).toHaveLength(1); // 只请求父分类 t=20，子分类未发
     expect(requested[0]).toContain("t=20");
   });
@@ -347,11 +345,11 @@ describe("异常场景：父分类串行取数早停（真机并行超时）", (
       return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
     };
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByText("首页片")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => utils.getByText("首页片"), { timeout: 6000 });
     await fireEvent.press(utils.getByLabelText("分类"));
-    await waitFor(() => expect(utils.getByLabelText("电影")).toBeTruthy());
+    await waitFor(() => utils.getByLabelText("电影"));
     await fireEvent.press(utils.getByLabelText("电影"));
-    await waitFor(() => expect(utils.getByText("子分类片")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => utils.getByText("子分类片"), { timeout: 6000 });
   });
 });
 
@@ -371,7 +369,7 @@ describe("异常场景：豆瓣点按直达详情 / 搜索限流", () => {
     const utils = await render(<App />);
     await waitFor(() => expect(utils.getAllByText("豆瓣热片一").length).toBeGreaterThan(0), { timeout: 6000 });
     await fireEvent.press(utils.getAllByLabelText("豆瓣热片一")[0]);
-    await waitFor(() => expect(utils.getByText("立即播放")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => utils.getByText("立即播放"), { timeout: 6000 });
   });
 
   it("11.2 豆瓣卡源站无精确匹配时落到搜索页", async () => {
@@ -380,7 +378,7 @@ describe("异常场景：豆瓣点按直达详情 / 搜索限流", () => {
     await waitFor(() => expect(utils.getAllByText("豆瓣热片一").length).toBeGreaterThan(0), { timeout: 6000 });
     await fireEvent.press(utils.getAllByLabelText("豆瓣热片一")[0]);
     await waitFor(() => expect(utils.queryByText("立即播放")).toBeNull(), { timeout: 6000 });
-    await waitFor(() => expect(utils.getByDisplayValue("豆瓣热片一")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => utils.getByDisplayValue("豆瓣热片一"), { timeout: 6000 });
   });
 
   it("11.3 搜索并发不超过 4 个源", async () => {
@@ -402,7 +400,7 @@ describe("异常场景：豆瓣点按直达详情 / 搜索限流", () => {
       return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
     };
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByText("首页片")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => utils.getByText("首页片"), { timeout: 6000 });
     await fireEvent.press(utils.getByLabelText("搜索片名、演员或热播剧..."));
     const input = await waitFor(() => utils.getByPlaceholderText("搜索片名、演员或热播剧..."), { timeout: 6000 });
     await fireEvent.changeText(input, "并发片");
@@ -420,13 +418,13 @@ describe("通知铃铛入口范围", () => {
       return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
     };
     const utils = await render(<App />);
-    await waitFor(() => expect(utils.getByText("首页片")).toBeTruthy(), { timeout: 6000 });
-    expect(utils.queryByLabelText("提醒")).toBeTruthy(); // 首页有
+    await waitFor(() => utils.getByText("首页片"), { timeout: 6000 });
+    expect(utils.queryByLabelText("提醒")).not.toBeNull(); // 首页有
     await fireEvent.press(utils.getByLabelText("分类"));
     await waitFor(() => expect(utils.queryByLabelText("提醒")).toBeNull(), { timeout: 6000 });
     await fireEvent.press(utils.getAllByLabelText("追剧").at(-1)!);
     await waitFor(() => expect(utils.queryByLabelText("提醒")).toBeNull(), { timeout: 6000 });
     await fireEvent.press(utils.getByLabelText("我的"));
-    await waitFor(() => expect(utils.queryByLabelText("提醒")).toBeTruthy(), { timeout: 6000 });
+    await waitFor(() => expect(utils.queryByLabelText("提醒")).not.toBeNull(), { timeout: 6000 });
   });
 });
