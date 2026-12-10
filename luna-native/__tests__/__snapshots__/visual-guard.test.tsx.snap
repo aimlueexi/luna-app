@@ -1,0 +1,81 @@
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
+
+exports[`ProfileHome 三语言菜单结构 en：标题/两分区/十行菜单齐全，菜单 label 列表快照 1`] = `
+[
+  "Playback & appearance",
+  "Recommendations & filters",
+  "Language",
+  "Live sources",
+  "Video sources",
+  "TVBox subscriptions",
+  "Access protection",
+  "Network & proxy",
+  "Data & config",
+  "About & privacy",
+]
+`;
+
+exports[`ProfileHome 三语言菜单结构 zh-CN：标题/两分区/十行菜单齐全，菜单 label 列表快照 1`] = `
+[
+  "播放与外观",
+  "推荐与过滤",
+  "语言",
+  "直播源管理",
+  "视频源管理",
+  "TVBox 配置订阅",
+  "访问保护",
+  "网络与代理",
+  "数据与配置",
+  "关于与隐私",
+]
+`;
+
+exports[`ProfileHome 三语言菜单结构 zh-TW：标题/两分区/十行菜单齐全，菜单 label 列表快照 1`] = `
+[
+  "播放與外觀",
+  "推薦與過濾",
+  "語言",
+  "直播源管理",
+  "視頻源管理",
+  "TVBox 配置訂閱",
+  "訪問保護",
+  "網絡與代理",
+  "數據與配置",
+  "關於與隱私",
+]
+`;
+
+exports[`双主题 token 守卫 token 子集小快照 + 两套 key 集合一致且无空值 1`] = `
+{
+  "dark": {
+    "accentText": "#00C6FF",
+    "bg": "#0B0F2A",
+    "blue": "#00C6FF",
+    "border": "rgba(30,41,59,0.8)",
+    "link": "#9D6BFF",
+    "muted": "#94A3B8",
+    "purple": "#7A3BFF",
+    "selected": "#7A3BFF",
+    "surface": "#0F172A",
+    "surface2": "#1E293B",
+    "tabActive": "#9D6BFF",
+    "text": "#F1F5F9",
+    "text2": "#CBD5E1",
+  },
+  "light": {
+    "accentText": "#7A3BFF",
+    "bg": "#F5F5F7",
+    "blue": "#00C6FF",
+    "border": "#E8E8ED",
+    "link": "#0066CC",
+    "muted": "#6E6E73",
+    "purple": "#7A3BFF",
+    "selected": "#1D1D1F",
+    "surface": "#FFFFFF",
+    "surface2": "#ECECF1",
+    "tabActive": "#1D1D1F",
+    "text": "#1D1D1F",
+    "text2": "#6E6E73",
+  },
+}
+`;

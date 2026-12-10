@@ -109,6 +109,12 @@ import {
 
 type TabId = "home" | "category" | "watchlist" | "profile";
 
+// 源站搜索防抖毫秒数（默认 500）；仅测试可注入改小，避免用例真实等待防抖窗口
+let searchDebounceMs = 500;
+export const __setSearchDebounceMsForTest = (ms: number) => {
+  searchDebounceMs = ms;
+};
+
 // 分类页固定六个（源站 class 表有时才显示，源站其他分类跟在后面）
 const PINNED_CATS = ["全部", "电影", "电视剧", "动漫", "综艺", "纪录片"];
 
@@ -1252,7 +1258,7 @@ function AppContent() {
           setSearchSourceCount(0);
           setSearchLoading(false);
         });
-    }, 500);
+    }, searchDebounceMs);
     return () => clearTimeout(searchTimer);
   }, [searchQuery, videoSources, adultFilter, hideAdultSource, searchRetryNonce, showToast, t]);
 

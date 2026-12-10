@@ -1,7 +1,11 @@
 import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
+import { Text } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import App from "../App";
+import { DataPage } from "../src/DataConfig";
+import { LanguagePage, LockPage, PlaybackPage } from "../src/Profile";
+import { VideoSourcePage } from "../src/Sources";
+import { Harness } from "./harness";
 import { installFetch, makeFetchMock } from "./mock-fetch";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
@@ -22,17 +26,11 @@ beforeEach(async () => {
   installFetch(mockFetch);
 });
 
-const openProfile = async (utils: any) => {
-  await waitFor(() => utils.getByLabelText("我的"));
-  await fireEvent.press(utils.getByLabelText("我的"));
-  await waitFor(() => utils.getByText("偏好与系统配置"));
-};
+// 组件级：直接渲染对应子页（Harness 持有 ctx 状态 + App 同款落盘），不再整 App 导航
 
 describe("我的/设置（批次 4）", () => {
   it("播放与外观：连播开关落盘 + 主题存值 + 字幕 URL 校验与保存", async () => {
-    const utils = await render(<App />);
-    await openProfile(utils);
-    await fireEvent.press(utils.getByLabelText("播放与外观"));
+    const utils = await render(<Harness>{(ctx) => <PlaybackPage ctx={ctx} />}</Harness>);
     await waitFor(() => utils.getByText("自动连播下一集"));
     await fireEvent.press(utils.getAllByLabelText("自动连播下一集")[0]);
     await waitFor(async () => {
@@ -56,19 +54,29 @@ describe("我的/设置（批次 4）", () => {
   });
 
   it("语言切换即时生效并落盘", async () => {
-    const utils = await render(<App />);
-    await openProfile(utils);
-    await fireEvent.press(utils.getByLabelText("语言"));
+    // 探针 Text 渲染 ctx.t("navHome")，等价原底部导航 label 随语言变化的断言
+    const utils = await render(
+      <Harness>
+        {(ctx) => (
+          <>
+            <LanguagePage ctx={ctx} />
+            <Text>{ctx.t("navHome")}</Text>
+          </>
+        )}
+      </Harness>,
+    );
     await waitFor(() => utils.getByText("English"));
+    utils.getByText("切换界面语言");
     await fireEvent.press(utils.getByLabelText("English"));
-    await waitFor(() => utils.getByLabelText("Home"));
+    await waitFor(() => utils.getByText("Home"));
+    // 页面文案随 lang 状态变化（langSetting 驱动 t()）
+    utils.getByText("Language");
+    utils.getByText("Switch interface language");
     await waitFor(async () => expect(await AsyncStorage.getItem("luna-language")).toBe("en"));
   });
 
   it("视频源管理：新增校验落盘、设默认、删除", async () => {
-    const utils = await render(<App />);
-    await openProfile(utils);
-    await fireEvent.press(utils.getByLabelText("视频源管理"));
+    const utils = await render(<Harness>{(ctx) => <VideoSourcePage ctx={ctx} />}</Harness>);
     await waitFor(() => utils.getByLabelText("添加视频源"));
     await fireEvent.press(utils.getByLabelText("添加视频源"));
     await waitFor(() => utils.getByLabelText("源名称"));
@@ -93,9 +101,18 @@ describe("我的/设置（批次 4）", () => {
   });
 
   it("访问保护：设置密码只存哈希，敏感操作需验证", async () => {
-    const utils = await render(<App />);
-    await openProfile(utils);
-    await fireEvent.press(utils.getByLabelText("访问保护"));
+    // LockPage + DataPage 同挂：设密码后经 harness 的 requireUnlock 验证层
+    // 触发 DataPage 恢复出厂，保留原「敏感操作需验证」全流程断言
+    const utils = await render(
+      <Harness>
+        {(ctx) => (
+          <>
+            <LockPage ctx={ctx} />
+            <DataPage ctx={ctx} onFactoryReset={() => {}} />
+          </>
+        )}
+      </Harness>,
+    );
     await waitFor(() => utils.getByLabelText("设置访问密码"));
     await fireEvent.press(utils.getByLabelText("设置访问密码"));
     await waitFor(() => utils.getByLabelText("新密码"));
@@ -107,10 +124,7 @@ describe("我的/设置（批次 4）", () => {
     expect(typeof stored).toBe("string");
     expect((stored as string).length).toBeGreaterThan(0);
     expect(stored).not.toBe("1234");
-    // 回到我的 → 数据与配置 → 恢复出厂：先弹验证层
-    await fireEvent.press(utils.getByLabelText("返回"));
-    await waitFor(() => utils.getByText("偏好与系统配置"));
-    await fireEvent.press(utils.getByLabelText("数据与配置"));
+    // 数据与配置 → 恢复出厂：先弹验证层（DataPage 已同挂，直接点）
     await waitFor(() => utils.getByLabelText("恢复出厂设置"));
     await fireEvent.press(utils.getByLabelText("恢复出厂设置"));
     await waitFor(() => utils.getByText("验证访问密码"));

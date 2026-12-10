@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import App from "../App";
 import { installFetch, makeFetchMock } from "./mock-fetch";
-import { buildExportJson } from "../src/DataConfig";
+import { buildExportJson, DataPage } from "../src/DataConfig";
+import { Harness } from "./harness";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
@@ -31,14 +32,13 @@ beforeEach(async () => {
   installFetch(mockFetch);
 });
 
-const openImportSheet = async (utils: any) => {
-  await waitFor(() => utils.getByLabelText("我的"));
-  await fireEvent.press(utils.getByLabelText("我的"));
-  await waitFor(() => utils.getByText("偏好与系统配置"));
-  await fireEvent.press(utils.getByLabelText("数据与配置"));
+// 组件级：直接渲染 DataPage 并打开导入抽屉（Harness 持有 ctx 状态 + App 同款落盘）
+const openImportSheet = async () => {
+  const utils = await render(<Harness>{(ctx) => <DataPage ctx={ctx} onFactoryReset={() => {}} />}</Harness>);
   await waitFor(() => utils.getByLabelText("导入配置"));
   await fireEvent.press(utils.getByLabelText("导入配置"));
   await waitFor(() => utils.getByLabelText("粘贴 JSON 文本"));
+  return utils;
 };
 
 const pasteAndImport = async (utils: any, json: string) => {
@@ -48,8 +48,7 @@ const pasteAndImport = async (utils: any, json: string) => {
 
 describe("数据与配置导入导出（批次 4）", () => {
   it("导入 Luna v2：视频源与设置（主题/连播）生效", async () => {
-    const utils = await render(<App />);
-    await openImportSheet(utils);
+    const utils = await openImportSheet();
     await pasteAndImport(
       utils,
       JSON.stringify({
@@ -70,8 +69,7 @@ describe("数据与配置导入导出（批次 4）", () => {
   });
 
   it("导入外部配置：视频源与直播源都进来，密码哈希绝不导入", async () => {
-    const utils = await render(<App />);
-    await openImportSheet(utils);
+    const utils = await openImportSheet();
     await pasteAndImport(
       utils,
       JSON.stringify({
@@ -93,8 +91,7 @@ describe("数据与配置导入导出（批次 4）", () => {
   });
 
   it("导入 TVBox：sites→视频源，lives→直播源", async () => {
-    const utils = await render(<App />);
-    await openImportSheet(utils);
+    const utils = await openImportSheet();
     await pasteAndImport(
       utils,
       JSON.stringify({
@@ -113,8 +110,7 @@ describe("数据与配置导入导出（批次 4）", () => {
   });
 
   it("导入自动设默认源（跳过测试源）、忽略代理、字符串追剧补条目", async () => {
-    const utils = await render(<App />);
-    await openImportSheet(utils);
+    const utils = await openImportSheet();
     await pasteAndImport(
       utils,
       JSON.stringify({
@@ -146,6 +142,24 @@ describe("数据与配置导入导出（批次 4）", () => {
     });
   });
 
+  it("恢复出厂（组件级）：确认后调用 onFactoryReset 并清空 luna-* 存储", async () => {
+    const onFactoryReset = jest.fn();
+    const utils = await render(
+      <Harness initial={{ videoSources: [{ id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true }] }}>
+        {(ctx) => <DataPage ctx={ctx} onFactoryReset={onFactoryReset} />}
+      </Harness>,
+    );
+    await waitFor(() => utils.getByLabelText("恢复出厂设置"));
+    await fireEvent.press(utils.getByLabelText("恢复出厂设置"));
+    await waitFor(() => utils.getByLabelText("确认恢复出厂"));
+    await fireEvent.press(utils.getByLabelText("确认恢复出厂"));
+    await waitFor(() => expect(onFactoryReset).toHaveBeenCalledTimes(1));
+    await waitFor(async () => expect(await AsyncStorage.getItem("luna-video-sources")).toBeNull());
+    expect(await AsyncStorage.getItem("luna-disclaimer-accepted")).toBeNull();
+  });
+
+  // 保留 App 级渲染：「回到使用声明」是 App 层状态（disclaimerAccepted/语言回跟随系统），
+  // 组件级无法验证，故此 1 项仍整 App 渲染全流程覆盖
   it("恢复出厂：清空源并回到使用声明", async () => {
     await AsyncStorage.setItem(
       "luna-video-sources",

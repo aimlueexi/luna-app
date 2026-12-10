@@ -1,7 +1,7 @@
 import { fireEvent, render, waitFor } from "@testing-library/react-native";
-import { beforeEach, describe, expect, it, jest } from "@jest/globals";
+import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import App from "../App";
+import App, { __setSearchDebounceMsForTest } from "../App";
 import { installFetch, makeFetchMock } from "./mock-fetch";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
@@ -22,6 +22,7 @@ const mockFetch = makeFetchMock(async (u) => {
 });
 
 beforeEach(async () => {
+  __setSearchDebounceMsForTest(0); // 搜索防抖注入 0，免真实等待 500ms
   await AsyncStorage.clear();
   await AsyncStorage.setItem("luna-language", "zh-CN");
   await AsyncStorage.setItem("luna-disclaimer-accepted", "1");
@@ -31,6 +32,10 @@ beforeEach(async () => {
   ]);
   fetchRule = null;
   installFetch(mockFetch);
+});
+
+afterEach(() => {
+  __setSearchDebounceMsForTest(500); // 还原默认防抖
 });
 
 const openDataAndConfig = async (utils: any) => {

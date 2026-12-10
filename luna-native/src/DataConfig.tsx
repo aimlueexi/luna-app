@@ -224,7 +224,7 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
 
   // live.sources 里的直播源（外部配置与 Luna 新导出同形：带 m3u/url 的项；旧 Luna 导出
   // 把视频源误写在这里，那些项没有 m3u/url，会被自然跳过，视频源由 extractVideoSources 收）
-  if (Array.isArray(parsed.live?.sources)) {
+  if (Array.isArray(parsed?.live?.sources)) {
     parsed.live.sources.forEach((s: any) => {
       const m3u = typeof s?.m3u === "string" ? s.m3u : typeof s?.url === "string" ? s.url : "";
       if (!m3u || knownLive.has(m3u)) return;

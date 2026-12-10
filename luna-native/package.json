@@ -52,7 +52,8 @@
     "testPathIgnorePatterns": [
       "/node_modules/",
       "__tests__/mock-fetch.ts",
-      "__tests__/ctx-fixture.ts"
+      "__tests__/ctx-fixture.ts",
+      "__tests__/harness.tsx"
     ],
     "collectCoverageFrom": [
       "src/**/*.{ts,tsx}",
