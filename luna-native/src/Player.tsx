@@ -47,6 +47,12 @@ export const __setBufferSwitchMsForTest = (ms: number) => {
   bufferSwitchMs = ms;
 };
 
+// 慢缓冲提示等待毫秒数（默认 8000）；仅测试可注入改小，避免用例真实等待
+let slowBufferMs = 8000;
+export const __setSlowBufferMsForTest = (ms: number) => {
+  slowBufferMs = ms;
+};
+
 export type PlayerPrefs = {
   autoPlay: boolean;
   loopSingle: boolean;
@@ -377,7 +383,7 @@ export function PlayerPage({
         setBuffering(true);
         if (qosWaitingSinceRef.current === 0) qosWaitingSinceRef.current = Date.now();
         if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
-        slowBufferTimerRef.current = setTimeout(() => setSlowBuffer(true), 8000);
+        slowBufferTimerRef.current = setTimeout(() => setSlowBuffer(true), slowBufferMs);
       } else if (p.status === "readyToPlay") {
         setBuffering(false);
         setSlowBuffer(false);
@@ -852,7 +858,10 @@ export function PlayerPage({
     <View style={styles.layer} accessibilityLabel={t("playerSection")}>
       {/* 视频区：手势层 + 覆盖层 */}
       <View style={styles.videoZone} onLayout={(e) => setZoneWidth(e.nativeEvent.layout.width)} {...gestureResponder.panHandlers}>
+        {/* pointerEvents=none：原生视频面不吞触摸，点按/手势落到父层手势区（暂停/返回可达） */}
         <VideoView
+          testID="player-video-view"
+          pointerEvents="none"
           ref={videoViewRef}
           player={player}
           style={styles.video}
@@ -881,7 +890,7 @@ export function PlayerPage({
 
         {/* 播完：下一集大按钮（连播关时） */}
         {ended && !locked && !buffering && !error && isDrama && selectedEpisode < (item.episodes || 1) ? (
-          <View style={styles.centerMask}>
+          <View pointerEvents="box-none" style={styles.centerMask}>
             <Pressable
               style={styles.nextBigBtn}
               onPress={() => {
@@ -939,15 +948,15 @@ export function PlayerPage({
 
         {/* 加载中：转圈 + 正在缓冲 + 已缓冲秒数；慢缓冲提示换源 */}
         {((!hasFrame && isPlaying) || buffering) && !locked && !error ? (
-          <View style={styles.bufferingWrap}>
+          <View testID="player-buffering" pointerEvents="box-none" style={styles.bufferingWrap}>
             <ActivityIndicator color={C.onPurple} size="large" />
-            <Text style={styles.bufferingText}>
+            <Text pointerEvents="none" style={styles.bufferingText}>
               {t("buffering")}
               {duration > 0 && bufferedPos - currentTime > 1 ? tf("bufferedSuffix", { v0: Math.round(bufferedPos - currentTime) }) : ""}
             </Text>
             {slowBuffer ? (
-              <View style={styles.slowRow}>
-                <Text style={styles.slowText}>{t("slowBufferHint")}</Text>
+              <View pointerEvents="box-none" style={styles.slowRow}>
+                <Text pointerEvents="none" style={styles.slowText}>{t("slowBufferHint")}</Text>
                 <Pressable style={styles.slowBtn} onPress={() => setSheet("sources")}>
                   <Text style={styles.slowBtnText}>{t("switchResource")}</Text>
                 </Pressable>

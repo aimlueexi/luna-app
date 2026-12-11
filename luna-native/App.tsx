@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   BackHandler,
   FlatList,
   Image,
@@ -73,6 +74,7 @@ import {
   DEMO_IDS,
   K_ACCESS_LOCK,
   K_AUTO_SKIP,
+  K_CMS_CLASSES,
   K_DISCLAIMER,
   K_DOUBAN_DISPLAY_TYPE,
   K_DOUBAN_ENDPOINT,
@@ -162,6 +164,50 @@ function resolveCategoryClasses(cat: string, classes: any[]): any[] {
   return matched ? expand(matched) : [];
 }
 
+// 豆瓣标题匹配分级：0 精确（trim 相等）> 1 规范化精确（去空格标点、去季数后缀后相等）
+// > 2 规范化包含（如外传/续集类）；-1 不匹配。包含候选只作兜底，不抢精确命中
+function normalizeTitle(s: string): string {
+  return String(s || "")
+    .toLowerCase()
+    .replace(/[\s·・:：\-—_.,，。!！?？'"“”‘’()（）[\]【】]/g, "")
+    .replace(/第[0-9一二三四五六七八九十]+季$/, "")
+    .replace(/season\d+$/, "");
+}
+function doubanMatchTier(name: string, title: string): number {
+  const n = String(name || "").trim();
+  const t = String(title || "").trim();
+  if (!n || !t) return -1;
+  if (n === t) return 0;
+  const nn = normalizeTitle(n);
+  const nt = normalizeTitle(t);
+  if (!nn || !nt) return -1;
+  if (nn === nt) return 1;
+  if (nn.includes(nt)) return 2;
+  return -1;
+}
+
+// 分类表缓存校验：只保留 type_id/type_name 有效元素，坏元素丢弃不污染分类签
+function sanitizeCmsClasses(raw: any): any[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  return raw.filter((c: any) => {
+    if (!c || typeof c !== "object") return false;
+    const id = String(c.type_id ?? "").trim();
+    const name = typeof c.type_name === "string" ? c.type_name.trim() : "";
+    if (!id || id === "0" || !name || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+const CMS_CLASSES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+type CmsClassesCacheEntry = { classes: any[]; savedAt: number };
+// 缓存条目兼容旧格式（api -> 数组，无时间戳视为过期）；过期/无效返回空表触发刷新
+function freshCachedClasses(entry: any): any[] {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
+  if (typeof entry.savedAt !== "number" || Date.now() - entry.savedAt > CMS_CLASSES_CACHE_TTL_MS) return [];
+  return sanitizeCmsClasses(entry.classes);
+}
+
 // 豆瓣图片防盗链：doubanio.com 域名的图片请求带 Referer，其余图片不加 header
 function doubanImageHeaders(uri: string) {
   try {
@@ -231,6 +277,18 @@ function AppContent() {
   const [activeDetailItem, setActiveDetailItem] = useState<VideoItem | null>(null);
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
   const [activePlayerItem, setActivePlayerItem] = useState<VideoItem | null>(null);
+  // 豆瓣卡点按匹配中指示 + 防重复点按；回落搜索时复用已查结果（每源 wd 只请求一次）
+  const [doubanOpening, setDoubanOpening] = useState(false);
+  const doubanOpeningRef = useRef(false);
+  // 豆瓣匹配代次：用户其他导航（开详情/开搜索/切 tab）递增作废，迟到结果不得抢页面
+  const doubanMatchGenRef = useRef(0);
+  const invalidateDoubanMatch = useCallback(() => {
+    doubanMatchGenRef.current += 1;
+    doubanOpeningRef.current = false;
+    setDoubanOpening(false);
+  }, []);
+  // 回落搜索复用结果带时间戳+源池指纹，过期/源池变化丢弃重查
+  const preloadedSearchRef = useRef<{ query: string; settled: PromiseSettledResult<any[]>[]; at: number; poolKey: string } | null>(null);
   const [selectedEpisode, setSelectedEpisode] = useState(1);
   // 切源续播位置覆盖：自动/手动切源时带当前进度，新源条目 id 不同、历史里查不到
   const [resumeOverride, setResumeOverride] = useState<{ itemId: string; ep: number; seconds: number } | null>(null);
@@ -323,35 +381,104 @@ function AppContent() {
     (item: VideoItem) => {
       Keyboard.dismiss();
       if (String(item.id || "").startsWith("douban-")) {
+        if (doubanOpeningRef.current) return;
         const pool = videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult));
         const ordered = [...pool].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
+        if (ordered.length === 0) {
+          setSearchQuery(item.title);
+          setShowSearch(true);
+          return;
+        }
+        const gen = ++doubanMatchGenRef.current;
+        const isCurrent = () => gen === doubanMatchGenRef.current;
+        const poolKey = ordered.map((x) => x.api).sort().join("|");
+        doubanOpeningRef.current = true;
+        setDoubanOpening(true);
         (async () => {
-          for (const src of ordered) {
-            try {
-              const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(item.title)}`);
-              const list = Array.isArray(d?.list) ? d.list : [];
-              const hit = list.find((v: any) => String(v?.vod_name || "").trim() === item.title.trim());
-              if (hit) {
-                openCmsDetail(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""));
-                return;
+          // 并发 4 先到先得：精确/规范化精确命中立即直达详情，不等慢源；
+          // 包含候选收集后按源优先级+标题长度差排序（年份不一致排除），全部查完才用。
+          // 单源超时 3 秒；代次被导航作废后迟到结果全部丢弃。
+          const settled: PromiseSettledResult<any[]>[] = [];
+          const contains: Array<{ hit: any; src: VideoSource; srcIdx: number; lenDiff: number }> = [];
+          let done = false;
+          let cursor = 0;
+          const finish = () => {
+            if (!isCurrent()) return;
+            doubanOpeningRef.current = false;
+            setDoubanOpening(false);
+          };
+          const worker = async () => {
+            while (cursor < ordered.length && !done && isCurrent()) {
+              const srcIdx = cursor++;
+              const src = ordered[srcIdx];
+              try {
+                const d = await fetchJsonViaProxy(
+                  `${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(item.title)}`,
+                  "",
+                  "",
+                  3000,
+                );
+                if (!isCurrent() || done) return;
+                const list = Array.isArray(d?.list) ? d.list : [];
+                settled.push({
+                  status: "fulfilled",
+                  value: list.slice(0, 9).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")),
+                });
+                let best: any = null;
+                let bestTier = 99;
+                for (const v of list) {
+                  const tier = doubanMatchTier(String(v?.vod_name || ""), item.title);
+                  if (tier >= 0 && tier <= 1 && tier < bestTier) {
+                    best = v;
+                    bestTier = tier;
+                  } else if (tier === 2) {
+                    const itemYear = String((item as any).year || "").trim();
+                    const vodYear = String(v?.vod_year || "").trim();
+                    if (itemYear && vodYear && itemYear !== vodYear) continue;
+                    contains.push({
+                      hit: v,
+                      src,
+                      srcIdx,
+                      lenDiff: Math.abs(normalizeTitle(String(v?.vod_name || "")).length - normalizeTitle(item.title).length),
+                    });
+                  }
+                }
+                if (best && !done && isCurrent()) {
+                  done = true;
+                  finish();
+                  openCmsDetail(mapCmsVod(best, src.name, src.api, src.detailUrl || ""));
+                  return;
+                }
+              } catch (e) {
+                if (isCurrent() && !done) settled.push({ status: "rejected", reason: e });
               }
-            } catch {
-              // 下一个源
             }
+          };
+          await Promise.all(Array.from({ length: Math.min(4, ordered.length) }, () => worker()));
+          if (done || !isCurrent()) return;
+          finish();
+          if (contains.length > 0) {
+            contains.sort((a, b) => a.srcIdx - b.srcIdx || a.lenDiff - b.lenDiff);
+            const { hit, src } = contains[0];
+            openCmsDetail(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""));
+            return;
           }
+          preloadedSearchRef.current = { query: item.title, settled, at: Date.now(), poolKey };
           setSearchQuery(item.title);
           setShowSearch(true);
         })();
         return;
       }
+      invalidateDoubanMatch();
       openCmsDetail(item);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [videoSources, adultFilter, hideAdultSource],
+    [videoSources, adultFilter, hideAdultSource, invalidateDoubanMatch],
   );
 
   // CMS 影片：先开详情页，再异步取详情（集数/播放地址）回填；无 cmsSourceApi 的历史/导入条目直接用本地数据开详情
   const openCmsDetail = useCallback((item: VideoItem) => {
+    invalidateDoubanMatch();
     Keyboard.dismiss();
     setActiveDetailItem(item);
     if (!item.cmsId || !item.cmsSourceApi || typeof fetch !== "function") return;
@@ -365,7 +492,7 @@ function AppContent() {
       .catch(() => {
         setDetailLoadingId((prev) => (prev === item.id ? null : prev));
       });
-  }, []);
+  }, [invalidateDoubanMatch]);
 
   // 详情换源：优先用测速命中的条目，否则去目标源按片名搜索，命中后用该源数据重开详情
   const switchDetailSource = useCallback(
@@ -608,7 +735,7 @@ function AppContent() {
     let cancelled = false;
     (async () => {
       setStorageFailHandler(() => showToast(tr(resolveLang("system"), "storageFullToast")));
-      const [disc, langV, vs, ls, hist, wl, sh, rec, ep, dt, tags, tvTags, prefs, subUrl, hintCount, themeV, autoSkipV, recentSubs, proxyV, lockV, qosOnV, qosStatsV, liveFavs, liveRecents, imported, subs] = await Promise.all([
+      const [disc, langV, vs, ls, hist, wl, sh, rec, ep, dt, tags, tvTags, prefs, subUrl, hintCount, themeV, autoSkipV, recentSubs, proxyV, lockV, qosOnV, qosStatsV, liveFavs, liveRecents, imported, subs, cmsClassesCacheV] = await Promise.all([
         getItem(K_DISCLAIMER),
         getItem(LANG_STORAGE_KEY),
         loadJsonArray(K_VIDEO_SOURCES),
@@ -635,8 +762,25 @@ function AppContent() {
         loadJsonArray(K_LIVE_RECENT),
         loadJsonArray(K_IMPORTED_ITEMS),
         loadJsonArray(K_TVBOX_SUBS),
+        getItem(K_CMS_CLASSES),
       ]);
       if (cancelled) return;
+      // 分类表按源缓存（api -> {classes, savedAt}）：只认当前源、未过期、元素有效的条目，
+      // 其余（别源/过期/坏元素）丢弃，分类页补取刷新
+      try {
+        const parsed = cmsClassesCacheV ? JSON.parse(cmsClassesCacheV) : null;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const cacheSrc = vs.find((x: any) => x && x.enabled && x.isDefault) || vs.find((x: any) => x && x.enabled);
+          const cached = cacheSrc ? freshCachedClasses(parsed[cacheSrc.api]) : [];
+          if (cacheSrc && cached.length > 0) {
+            cmsClassesCacheRef.current = { [cacheSrc.api]: { classes: cached, savedAt: parsed[cacheSrc.api].savedAt } };
+            setCmsClasses(cached);
+            setCmsClassesApi(cacheSrc.api);
+          }
+        }
+      } catch {
+        /* 坏缓存忽略 */
+      }
       setDisclaimerAccepted(disc === "1");
       if (langV === "zh-CN" || langV === "zh-TW" || langV === "en" || langV === "system") setLangSetting(langV);
       setVideoSources(vs);
@@ -861,6 +1005,16 @@ function AppContent() {
   const [latestRetryNonce, setLatestRetryNonce] = useState(0);
   const [activeDataSourceId, setActiveDataSourceId] = useState<string | null>(null);
   const [cmsClasses, setCmsClasses] = useState<any[]>([]);
+  // 分类表所属源 api：与当前数据源不一致视为无表，补取刷新（不拿别源的表套当前源）
+  const [cmsClassesApi, setCmsClassesApi] = useState<string | null>(null);
+  // 分类表持久缓存只保留当前源一条：api -> {classes, savedAt}
+  const cmsClassesCacheRef = useRef<Record<string, CmsClassesCacheEntry>>({});
+  const persistCmsClasses = useCallback((api: string, classes: any[]) => {
+    const valid = sanitizeCmsClasses(classes);
+    if (!api || valid.length === 0) return;
+    cmsClassesCacheRef.current = { [api]: { classes: valid, savedAt: Date.now() } };
+    void safeSet(K_CMS_CLASSES, JSON.stringify(cmsClassesCacheRef.current));
+  }, []);
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
@@ -869,7 +1023,13 @@ function AppContent() {
       .then((r) => {
         if (cancelled) return;
         setSourceLatest(r.items);
-        setCmsClasses(r.classes);
+        // ac=list 失败致分类表为空时回落该源未过期缓存表，不让分类页只剩固定签
+        const freshClasses = sanitizeCmsClasses(r.classes);
+        const cachedClasses = r.source ? freshCachedClasses(cmsClassesCacheRef.current[r.source.api]) : [];
+        const effectiveClasses = freshClasses.length > 0 ? freshClasses : cachedClasses;
+        setCmsClasses(effectiveClasses);
+        setCmsClassesApi(r.source && effectiveClasses.length > 0 ? r.source.api : null);
+        if (r.source && freshClasses.length > 0) persistCmsClasses(r.source.api, freshClasses);
         setActiveDataSourceId(r.source ? r.source.id : null);
         setSourceLatestState(r.items.length > 0 ? "ok" : "fail");
         if (r.fellBack && r.source) showToast(tf("srcFallback", { v0: r.source.name }));
@@ -880,7 +1040,7 @@ function AppContent() {
     return () => {
       cancelled = true;
     };
-  }, [ready, videoSources, adultFilter, hideAdultSource, showToast, tf, latestRetryNonce]);
+  }, [ready, videoSources, adultFilter, hideAdultSource, showToast, tf, latestRetryNonce, persistCmsClasses]);
 
   // 相关推荐：同源最新里排除当前项，同类优先，前 6（详情与播放器共用逻辑）
   const relatedFor = useCallback(
@@ -984,7 +1144,7 @@ function AppContent() {
     async (src: VideoSource, cat: string, pg: number): Promise<any> => {
       const base = `${src.api.replace(/\/+$/, "")}/`;
       if (cat === "全部") return fetchJsonViaProxy(`${base}?ac=videolist&pg=${pg}`); // videolist 带 vod_pic，list 多数源不带海报
-      const targets = resolveCategoryClasses(cat, cmsClasses);
+      const targets = resolveCategoryClasses(cat, cmsClassesApi === src.api ? cmsClasses : []);
       if (targets.length === 0) return null;
       if (targets.length === 1) {
         return fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(targets[0].type_id)}&pg=${pg}`);
@@ -1017,9 +1177,11 @@ function AppContent() {
         if (tt > 0) total += tt;
       }
       merged.sort((a, b) => String(b?.vod_time || "").localeCompare(String(a?.vod_time || "")));
+      // 多目标全部请求失败：抛错走 fail 重试态，不冒充空分类
+      if (results.length > 0 && results.every((d) => d === null)) throw new Error("category fetch failed");
       return { list: merged, pagecount, total };
     },
-    [cmsClasses],
+    [cmsClasses, cmsClassesApi],
   );
   const categoryPageCountOf = (d: any, list: any[], pg: number) => {
     const pc = typeof d?.pagecount === "number" ? d.pagecount : parseInt(String(d?.pagecount), 10);
@@ -1027,6 +1189,44 @@ function AppContent() {
     // 响应没给 pagecount 时：满页（CMS 默认 20 条/页）假定还有下一页，取到空页时自然停
     return list.length >= 20 ? pg + 1 : pg;
   };
+  // 分类表补取：首页 ac=list 失败/超时致分类表为空时，进分类页向数据源补取一次
+  // （同源同重试轮次只补一次，失败/空表给重试入口，不无限补取；离页后重进可再补）
+  const [classesFetchState, setClassesFetchState] = useState<"idle" | "loading" | "ok" | "fail">("idle");
+  const classesAttemptRef = useRef("");
+  useEffect(() => {
+    if (tab !== "category") {
+      classesAttemptRef.current = "";
+      return;
+    }
+    const src = categorySource();
+    if (!src) return;
+    if (cmsClasses.length > 0 && cmsClassesApi === src.api) return;
+    const key = `${src.api}|${categoryRetryNonce}`;
+    if (classesAttemptRef.current === key) return;
+    classesAttemptRef.current = key;
+    let cancelled = false;
+    setClassesFetchState("loading");
+    fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=list`)
+      .then((d) => {
+        if (cancelled) return;
+        const cls = sanitizeCmsClasses(d?.class);
+        if (cls.length > 0) {
+          setCmsClasses(cls);
+          setCmsClassesApi(src.api);
+          persistCmsClasses(src.api, cls);
+          setClassesFetchState("ok");
+        } else {
+          setClassesFetchState("fail");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setClassesFetchState("fail");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, cmsClasses, cmsClassesApi, categoryRetryNonce, categorySource, persistCmsClasses]);
+
   useEffect(() => {
     if (tab !== "category") {
       setCategoryItems([]);
@@ -1039,9 +1239,13 @@ function AppContent() {
       setCategoryState("idle");
       return;
     }
-    if (selectedCategory !== "全部" && resolveCategoryClasses(selectedCategory, cmsClasses).length === 0) {
+    const effectiveClasses = cmsClassesApi === src.api ? cmsClasses : [];
+    if (selectedCategory !== "全部" && resolveCategoryClasses(selectedCategory, effectiveClasses).length === 0) {
       setCategoryItems([]);
-      setCategoryState("ok");
+      // 本源分类表非空但源站无此分类：空态；无本源表：补取中显加载、补取失败显重试
+      if (effectiveClasses.length > 0) setCategoryState("ok");
+      else if (classesFetchState === "fail") setCategoryState("fail");
+      else setCategoryState("loading");
       return;
     }
     let cancelled = false;
@@ -1065,7 +1269,7 @@ function AppContent() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, selectedCategory, videoSources, adultFilter, hideAdultSource, cmsClasses, categoryRetryNonce, activeDataSourceId]);
+  }, [tab, selectedCategory, videoSources, adultFilter, hideAdultSource, cmsClasses, cmsClassesApi, categoryRetryNonce, activeDataSourceId, classesFetchState]);
   // 分类分页加载：取下一页追加（按 id 去重，避免源站翻页重复）
   const loadMoreCategory = useCallback(() => {
     const src = categorySource();
@@ -1128,9 +1332,19 @@ function AppContent() {
   }, []);
 
   const openSearch = useCallback(() => {
+    invalidateDoubanMatch();
     setShowSearch(true);
     setSearchFocused(true);
-  }, []);
+  }, [invalidateDoubanMatch]);
+  // 切 tab 作废进行中的豆瓣匹配，迟到结果不抢页面
+  const switchTab = useCallback(
+    (id: TabId) => {
+      invalidateDoubanMatch();
+      setShowSearch(false);
+      setTab(id);
+    },
+    [invalidateDoubanMatch],
+  );
   const closeSearch = useCallback(() => {
     Keyboard.dismiss();
     setShowSearch(false);
@@ -1162,6 +1376,48 @@ function AppContent() {
     return () => sub.remove();
   }, [activePlayerItem, activeDetailItem, profilePage, showSearch, closePlayer, closeSearch]);
 
+  // 搜索结果合并发布：按片名+年份去重、源计数、相关性排序（精确 > 前缀 > 其余）。
+  // 正常搜索渐进发布与豆瓣回落复用已查结果共用同一口径
+  const publishSearchSettled = useCallback((settled: PromiseSettledResult<any[]>[], q: string, seq: number) => {
+    if (seq !== searchSeqRef.current) return;
+    const seenKeys = new Set<string>();
+    const seenTitles = new Set<string>();
+    const seenIds = new Set<string>();
+    const merged: any[] = [];
+    const srcCounts = new Map<string, number>();
+    let contributing = 0;
+    settled.forEach((r) => {
+      if (r.status !== "fulfilled" || r.value.length === 0) return;
+      contributing += 1;
+      r.value.forEach((it: any) => {
+        const t2 = (it.title || "").trim().toLowerCase();
+        const y = (it.year || "").trim();
+        if (!t2) return;
+        const key2 = y ? `${t2}|${y}` : t2;
+        srcCounts.set(key2, (srcCounts.get(key2) || 0) + 1);
+        if (y ? seenKeys.has(`${t2}|${y}`) : seenTitles.has(t2)) return;
+        seenKeys.add(`${t2}|${y}`);
+        seenTitles.add(t2);
+        if (seenIds.has(it.id)) it.id = `${it.id}@${it.cmsSourceName || ""}`;
+        seenIds.add(it.id);
+        merged.push(it);
+      });
+    });
+    const qNorm = q.trim().toLowerCase();
+    const relTier = (title: string) => {
+      const x = (title || "").toLowerCase();
+      return x === qNorm ? 0 : x.startsWith(qNorm) ? 1 : 2;
+    };
+    merged.forEach((it: any) => {
+      const t3 = (it.title || "").trim().toLowerCase();
+      const y3 = (it.year || "").trim();
+      it.srcCount = srcCounts.get(y3 ? `${t3}|${y3}` : t3) || 1;
+    });
+    merged.sort((a: any, b: any) => relTier(a.title) - relTier(b.title));
+    setSourceSearchResults(merged.slice(0, 18));
+    setSearchSourceCount(contributing);
+  }, []);
+
   // 源站搜索：输入后防抖 500ms，向所有启用源并行发 ac=videolist&wd=，按片名+年份去重合并；
   // 相关性排序：标题精确匹配 > 前缀匹配 > 其余；竞态守卫：旧请求结果不覆盖新查询（searchSeqRef）。
   useEffect(() => {
@@ -1181,6 +1437,22 @@ function AppContent() {
       setSearchLoading(false);
       return;
     }
+    // 豆瓣回落复用：同关键词已查结果直接发布，不重复请求（超时源不重查）；
+    // 超过 30 秒或源池指纹变化（源增删/启停/成人过滤）则丢弃重查
+    const preloaded = preloadedSearchRef.current;
+    const poolKey = pool.map((x) => x.api).sort().join("|");
+    if (preloaded && preloaded.query.trim() === q && Date.now() - preloaded.at <= 30000 && preloaded.poolKey === poolKey) {
+      preloadedSearchRef.current = null;
+      setSearchProgress({ done: pool.length, total: pool.length });
+      if (preloaded.settled.length > 0 && preloaded.settled.every((r) => r.status === "rejected")) {
+        setSearchAllFailed(true);
+        showToast(t("searchFailed"));
+      }
+      publishSearchSettled(preloaded.settled, q, seq);
+      setSearchLoading(false);
+      return;
+    }
+    if (preloaded && preloaded.query.trim() === q) preloadedSearchRef.current = null;
     const ordered = [...pool].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
     // 防闪：防抖窗口内也算加载中，避免先闪一帧「没有找到匹配结果」再出结果
     setSearchLoading(true);
@@ -1191,45 +1463,7 @@ function AppContent() {
       // 限流并发（同时最多 4 个源）+ 渐进出结果：14 源全并行在真机上互相抢带宽、
       // 多数撞 8 秒超时（与分类父子并行同一病）；哪个源先回来先合并显示，不等全部查完
       const settled: PromiseSettledResult<any[]>[] = [];
-      const publish = () => {
-        if (seq !== searchSeqRef.current) return;
-        const seenKeys = new Set<string>();
-        const seenTitles = new Set<string>();
-        const seenIds = new Set<string>();
-        const merged: any[] = [];
-        const srcCounts = new Map<string, number>();
-        let contributing = 0;
-        settled.forEach((r) => {
-          if (r.status !== "fulfilled" || r.value.length === 0) return;
-          contributing += 1;
-          r.value.forEach((it: any) => {
-            const t2 = (it.title || "").trim().toLowerCase();
-            const y = (it.year || "").trim();
-            if (!t2) return;
-            const key2 = y ? `${t2}|${y}` : t2;
-            srcCounts.set(key2, (srcCounts.get(key2) || 0) + 1);
-            if (y ? seenKeys.has(`${t2}|${y}`) : seenTitles.has(t2)) return;
-            seenKeys.add(`${t2}|${y}`);
-            seenTitles.add(t2);
-            if (seenIds.has(it.id)) it.id = `${it.id}@${it.cmsSourceName || ""}`;
-            seenIds.add(it.id);
-            merged.push(it);
-          });
-        });
-        const qNorm = q.trim().toLowerCase();
-        const relTier = (title: string) => {
-          const x = (title || "").toLowerCase();
-          return x === qNorm ? 0 : x.startsWith(qNorm) ? 1 : 2;
-        };
-        merged.forEach((it: any) => {
-          const t3 = (it.title || "").trim().toLowerCase();
-          const y3 = (it.year || "").trim();
-          it.srcCount = srcCounts.get(y3 ? `${t3}|${y3}` : t3) || 1;
-        });
-        merged.sort((a: any, b: any) => relTier(a.title) - relTier(b.title));
-        setSourceSearchResults(merged.slice(0, 18));
-        setSearchSourceCount(contributing);
-      };
+      const publish = () => publishSearchSettled(settled, q, seq);
       let cursor = 0;
       const worker = async () => {
         while (cursor < ordered.length) {
@@ -1266,7 +1500,7 @@ function AppContent() {
         });
     }, searchDebounceMs);
     return () => clearTimeout(searchTimer);
-  }, [searchQuery, filledQuery, videoSources, adultFilter, hideAdultSource, searchRetryNonce, showToast, t]);
+  }, [searchQuery, filledQuery, videoSources, adultFilter, hideAdultSource, searchRetryNonce, showToast, t, publishSearchSettled]);
 
   // 搜索页本地结果：已在本地的数据（观看历史 + 最新上映）里按标题匹配（对齐参考版口径，不含追剧池），
   // 与源站结果按 id 去重后单独成行展示
@@ -1314,7 +1548,7 @@ function AppContent() {
           <Pressable
             style={styles.primaryBtn}
             onPress={() => {
-              setTab("profile");
+              switchTab("profile");
               setProfilePage("data");
             }}
           >
@@ -1453,7 +1687,7 @@ function AppContent() {
 
         {enabledLiveSources.length > 0 ? (
           <View>
-            <SectionTitle title={t("secLive")} color={C.red} t={t} actionLabel={t("allChannels")} action={() => setTab("profile")} />
+            <SectionTitle title={t("secLive")} color={C.red} t={t} actionLabel={t("allChannels")} action={() => switchTab("profile")} />
             {liveGroups.length > 2 ? (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
                 {liveGroups.map((g) => (
@@ -1498,11 +1732,13 @@ function AppContent() {
   };
 
   const renderCategory = () => {
-    const classNames = [...new Set((cmsClasses || []).map((c: any) => String(c.type_name || "").trim()).filter(Boolean))];
+    const catSrc = categorySource();
+    const effectiveClasses = catSrc && cmsClassesApi === catSrc.api ? cmsClasses : [];
+    const classNames = [...new Set(effectiveClasses.map((c: any) => String(c.type_name || "").trim()).filter(Boolean))];
     // 已被固定签解析命中的源站分类名（别名/关键词命中都算），后面不再重复列出
     const consumedNames = new Set(
       PINNED_CATS.flatMap((k) => {
-        const hit = resolveCategoryClasses(k, cmsClasses)[0];
+        const hit = resolveCategoryClasses(k, effectiveClasses)[0];
         return hit ? [String(hit.type_name || "").trim()] : [];
       }),
     );
@@ -1510,7 +1746,7 @@ function AppContent() {
       classNames.length === 0
         ? PINNED_CATS
         : [
-            ...PINNED_CATS.filter((k) => k === "全部" || resolveCategoryClasses(k, cmsClasses).length > 0),
+            ...PINNED_CATS.filter((k) => k === "全部" || resolveCategoryClasses(k, effectiveClasses).length > 0),
             ...classNames.filter((n) => !PINNED_CATS.includes(n) && !ALL_ALIAS_NAMES.has(n) && !consumedNames.has(n)),
           ];
 
@@ -1523,9 +1759,10 @@ function AppContent() {
         setSelectedCategory={setSelectedCategory}
         items={categoryItems}
         state={categoryState}
+        classesLoading={classesFetchState === "loading" && categoryState !== "loading"}
         onRetry={() => setCategoryRetryNonce((n) => n + 1)}
         onGoConfig={() => {
-          setTab("profile");
+          switchTab("profile");
           setProfilePage("data");
         }}
         hasMore={categoryPage < categoryPageCount}
@@ -1664,7 +1901,7 @@ function AppContent() {
                 style={styles.primaryBtn}
                 onPress={() => {
                   closeSearch();
-                  setTab("profile");
+                  switchTab("profile");
                   setProfilePage("data");
                 }}
               >
@@ -1809,7 +2046,7 @@ function AppContent() {
     playItemWithDetail,
     playLiveChannel,
     playLiveSource,
-    goHome: () => setTab("home"),
+    goHome: () => switchTab("home"),
   };
 
   // 通知列表：由未看完列表生成（与原型一致：标题+正文两行；第 3 条更新提醒 + 第 1 条继续观看）
@@ -1899,8 +2136,8 @@ function AppContent() {
     setProfilePage(null);
     setActiveDetailItem(null);
     setActivePlayerItem(null);
-    setTab("home");
-  }, []);
+    switchTab("home");
+  }, [switchTab]);
 
   // 底栏 YouTube 式：选中 Ionicons 填充、未选中 outline（Lu 2026-12-11 基线，无按压效果）
   const tabs: Array<{ id: TabId; label: string; icon: keyof typeof Ionicons.glyphMap; iconOutline: keyof typeof Ionicons.glyphMap }> = [
@@ -2021,10 +2258,7 @@ function AppContent() {
             key={x.id}
             testID={`bottom-tab-${x.id}`}
             style={styles.tabItem}
-            onPress={() => {
-              setShowSearch(false);
-              setTab(x.id);
-            }}
+            onPress={() => switchTab(x.id)}
             accessibilityLabel={x.label}
             accessibilityState={{ selected: tab === x.id && !showSearch }}
           >
@@ -2221,6 +2455,13 @@ function AppContent() {
         )}
       </Sheet>
 
+      {doubanOpening ? (
+        <View testID="douban-open-loading" pointerEvents="none" style={styles.doubanOpening}>
+          <ActivityIndicator color={C.purpleBright} />
+          <Text style={styles.toastText}>{t("loadingText")}</Text>
+        </View>
+      ) : null}
+
       {toast ? (
         <View style={[styles.toast, { bottom: insets.bottom + 76 }]}>
           <View style={[styles.toastDot, toastKind === "success" ? styles.toastDotOk : toastKind === "error" ? styles.toastDotErr : styles.toastDotInfo]} />
@@ -2273,6 +2514,7 @@ function CategoryBody({
   setSelectedCategory,
   items: cmsItems,
   state: cmsState,
+  classesLoading,
   onRetry,
   onGoConfig,
   hasMore,
@@ -2289,6 +2531,7 @@ function CategoryBody({
   setSelectedCategory: (c: string) => void;
   items: VideoItem[];
   state: "idle" | "loading" | "ok" | "fail";
+  classesLoading?: boolean;
   onRetry: () => void;
   onGoConfig: () => void;
   hasMore: boolean;
@@ -2352,6 +2595,7 @@ function CategoryBody({
           </Pressable>
         ))}
       </ScrollView>
+      {classesLoading ? <Text style={styles.categoryLoading}>{t("loadingText")}</Text> : null}
       <View style={styles.categoryHead}>
         {hasFilterOptions ? (
           <Pressable
@@ -2597,6 +2841,18 @@ const makeStyles = (C: ThemeTokens) =>
     gap: 8,
   },
   toastText: { color: C.toastText, fontSize: 13, flexShrink: 1 },
+  doubanOpening: {
+    position: "absolute",
+    top: "45%",
+    alignSelf: "center",
+    backgroundColor: C.toastBg,
+    borderRadius: 999,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
   toastDot: { width: 8, height: 8, borderRadius: 4 },
   toastDotOk: { backgroundColor: "#34D399" },
   toastDotErr: { backgroundColor: "#F87171" },

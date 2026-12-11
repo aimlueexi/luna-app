@@ -7,6 +7,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 // 本地持久化 key 常量表（与 luna-prototype / Luna TV 一致，全部 luna-* key）
 // ---------------------------------------------------------------------------
 export const K_ACCESS_LOCK = "luna-access-lock";
+export const K_CMS_CLASSES = "luna-cms-classes";
 export const K_AUTO_SKIP = "luna-auto-skip-segments";
 export const K_DISCLAIMER = "luna-disclaimer-accepted";
 export const K_DOUBAN_DISPLAY_TYPE = "luna-douban-display-type";

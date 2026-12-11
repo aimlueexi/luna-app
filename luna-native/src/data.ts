@@ -186,15 +186,15 @@ export async function fetchWithTimeout(url: string, init?: any, ms = 8000): Prom
     clearTimeout(timer);
   }
 }
-export async function fetchJson(rawUrl: string, authToken = ""): Promise<any> {
+export async function fetchJson(rawUrl: string, authToken = "", timeoutMs?: number): Promise<any> {
   if (typeof fetch !== "function") throw new Error("fetch 不可用");
-  const res = await fetchWithTimeout(rawUrl, authToken ? { headers: { Authorization: "Bearer " + authToken } } : undefined);
+  const res = await fetchWithTimeout(rawUrl, authToken ? { headers: { Authorization: "Bearer " + authToken } } : undefined, timeoutMs);
   if (!res.ok) throw new Error("HTTP " + res.status);
   return res.json();
 }
 // 经通用代理转发（proxyBase 为空时用 App 注入的当前通用代理；都为空则直连）
-export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToken = ""): Promise<any> {
-  return fetchJson(proxyFetchUrl(rawUrl, proxyBase || currentGeneralProxy), authToken);
+export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToken = "", timeoutMs?: number): Promise<any> {
+  return fetchJson(proxyFetchUrl(rawUrl, proxyBase || currentGeneralProxy), authToken, timeoutMs);
 }
 // 旧记录里的剩余时间“--”占位在显示时替换为“刚刚开始”
 export const displayTimeLeft = (lang: LangCode, t: string) => (t && t.includes("--") ? tr(lang, "justStarted") : t);
@@ -394,7 +394,7 @@ export function mapDoubanSubject(s: any, displayType: "movie" | "tv" = "movie"):
     title: s.title || "",
     poster: typeof s.cover === "string" ? s.cover.replace(/^http:\/\//, "https://").replace(/(https?:)\/\/img\d+\.doubanio\.com/, "$1//img2.doubanio.com") : "",
     rating: "",
-    year: "",
+    year: s.year ? String(s.year) : "",
     category: displayType === "tv" ? "电视剧" : "电影",
     description: "",
     episodes: 1,
