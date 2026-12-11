@@ -18,7 +18,7 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-import { Feather } from "@expo/vector-icons";
+import { Feather, Ionicons } from "@expo/vector-icons";
 import { GradientFill } from "./src/GradientFill";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -1902,11 +1902,12 @@ function AppContent() {
     setTab("home");
   }, []);
 
-  const tabs: Array<{ id: TabId; label: string; icon: string }> = [
-    { id: "home", label: t("navHome"), icon: "home" },
-    { id: "category", label: t("navCategory"), icon: "compass" },
-    { id: "watchlist", label: t("navWatchlist"), icon: "heart" },
-    { id: "profile", label: t("navProfile"), icon: "user" },
+  // 底栏 YouTube 式：选中 Ionicons 填充、未选中 outline（Lu 2026-12-11 基线，无按压效果）
+  const tabs: Array<{ id: TabId; label: string; icon: keyof typeof Ionicons.glyphMap; iconOutline: keyof typeof Ionicons.glyphMap }> = [
+    { id: "home", label: t("navHome"), icon: "home", iconOutline: "home-outline" },
+    { id: "category", label: t("navCategory"), icon: "compass", iconOutline: "compass-outline" },
+    { id: "watchlist", label: t("navWatchlist"), icon: "heart", iconOutline: "heart-outline" },
+    { id: "profile", label: t("navProfile"), icon: "person", iconOutline: "person-outline" },
   ];
 
   if (disclaimerExited) {
@@ -2018,15 +2019,22 @@ function AppContent() {
         {tabs.map((x) => (
           <Pressable
             key={x.id}
+            testID={`bottom-tab-${x.id}`}
             style={styles.tabItem}
             onPress={() => {
               setShowSearch(false);
               setTab(x.id);
             }}
             accessibilityLabel={x.label}
+            accessibilityState={{ selected: tab === x.id && !showSearch }}
           >
-            <View style={[styles.tabIconWrap, tab === x.id && !showSearch ? styles.tabIconWrapOn : null]}>
-              <Feather name={x.icon as any} size={22} color={tab === x.id && !showSearch ? C.tabActive : C.muted} />
+            <View style={styles.tabIconWrap}>
+              <Ionicons
+                testID={`bottom-tab-icon-${x.id}`}
+                name={tab === x.id && !showSearch ? x.icon : x.iconOutline}
+                size={24}
+                color={tab === x.id && !showSearch ? C.tabActive : C.muted}
+              />
               {x.id === "watchlist" && watchlistRenderCount > 0 ? (
                 <View style={styles.tabBadge}>
                   <Text style={styles.tabBadgeText}>{watchlistRenderCount > 99 ? "99+" : watchlistRenderCount}</Text>
@@ -2554,7 +2562,6 @@ const makeStyles = (C: ThemeTokens) =>
     paddingBottom: 4,
   },
   tabItem: { flex: 1, alignItems: "center", paddingVertical: 6, minHeight: 44 },
-  tabIconWrapOn: { backgroundColor: C.tabActiveBg, borderRadius: 999, paddingHorizontal: 18, paddingVertical: 3 },
   tabIconWrap: { position: "relative" },
   tabBadge: {
     position: "absolute",
@@ -2571,7 +2578,6 @@ const makeStyles = (C: ThemeTokens) =>
   tabBadgeText: { color: "#fff", fontSize: 11, fontWeight: "700" },
   tabLabel: { color: C.muted, fontSize: 11, marginTop: 2 },
   tabLabelActive: { color: C.tabActive },
-  tabActive: { color: C.tabActive },
   viewAllBtn: { paddingHorizontal: 8, minHeight: 44, justifyContent: "center" },
   viewAllText: { color: C.muted, fontSize: 13 },
   placeholderWrap: { alignItems: "center", justifyContent: "center" },

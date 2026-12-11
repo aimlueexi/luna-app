@@ -73,7 +73,7 @@ exports[`双主题 token 守卫 token 子集小快照 + 两套 key 集合一致�
     "selected": "#1D1D1F",
     "surface": "#FFFFFF",
     "surface2": "#ECECF1",
-    "tabActive": "#1D1D1F",
+    "tabActive": "#7A3BFF",
     "text": "#1D1D1F",
     "text2": "#6E6E73",
   },

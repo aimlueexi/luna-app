@@ -1,9 +1,9 @@
 // 主题系统（批次 5）：深/浅两套颜色 token + 系统跟随解析。
 // 深色 = 现有品牌参数；浅色 = 方案 A（与 luna-prototype prototype.css 一致）：
-// 背景 #F5F5F7、白卡、文字 #1D1D1F/#6E6E73/#AEAEB2、选中近黑胶囊、链接蓝
+// 背景 #F5F5F7、白卡、文字 #1D1D1F/#6E6E73/#AEAEB2、底栏选中品牌紫（无胶囊底）、链接蓝
 // #0066CC、紫色保留于 Logo/开关/进度条/播放角标、主按钮品牌紫（RN 无内置
 // 渐变，用纯色紫，与批次 1 起的既有做法一致）。
-// 语义 token：selected=选中态（深紫/浅近黑）、tabActive=底部导航选中、
+// 语义 token：selected=选中态（深紫/浅近黑）、tabActive=底部导航选中（深 #9D6BFF/浅 #7A3BFF，无胶囊底）、
 // link=文字链接、accentText=深蓝/浅紫的强调文字、badge=中性徽标、
 // textOnMedia/textOnMedia2=图上/视频上恒白文字（dark-surface 语义，两主题不变）。
 
@@ -32,7 +32,6 @@ export type ThemeTokens = {
   selected: string;
   selectedText: string;
   tabActive: string;
-  tabActiveBg: string;
   link: string;
   accentText: string;
   badge: string;
@@ -68,7 +67,6 @@ export const darkTokens: ThemeTokens = {
   selected: "#7A3BFF",
   selectedText: "#FFFFFF",
   tabActive: "#9D6BFF",
-  tabActiveBg: "rgba(122,59,255,0.28)",
   link: "#9D6BFF",
   accentText: "#00C6FF",
   badge: "#1E293B",
@@ -104,8 +102,8 @@ export const lightTokens: ThemeTokens = {
   tabBarBg: "rgba(245,245,247,0.95)",
   selected: "#1D1D1F",
   selectedText: "#FFFFFF",
-  tabActive: "#1D1D1F",
-  tabActiveBg: "rgba(29,29,31,0.10)",
+  // 底栏选中浅色改品牌紫（Lu 2026-12-11 基线，原近黑）
+  tabActive: "#7A3BFF",
   link: "#0066CC",
   accentText: "#7A3BFF",
   badge: "#ECECF1",

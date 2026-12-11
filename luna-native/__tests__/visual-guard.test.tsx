@@ -53,7 +53,7 @@ describe("双主题 token 守卫", () => {
     });
     expect(lightTokens).toMatchObject({
       bg: "#F5F5F7", surface: "#FFFFFF", text: "#1D1D1F", muted: "#6E6E73",
-      purple: "#7A3BFF", blue: "#00C6FF", selected: "#1D1D1F", tabActive: "#1D1D1F",
+      purple: "#7A3BFF", blue: "#00C6FF", selected: "#1D1D1F", tabActive: "#7A3BFF",
       link: "#0066CC", accentText: "#7A3BFF", textOnMedia: "#FFFFFF", playerBg: "#000000",
     });
     // 图上/视频上文字两主题恒白（dark-surface 语义），品牌色不随主题漂移
