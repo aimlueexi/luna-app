@@ -5,7 +5,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BackHandler,
-  Dimensions,
   FlatList,
   Image,
   Keyboard,
@@ -17,6 +16,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./src/GradientFill";
@@ -201,6 +201,9 @@ function SectionTitle({
 }
 
 function AppContent() {
+  // 继续观看分页大卡宽：约 85% 屏宽，下一张露边提示可横滑（组件内计算，旋转/分屏时随窗口变化）
+  const { width: windowWidth } = useWindowDimensions();
+  const continueCardWidth = Math.round(windowWidth * 0.85);
   const [tab, setTab] = useState<TabId>("home");
   const [langSetting, setLangSetting] = useState<LangSetting>("system");
   const lang: LangCode = resolveLang(langSetting);
@@ -1099,6 +1102,8 @@ function AppContent() {
   const [searchProgress, setSearchProgress] = useState({ done: 0, total: 0 });
   const searchSeqRef = useRef(0);
   const [searchHistory, setSearchHistory] = useState<{ keyword: string; searchedAt: number }[]>([]);
+  // ↖ 填充箭头只把词填入搜索框、不触发搜索（YouTube 式）；提交/改字后解除
+  const [filledQuery, setFilledQuery] = useState<string | null>(null);
 
   const recordSearch = useCallback((q: string) => {
     const query = q.trim();
@@ -1119,7 +1124,7 @@ function AppContent() {
   }, []);
   const clearSearchHistory = useCallback(() => {
     setSearchHistory([]);
-    void removeItem(K_SEARCH_HISTORY);
+    void safeSet(K_SEARCH_HISTORY, "[]");
   }, []);
 
   const openSearch = useCallback(() => {
@@ -1130,6 +1135,7 @@ function AppContent() {
     Keyboard.dismiss();
     setShowSearch(false);
     setSearchQuery("");
+    setFilledQuery(null);
   }, []);
 
   // 安卓返回键分层关闭：播放器 → 详情 → 搜索层 → 设置子页（对齐参考版顺序；抽屉/锁屏由各自守卫先行拦截）
@@ -1162,7 +1168,7 @@ function AppContent() {
     const seq = ++searchSeqRef.current;
     const q = searchQuery.trim();
     setSearchAllFailed(false);
-    if (!q) {
+    if (!q || q === filledQuery) {
       setSourceSearchResults([]);
       setSearchSourceCount(0);
       setSearchLoading(false);
@@ -1260,7 +1266,7 @@ function AppContent() {
         });
     }, searchDebounceMs);
     return () => clearTimeout(searchTimer);
-  }, [searchQuery, videoSources, adultFilter, hideAdultSource, searchRetryNonce, showToast, t]);
+  }, [searchQuery, filledQuery, videoSources, adultFilter, hideAdultSource, searchRetryNonce, showToast, t]);
 
   // 搜索页本地结果：已在本地的数据（观看历史 + 最新上映）里按标题匹配（对齐参考版口径，不含追剧池），
   // 与源站结果按 id 去重后单独成行展示
@@ -1296,8 +1302,6 @@ function AppContent() {
     : liveAllChannels.filter((ch) => (ch.group || "").trim() === effectiveLiveGroup)
   ).slice(0, 20);
 
-  const heroItem = recommendOn && doubanItems.length > 0 ? doubanItems[0] : null;
-
   const renderHome = () => {
     if (videoSources.length === 0) {
       return (
@@ -1324,17 +1328,20 @@ function AppContent() {
       <ScrollView style={styles.flex} contentContainerStyle={styles.homeContent}>
         {unfinishedWatching.length > 0 ? (
           <View>
+            <SectionTitle title={t("homeContinue")} color={C.purple} />
             <ScrollView
+              testID="continue-pager"
               horizontal
-              pagingEnabled
+              snapToInterval={continueCardWidth + 12}
+              decelerationRate="fast"
               showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.continuePagerContent}
               onMomentumScrollEnd={(e) => {
-                const w = e.nativeEvent.layoutMeasurement.width || 1;
-                setContinuePage(Math.round(e.nativeEvent.contentOffset.x / w));
+                setContinuePage(Math.round(e.nativeEvent.contentOffset.x / (continueCardWidth + 12)));
               }}
             >
               {unfinishedWatching.map((item) => (
-                <View key={item.id} style={styles.continuePage}>
+                <View key={item.id} testID={`continue-card-${item.id}`} style={[styles.continuePage, { width: continueCardWidth }]}>
                   <Pressable style={styles.continueCard} accessibilityLabel={item.title} onPress={() => openItem(item)}>
                     {item.poster ? (
                       <Image source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }} style={styles.continueImg} />
@@ -1382,7 +1389,7 @@ function AppContent() {
               ))}
             </ScrollView>
             {unfinishedWatching.length > 1 ? (
-              <View style={styles.dots}>
+              <View testID="continue-dots" style={styles.dots}>
                 {unfinishedWatching.map((item, i) => (
                   <View key={item.id} style={[styles.dot, i === continuePage ? styles.dotOn : null]} />
                 ))}
@@ -1391,41 +1398,8 @@ function AppContent() {
           </View>
         ) : null}
 
-        {heroItem ? (
-          <View>
-            <Pressable
-              style={styles.heroCard}
-              accessibilityLabel={heroItem.title}
-              onPress={() => openItem(heroItem)}
-            >
-              {heroItem.poster ? (
-                <Image source={{ uri: heroItem.poster, headers: doubanImageHeaders(heroItem.poster) }} style={styles.heroImg} />
-              ) : (
-                <View style={[styles.heroImg, styles.posterFallback]} />
-              )}
-              <View style={styles.heroPlayBtn}>
-                <Feather name="play" size={20} color="#fff" fill="#fff" />
-              </View>
-              <View style={styles.heroShade}>
-                <Text style={styles.heroLabel}>{t("heroKicker")}</Text>
-                <Text style={styles.heroTitle} numberOfLines={1}>
-                  {heroItem.title}
-                </Text>
-              </View>
-            </Pressable>
-          </View>
-        ) : null}
-
         <View>
-          <SectionTitle
-            title={t("cmsLatest")}
-            color={C.purple}
-            t={t}
-            action={() => {
-              setTab("category");
-              setSelectedCategory("全部");
-            }}
-          />
+          <SectionTitle title={t("cmsLatest")} color={C.purple} />
           {sourceLatestState === "loading" && sourceLatest.length === 0 ? (
             <View style={styles.rowContent}>
               {[0, 1, 2].map((i) => (
@@ -1572,49 +1546,79 @@ function AppContent() {
         {searchProgress.total > 1 ? tf("searchProgressText", { v0: searchProgress.done, v1: searchProgress.total }) : ""}
       </Text>
     );
-    if (q === "") {
-      // 发现面板：真实热搜（豆瓣热门标题前 8，无数据时整区隐藏）+ 搜索历史；仅输入聚焦时显示（对齐参考版）
-      if (!searchFocused) return <View style={styles.flex} />;
-      if (searchHistory.length === 0 && doubanItems.length === 0) return <View style={styles.flex} />;
+    if (q === "" || q === filledQuery) {
+      // 发现面板（YouTube 式）：搜索历史行（点词直搜、↖ 填充不搜索、单条删除、清除历史）
+      // + 推荐区（有历史「你可能喜欢」/ 无历史「热门搜索」，豆瓣热门标题，无数据回落最新上映）
+      // 填充态（↖ 填入未提交）失焦后仍显示发现面板，避免空白页；空查询失焦才隐藏
+      if (!searchFocused && !(q !== "" && q === filledQuery)) return <View style={styles.flex} />;
+      const recommendItems = (doubanItems.length > 0 ? doubanItems : sourceLatest).slice(0, 8);
+      if (searchHistory.length === 0 && recommendItems.length === 0) return <View style={styles.flex} />;
       return (
         <ScrollView style={styles.flex} contentContainerStyle={styles.searchPanel} keyboardShouldPersistTaps="handled">
-          {doubanItems.length > 0 ? (
-            <View style={styles.searchPanelSection}>
-              <Text style={styles.searchPanelTitle}>{t("hotSearch")}</Text>
-              <View style={styles.searchChipWrap}>
-                {doubanItems.slice(0, 8).map((it) => (
-                  <Pressable key={it.id} style={styles.searchChip} onPress={() => setSearchQuery(it.title)} accessibilityLabel={it.title}>
-                    <Text style={styles.searchChipText}>{it.title}</Text>
-                  </Pressable>
-                ))}
-              </View>
-            </View>
-          ) : null}
           {searchHistory.length > 0 ? (
             <View style={styles.searchPanelSection}>
               <View style={styles.searchPanelHead}>
                 <Text style={styles.searchPanelTitle}>{t("searchHistory")}</Text>
-                <Pressable onPress={clearSearchHistory} accessibilityLabel={t("clear")}>
-                  <Feather name="trash-2" size={14} color={C.muted} /><Text style={styles.searchClearBtn}>{t("clear")}</Text>
+                <Pressable onPress={clearSearchHistory} accessibilityLabel={t("clearSearchHistAction")} style={styles.searchClearHit}>
+                  <Text style={styles.searchClearBtn}>{t("clearSearchHistAction")}</Text>
                 </Pressable>
               </View>
+              {searchHistory.map((h) => (
+                <View key={h.keyword} style={styles.searchHistRow}>
+                  <Feather name="clock" size={16} color={C.muted} />
+                  <Pressable
+                    style={styles.searchHistMain}
+                    accessibilityLabel={h.keyword}
+                    onPress={() => {
+                      setFilledQuery(null);
+                      setSearchQuery(h.keyword);
+                      recordSearch(h.keyword);
+                    }}
+                  >
+                    <Text style={styles.searchHistText} numberOfLines={1}>
+                      {h.keyword}
+                    </Text>
+                    {formatHistTime(lang, h.searchedAt) ? <Text style={styles.searchChipTime}>{formatHistTime(lang, h.searchedAt)}</Text> : null}
+                  </Pressable>
+                  <Pressable
+                    onPress={() => deleteSearchHistoryItem(h.keyword)}
+                    accessibilityLabel={tf("ariaDelete", { v0: h.keyword })}
+                    style={styles.searchHistIconBtn}
+                  >
+                    <Feather name="x" size={16} color={C.muted} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      setSearchQuery(h.keyword);
+                      setFilledQuery(h.keyword.trim());
+                    }}
+                    accessibilityLabel={tf("fillSearchBox", { v0: h.keyword })}
+                    style={styles.searchHistIconBtn}
+                  >
+                    <Feather name="arrow-up-left" size={16} color={C.muted} />
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          ) : null}
+          {recommendItems.length > 0 ? (
+            <View style={styles.searchPanelSection}>
+              <Text style={styles.searchPanelTitle}>{searchHistory.length > 0 ? t("youMayLike") : t("hotSearch")}</Text>
               <View style={styles.searchChipWrap}>
-                {searchHistory.map((h) => (
-                  <View key={h.keyword} style={styles.searchChipHistory}>
-                    <Pressable onPress={() => setSearchQuery(h.keyword)} accessibilityLabel={h.keyword}>
-                      <Text style={styles.searchChipText}>
-                        {h.keyword}
-                        {formatHistTime(lang, h.searchedAt) ? <Text style={styles.searchChipTime}> {formatHistTime(lang, h.searchedAt)}</Text> : null}
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => deleteSearchHistoryItem(h.keyword)}
-                      accessibilityLabel={tf("ariaDelete", { v0: h.keyword })}
-                      style={styles.searchChipDel}
-                    >
-                      <Feather name="x" size={14} color={C.muted} />
-                    </Pressable>
-                  </View>
+                {recommendItems.map((it) => (
+                  <Pressable
+                    key={it.id}
+                    style={styles.searchChip}
+                    accessibilityLabel={it.title}
+                    onPress={() => {
+                      setFilledQuery(null);
+                      setSearchQuery(it.title);
+                    }}
+                  >
+                    <Text style={styles.searchChipText} numberOfLines={1}>
+                      {it.title}
+                    </Text>
+                  </Pressable>
                 ))}
               </View>
             </View>
@@ -1937,14 +1941,21 @@ function AppContent() {
               <TextInput
                 style={styles.searchInput}
                 value={searchQuery}
-                onChangeText={setSearchQuery}
+                onChangeText={(v) => {
+                  setFilledQuery(null);
+                  setSearchQuery(v);
+                }}
                 onFocus={() => setSearchFocused(true)}
                 onBlur={() => {
                   // 失焦 150ms 后隐藏发现面板（对齐参考版，留出点按热搜/历史的时间）
                   setTimeout(() => setSearchFocused(false), 150);
-                  if (searchQuery.trim()) recordSearch(searchQuery);
+                  // 填充态失焦不算一次搜索，不刷新历史（与提交/改字解除填充的口径一致）
+                  if (searchQuery.trim() && searchQuery.trim() !== filledQuery) recordSearch(searchQuery);
                 }}
-                onSubmitEditing={() => recordSearch(searchQuery)}
+                onSubmitEditing={() => {
+                  setFilledQuery(null);
+                  recordSearch(searchQuery);
+                }}
                 placeholder={t("searchPlaceholder")}
                 placeholderTextColor={C.muted}
                 accessibilityLabel={t("searchPlaceholder")}
@@ -1952,10 +1963,20 @@ function AppContent() {
                 returnKeyType="search"
               />
               {searchQuery ? (
-                <Pressable onPress={() => setSearchQuery("")} accessibilityLabel={t("clearSearch")} style={styles.searchClearX}>
+                <Pressable
+                  onPress={() => {
+                    setSearchQuery("");
+                    setFilledQuery(null);
+                  }}
+                  accessibilityLabel={t("clearSearch")}
+                  style={styles.searchClearX}
+                >
                   <Feather name="x" size={16} color={C.muted} />
                 </Pressable>
               ) : null}
+              <Pressable onPress={() => showToast(t("voiceSearchTodo"))} accessibilityLabel={t("voiceSearch")} style={styles.searchClearX}>
+                <Feather name="mic" size={16} color={C.muted} />
+              </Pressable>
             </View>
           </View>
           {renderSearch()}
@@ -1966,23 +1987,25 @@ function AppContent() {
             <Text style={styles.logo}>
               Luna <Text style={{ color: C.blue }}>TV</Text>
             </Text>
-            {tab === "home" ? (
-              <Pressable
-                style={styles.bellBtn}
-                accessibilityLabel={t("notifications")}
-                onPress={() => {
-                  setNotifyDrawerOpen(true);
-                  setUnreadNotice(false);
-                }}
-              >
-                <Feather name="bell" size={20} color={C.text2} />
-                {unreadNotice && noticeList.length > 0 ? <View style={styles.bellDot} /> : null}
+            <View style={styles.headerActions}>
+              {tab === "home" ? (
+                <Pressable
+                  style={styles.bellBtn}
+                  accessibilityLabel={t("notifications")}
+                  onPress={() => {
+                    setNotifyDrawerOpen(true);
+                    setUnreadNotice(false);
+                  }}
+                >
+                  <Feather name="bell" size={20} color={C.text2} />
+                  {unreadNotice && noticeList.length > 0 ? <View style={styles.bellDot} /> : null}
+                </Pressable>
+              ) : null}
+              <Pressable style={styles.bellBtn} accessibilityLabel={t("searchAction")} onPress={openSearch}>
+                <Feather name="search" size={20} color={C.text2} />
               </Pressable>
-            ) : null}
+            </View>
           </View>
-          <Pressable style={styles.searchEntry} accessibilityLabel={t("searchPlaceholder")} onPress={openSearch}>
-            <Feather name="search" size={14} color={C.muted} /><Text style={styles.searchEntryText}>{t("searchPlaceholder")}</Text>
-          </Pressable>
           {tab === "home" ? renderHome() : renderCategory()}
         </>
       ) : tab === "watchlist" ? (
@@ -2428,6 +2451,7 @@ const makeStyles = (C: ThemeTokens) =>
   },
   logo: { color: C.text, fontSize: 20, fontWeight: "700" },
   bellBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  headerActions: { flexDirection: "row", alignItems: "center" },
   bellText: { fontSize: 17 },
   bellDot: { position: "absolute", top: 8, right: 9, width: 9, height: 9, borderRadius: 5, backgroundColor: C.red },
   textInputFull: { backgroundColor: C.surface2, borderRadius: 14, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10, minHeight: 44 },
@@ -2437,18 +2461,6 @@ const makeStyles = (C: ThemeTokens) =>
   noticeBody: { color: C.muted, fontSize: 13, marginTop: 2 },
   noticeArrow: { color: C.muted, fontSize: 17 },
   noticeEmpty: { color: C.muted, fontSize: 14, textAlign: "center", paddingVertical: 24 },
-  searchEntry: {
-    marginHorizontal: 16,
-    marginVertical: 8,
-    backgroundColor: C.surface2,
-    borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 7,
-  },
-  searchEntryText: { color: C.muted, fontSize: 14 },
   homeContent: { paddingBottom: 24 },
   sectionHead: {
     flexDirection: "row",
@@ -2473,7 +2485,8 @@ const makeStyles = (C: ThemeTokens) =>
   cardTitle: { color: C.text, fontSize: 13, marginTop: 6 },
   cardSub: { color: C.muted, fontSize: 13, marginTop: 2 },
   skeleton: { height: 168, borderRadius: 14, backgroundColor: C.surface2, opacity: 0.6 },
-  continuePage: { width: Dimensions.get("window").width, paddingHorizontal: 16 },
+  continuePagerContent: { paddingHorizontal: 16, gap: 12 },
+  continuePage: {},
   continueCard: { borderRadius: 22, overflow: "hidden", backgroundColor: C.surface2, minHeight: 280 },
   continueImg: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0, width: "100%", height: "100%" },
   continueShade: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: "rgba(11,15,42,0.45)" },
@@ -2489,22 +2502,6 @@ const makeStyles = (C: ThemeTokens) =>
   dots: { flexDirection: "row", justifyContent: "center", gap: 6, marginTop: 10 },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: C.muted },
   dotOn: { backgroundColor: C.blue, width: 14 },
-  heroCard: { marginHorizontal: 16, borderRadius: 14, overflow: "hidden", backgroundColor: C.surface2 },
-  heroImg: { width: "100%", aspectRatio: 16 / 9 },
-  heroShade: { position: "absolute", left: 0, right: 0, bottom: 0, padding: 12, backgroundColor: C.heroShade },
-  heroLabel: { color: C.blue, fontSize: 13 },
-  heroPlayBtn: {
-    position: "absolute",
-    right: 12,
-    bottom: 48,
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: "rgba(0,0,0,0.5)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  heroTitle: { color: C.textOnMedia, fontSize: 15, fontWeight: "600", marginTop: 2 },
   retryText: { color: C.muted, fontSize: 13, paddingHorizontal: 16 },
   chipRow: { paddingHorizontal: 16, gap: 8, flexDirection: "row", marginBottom: 10 },
   chipRowInner: { gap: 8, flexDirection: "row", paddingRight: 16 },
@@ -2674,19 +2671,15 @@ const makeStyles = (C: ThemeTokens) =>
   searchClearBtn: { color: C.muted, fontSize: 13, paddingVertical: 12, paddingHorizontal: 8 },
   searchChipWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   searchChip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 10, maxWidth: "88%", minHeight: 44, justifyContent: "center" },
-  searchChipHistory: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: C.surface2,
-    borderRadius: 999,
-    paddingLeft: 12,
-    paddingRight: 4,
-    paddingVertical: 4,
-  },
   searchChipText: { color: C.text2, fontSize: 13 },
   searchChipTime: { color: C.muted, fontSize: 11 },
   searchChipDel: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
   searchChipDelText: { color: C.muted, fontSize: 11 },
+  searchClearHit: { minHeight: 44, justifyContent: "center" },
+  searchHistRow: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 48 },
+  searchHistMain: { flex: 1, minHeight: 44, justifyContent: "center" },
+  searchHistText: { color: C.text, fontSize: 14 },
+  searchHistIconBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   searchResultsContent: { paddingBottom: 24 },
   searchResultsHead: {
     flexDirection: "row",

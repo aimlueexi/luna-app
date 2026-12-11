@@ -274,7 +274,7 @@ describe("P0：安卓返回键层级顺序", () => {
     utils.getByText("播放测试剧");
     // 搜索层
     await fireEvent.press(utils.getByLabelText("首页"));
-    await fireEvent.press(utils.getByLabelText("搜索片名、演员或热播剧..."));
+    await fireEvent.press(utils.getByLabelText("搜索"));
     await waitFor(() => utils.getByLabelText("返回"), { timeout: 8000 });
     expect(await pressBack()).toBe(true);
     await waitFor(() => expect(utils.queryByLabelText("返回")).toBeNull(), { timeout: 8000 });

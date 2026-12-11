@@ -74,7 +74,7 @@ describe("异常场景：fetch 直接抛错", () => {
       return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
     };
     const { getByLabelText, getByText, queryByText } = await render(<App />);
-    await fireEvent.press(getByLabelText("搜索片名、演员或热播剧..."));
+    await fireEvent.press(getByLabelText("搜索"));
     const input = getByLabelText("搜索片名、演员或热播剧...");
     await fireEvent.changeText(input, "任意");
     await waitFor(() => getByText("视频源暂时不可用"), { timeout: 8000 });
@@ -197,7 +197,7 @@ describe("异常场景：搜索部分源失败", () => {
       return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
     };
     const { getByLabelText, getByText, queryByText } = await render(<App />);
-    await fireEvent.press(getByLabelText("搜索片名、演员或热播剧..."));
+    await fireEvent.press(getByLabelText("搜索"));
     const input = getByLabelText("搜索片名、演员或热播剧...");
     await fireEvent.changeText(input, "片");
     await waitFor(() => getByText("独一无二"), { timeout: 8000 });
@@ -406,7 +406,7 @@ describe("异常场景：豆瓣点按直达详情 / 搜索限流", () => {
     };
     const utils = await render(<App />);
     await waitFor(() => utils.getByText("首页片"), { timeout: 6000 });
-    await fireEvent.press(utils.getByLabelText("搜索片名、演员或热播剧..."));
+    await fireEvent.press(utils.getByLabelText("搜索"));
     const input = await waitFor(() => utils.getByPlaceholderText("搜索片名、演员或热播剧..."), { timeout: 6000 });
     await fireEvent.changeText(input, "并发片");
     await waitFor(() => expect(utils.getAllByText("并发片").length).toBeGreaterThan(0), { timeout: 8000 });

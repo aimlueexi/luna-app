@@ -73,14 +73,14 @@ describe("搜索页（批次 2）", () => {
   it("打开搜索显真实热搜（豆瓣热门标题）", async () => {
     const { getByLabelText, getByText, getAllByText } = await render(<App />);
     await waitFor(() => expect(getAllByText("豆瓣热片一").length).toBeGreaterThan(0));
-    await fireEvent.press(getByLabelText("搜索片名、演员或热播剧..."));
+    await fireEvent.press(getByLabelText("搜索"));
     await waitFor(() => getByText("热门搜索"));
     getByText("豆瓣热片二");
   });
 
   it("多源并行搜索去重合并并显「N 个源 · 年份」", async () => {
     const { getByLabelText, getByText, getAllByText } = await render(<App />);
-    await fireEvent.press(getByLabelText("搜索片名、演员或热播剧..."));
+    await fireEvent.press(getByLabelText("搜索"));
     const input = getByLabelText("搜索片名、演员或热播剧...");
     await fireEvent.changeText(input, "片");
     await waitFor(() => getByText("同名片"), { timeout: 4000 });
@@ -92,7 +92,7 @@ describe("搜索页（批次 2）", () => {
 
   it("搜索历史落盘、重开可见、可删除", async () => {
     const { getByLabelText, getByText, queryByText } = await render(<App />);
-    await fireEvent.press(getByLabelText("搜索片名、演员或热播剧..."));
+    await fireEvent.press(getByLabelText("搜索"));
     const input = getByLabelText("搜索片名、演员或热播剧...");
     await fireEvent.changeText(input, "同名片");
     await fireEvent(input, "submitEditing");
@@ -102,7 +102,7 @@ describe("搜索页（批次 2）", () => {
     });
     // 返回再重开：历史 chip 可见
     await fireEvent.press(getByLabelText("返回"));
-    await fireEvent.press(getByLabelText("搜索片名、演员或热播剧..."));
+    await fireEvent.press(getByLabelText("搜索"));
     await waitFor(() => getByText("搜索历史"));
     getByLabelText("同名片");
     // 删除该条
@@ -113,7 +113,7 @@ describe("搜索页（批次 2）", () => {
   it("全部源失败显「视频源暂时不可用」+ 重新搜索", async () => {
     searchMode = "fail";
     const { getByLabelText, getByText } = await render(<App />);
-    await fireEvent.press(getByLabelText("搜索片名、演员或热播剧..."));
+    await fireEvent.press(getByLabelText("搜索"));
     const input = getByLabelText("搜索片名、演员或热播剧...");
     await fireEvent.changeText(input, "片");
     await waitFor(() => getByText("视频源暂时不可用"), { timeout: 4000 });
@@ -123,7 +123,7 @@ describe("搜索页（批次 2）", () => {
   it("无结果显「没有找到匹配结果」+ 换个关键词", async () => {
     searchMode = "empty";
     const { getByLabelText, getByText } = await render(<App />);
-    await fireEvent.press(getByLabelText("搜索片名、演员或热播剧..."));
+    await fireEvent.press(getByLabelText("搜索"));
     const input = getByLabelText("搜索片名、演员或热播剧...");
     await fireEvent.changeText(input, "不存在的片");
     await waitFor(() => getByText("没有找到匹配结果"), { timeout: 4000 });

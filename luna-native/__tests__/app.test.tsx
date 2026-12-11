@@ -48,7 +48,7 @@ describe("Luna native app 首页（批次 1）", () => {
     getByText("去配置视频源");
   });
 
-  it("有源时最新上映渲染（排除热榜前 5）+ 豆瓣主推卡", async () => {
+  it("有源时最新上映渲染（排除热榜前 5），无豆瓣主推卡", async () => {
     await AsyncStorage.setItem("luna-disclaimer-accepted", "1");
     await AsyncStorage.setItem(
       "luna-video-sources",
@@ -58,8 +58,8 @@ describe("Luna native app 首页（批次 1）", () => {
     await waitFor(() => getByText("最新上映"));
     await waitFor(() => getByText("测试片6"));
     expect(queryByText("测试片1")).toBeNull();
-    // 豆瓣第 1 条同时出现在主推卡与豆瓣行
-    await waitFor(() => expect(getAllByText("豆瓣热片一")).toHaveLength(2));
+    // 豆瓣第 1 条只在豆瓣行出现一次（主推卡已删，2026-12-11 基线）
+    await waitFor(() => expect(getAllByText("豆瓣热片一")).toHaveLength(1));
     getByText("已经到底啦");
   });
 
