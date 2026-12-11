@@ -1,5 +1,5 @@
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
-import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { BackHandler } from "react-native";
 import App from "../App";
@@ -110,6 +110,16 @@ const pressBack = async (): Promise<boolean> => {
   return handled;
 };
 
+// 预热：首个全 App 渲染要付 RN/App 模块初始化成本（单核实测约 8 秒），
+// 放 beforeAll 吸收，避免计入 P0-1.1 的 20 秒用例超时（CI 冷启动即超时）
+beforeAll(async () => {
+  await AsyncStorage.clear();
+  installFetch(mockFetch);
+  const u = await render(<App />);
+  u.unmount();
+  await AsyncStorage.clear();
+}, 60000);
+
 beforeEach(async () => {
   await AsyncStorage.clear();
   await AsyncStorage.setItem("luna-language", "zh-CN");
@@ -139,24 +149,34 @@ beforeEach(async () => {
     } as any;
   });
 });
+const renders: any[] = [];
+const renderApp = async () => {
+  const u = await render(<App />);
+  renders.push(u);
+  return u;
+};
 afterEach(() => {
+  // 显式卸载全 App 渲染树：不卸载时定时器/监听/渲染树跨用例累积，弱机器（CI）越跑越慢直至超时
+  while (renders.length) {
+    try { renders.pop().unmount(); } catch {}
+  }
   jest.useRealTimers();
   jest.restoreAllMocks();
 });
 
 const openPlayer = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("分类"));
-  await waitFor(() => utils.getByText("播放测试剧"));
+  await waitFor(() => utils.getByText("播放测试剧"), { timeout: 8000 });
   await fireEvent.press(utils.getByLabelText("播放测试剧"));
-  await waitFor(() => utils.getByText(/播放第1集/));
+  await waitFor(() => utils.getByText(/播放第1集/), { timeout: 8000 });
   await fireEvent.press(utils.getByText(/播放第1集/));
-  await waitFor(() => utils.getByLabelText("暂停"));
+  await waitFor(() => utils.getByLabelText("暂停"), { timeout: 8000 });
 };
 const replacedUris = () => mockPlayer.replace.mock.calls.map((c: any[]) => String(c[0]?.uri || ""));
 
 describe("P0：播放失败自动切源", () => {
   it("P0-1.1 播放报错后探活选最快其他源自动切并 Toast（C 快于 B，不回切当前 A）", async () => {
-    const utils = await render(<App />);
+    const utils = await renderApp();
     await openPlayer(utils);
     expect(replacedUris().some((u: string) => u.includes("a.com"))).toBe(true);
     await emit("statusChange", { status: "error" });
@@ -166,7 +186,7 @@ describe("P0：播放失败自动切源", () => {
   }, 20000);
 
   it("P0-1.2 切过的源不再回切：第二次报错切到剩余源 B", async () => {
-    const utils = await render(<App />);
+    const utils = await renderApp();
     await openPlayer(utils);
     await emit("statusChange", { status: "error" });
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("c.com"))).toBe(true), { timeout: 8000 });
@@ -176,7 +196,7 @@ describe("P0：播放失败自动切源", () => {
   }, 20000);
 
   it("P0-1.3 自动切满 2 次后停在错误层手动处理，不再自动切", async () => {
-    const utils = await render(<App />);
+    const utils = await renderApp();
     await openPlayer(utils);
     await emit("statusChange", { status: "error" });
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("c.com"))).toBe(true), { timeout: 8000 });
@@ -196,14 +216,13 @@ describe("P0：播放失败自动切源", () => {
 
 describe("P0：15 秒缓冲超时切源", () => {
   it("P0-2.1 持续缓冲满 15 秒自动切最快源（14.9 秒不切、15 秒切）", async () => {
-    const utils = await render(<App />);
+    const utils = await renderApp();
     await openPlayer(utils);
     // 先打开资源抽屉触发探活并等结果落定，再关抽屉
     await fireEvent.press(utils.getByLabelText("资源"));
-    await waitFor(() => utils.getByText(/源C/), { timeout: 8000 });
-    jest.useFakeTimers();
-    await flushAsync(300);
-    jest.useRealTimers();
+    // 等三源探活全部落定（三行都出现 ms 结果）再切假定时器：
+    // 缓冲超时回调读 probesRef 快照，探活未落定时 best 为空、永不切源（CI 慢机器竞态）
+    await waitFor(() => expect(utils.getAllByText(/\d+ms/).length).toBe(3), { timeout: 8000 });
     await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
     // 播放到 42 秒后开始缓冲
     mockPlayer.currentTime = 42;
@@ -226,13 +245,12 @@ describe("P0：15 秒缓冲超时切源", () => {
   // sourceLoad 闭包捕获的是首次渲染的 resumePosition（0），切源后 resumeOverride
   // 传来的续播位置永不应用。本用例断言正确行为，修复前预期失败。
   it("P0-2.3 缓冲切源后续播位置应用（已知 bug：闭包捕获初始 resumePosition）", async () => {
-    const utils = await render(<App />);
+    const utils = await renderApp();
     await openPlayer(utils);
     await fireEvent.press(utils.getByLabelText("资源"));
-    await waitFor(() => utils.getByText(/源C/), { timeout: 8000 });
-    jest.useFakeTimers();
-    await flushAsync(300);
-    jest.useRealTimers();
+    // 等三源探活全部落定（三行都出现 ms 结果）再切假定时器：
+    // 缓冲超时回调读 probesRef 快照，探活未落定时 best 为空、永不切源（CI 慢机器竞态）
+    await waitFor(() => expect(utils.getAllByText(/\d+ms/).length).toBe(3), { timeout: 8000 });
     await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
     mockPlayer.currentTime = 42;
     await emit("timeUpdate", { currentTime: 42, bufferedPosition: 42 });
@@ -249,7 +267,7 @@ describe("P0：15 秒缓冲超时切源", () => {
   }, 20000);
 
   it("P0-2.2 缓冲在 15 秒内恢复则不切源", async () => {
-    const utils = await render(<App />);
+    const utils = await renderApp();
     await openPlayer(utils);
     jest.useFakeTimers();
     await emit("statusChange", { status: "loading" });
@@ -271,7 +289,7 @@ describe("P0：15 秒缓冲超时切源", () => {
 
 describe("P0：安卓返回键层级顺序", () => {
   it("P0-3.1 抽屉打开时返回键先关抽屉，不关播放器", async () => {
-    const utils = await render(<App />);
+    const utils = await renderApp();
     await openPlayer(utils);
     await fireEvent.press(utils.getByLabelText("资源"));
     await waitFor(() => utils.getByText("资源与测速"));
@@ -281,7 +299,7 @@ describe("P0：安卓返回键层级顺序", () => {
   });
 
   it("P0-3.2 详情打开时返回键关详情回列表；搜索打开时关搜索", async () => {
-    const utils = await render(<App />);
+    const utils = await renderApp();
     await fireEvent.press(utils.getByLabelText("分类"));
     await waitFor(() => utils.getByText("播放测试剧"));
     await fireEvent.press(utils.getByLabelText("播放测试剧"));
@@ -298,7 +316,7 @@ describe("P0：安卓返回键层级顺序", () => {
   });
 
   it("P0-3.3 设置子页返回键回「我的」；首页无层时返回键不消费（交系统）", async () => {
-    const utils = await render(<App />);
+    const utils = await renderApp();
     await waitFor(() => utils.getByLabelText("我的"));
     expect(await pressBack()).toBe(false);
     await fireEvent.press(utils.getByLabelText("我的"));
@@ -312,7 +330,17 @@ describe("P0：安卓返回键层级顺序", () => {
 });
 
 describe("P0：直播链路", () => {
-  beforeEach(async () => {
+  // 预热：首个全 App 渲染要付 RN/App 模块初始化成本（单核实测约 8 秒），
+// 放 beforeAll 吸收，避免计入 P0-1.1 的 20 秒用例超时（CI 冷启动即超时）
+beforeAll(async () => {
+  await AsyncStorage.clear();
+  installFetch(mockFetch);
+  const u = await render(<App />);
+  u.unmount();
+  await AsyncStorage.clear();
+}, 60000);
+
+beforeEach(async () => {
     liveM3u =
       '#EXTM3U\n#EXTINF:-1 tvg-id="cctv1" group-title="央视",CCTV-1 综合\nhttps://live.example.com/cctv1.m3u8\n#EXTINF:-1 group-title="卫视",湖南卫视\nhttps://live.example.com/hunan.m3u8\n';
     await AsyncStorage.setItem(
@@ -322,14 +350,14 @@ describe("P0：直播链路", () => {
   });
 
   it("P0-4.1 首页正在直播行渲染解析出的频道", async () => {
-    const utils = await render(<App />);
+    const utils = await renderApp();
     await waitFor(() => utils.getByText("正在直播"), { timeout: 8000 });
     await waitFor(() => utils.getByText("CCTV-1 综合"), { timeout: 8000 });
     utils.getByText("湖南卫视");
   });
 
   it("P0-4.2 点频道进入直播播放（隐藏选集、replace 频道流、记最近）", async () => {
-    const utils = await render(<App />);
+    const utils = await renderApp();
     await waitFor(() => utils.getByText("CCTV-1 综合"), { timeout: 8000 });
     await fireEvent.press(utils.getByLabelText("CCTV-1 综合"));
     await waitFor(() => utils.getByLabelText("暂停"), { timeout: 8000 });
@@ -365,7 +393,7 @@ describe("P0：通知抽屉", () => {
 
   it("P0-5.1 有未看完时铃铛红点显示，打开抽屉列通知且红点清除（已读）", async () => {
     await seedHistory(3);
-    const utils = await render(<App />);
+    const utils = await renderApp();
     await waitFor(() => utils.getByLabelText("提醒"));
     // 红点是铃铛内第二个子节点（图标 + 红点 View）
     await waitFor(() => expect(utils.getByLabelText("提醒").children.length).toBe(2), { timeout: 8000 });
@@ -379,7 +407,7 @@ describe("P0：通知抽屉", () => {
   });
 
   it("P0-5.2 无未看完时无红点，抽屉显示暂无新通知", async () => {
-    const utils = await render(<App />);
+    const utils = await renderApp();
     await waitFor(() => utils.getByLabelText("提醒"));
     expect(utils.getByLabelText("提醒").children.length).toBe(1);
     await fireEvent.press(utils.getByLabelText("提醒"));
