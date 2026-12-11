@@ -40,6 +40,13 @@ import { useThemeTokens, type ThemeTokens } from "./theme";
 // 首次打开播放器的手势提示：每个 App 会话只弹一次（与原型一致）
 let sessionHintShown = false;
 
+// 缓冲无进展自动切源等待毫秒数（默认 15000）；仅测试可注入改小，
+// 用真实定时器跑，避免假定时器与真实异步探活在 CI 慢机器上互相冻住
+let bufferSwitchMs = 15000;
+export const __setBufferSwitchMsForTest = (ms: number) => {
+  bufferSwitchMs = ms;
+};
+
 export type PlayerPrefs = {
   autoPlay: boolean;
   loopSingle: boolean;
@@ -560,7 +567,7 @@ export function PlayerPage({
       st.count += 1;
       showToast(tf("autoSwitchToast", { v0: best.src.name }));
       onSwitchSource(best.src, currentTimeRef.current);
-    }, 15000);
+    }, bufferSwitchMs);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [buffering, error]);
