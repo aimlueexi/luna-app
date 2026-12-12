@@ -65,7 +65,8 @@ jest.mock("expo-video", () => {
 // 三源同片（vod_id 各异，与真实多源一致）：A 默认、B 探活慢、C 探活快
 const HOSTS: Record<string, { id: number; stream: string; delay: number }> = {
   "cms-a.example.com": { id: 601, stream: "https://a.com/1.m3u8", delay: 0 },
-  "cms-b.example.com": { id: 602, stream: "https://b.com/1.m3u8", delay: 60 },
+  // B 延迟须远大于慢 runner 的调度抖动：探活 ms 用真实时钟测，60ms 差距在 CI 上可被抖动翻转（#18 P0-1.1 失败）
+  "cms-b.example.com": { id: 602, stream: "https://b.com/1.m3u8", delay: 300 },
   "cms-c.example.com": { id: 603, stream: "https://c.com/1.m3u8", delay: 0 },
 };
 const vod = (h: { id: number; stream: string }) => ({
@@ -158,10 +159,20 @@ const openPlayer = async (utils: any) => {
 };
 const replacedUris = () => mockPlayer.replace.mock.calls.map((c: any[]) => String(c[0]?.uri || ""));
 
+// 等三源探活全部落定再触发报错：自动切 effect 在 probes 每次变化时按「已到达的最快」切，
+// 探活未落定时切谁取决于到达顺序竞速、Toast（2.4s 过期）也可能在 waitFor 轮询前消失（CI 慢机器，#18）。
+// 落定后 best 由 ms 确定性决定，emit 报错后同步切源+Toast，断言不再靠时序。
+const settleProbes = async (utils: any) => {
+  await fireEvent.press(utils.getByLabelText("资源"));
+  await waitFor(() => expect(utils.getAllByText(/\d+ms/).length).toBe(3), { timeout: 8000 });
+  await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
+};
+
 describe("P0：播放失败自动切源", () => {
   it("P0-1.1 播放报错后探活选最快其他源自动切并 Toast（C 快于 B，不回切当前 A）", async () => {
     const utils = await renderApp();
     await openPlayer(utils);
+    await settleProbes(utils);
     expect(replacedUris().some((u: string) => u.includes("a.com"))).toBe(true);
     await emit("statusChange", { status: "error" });
     await waitFor(() => utils.getByText("播放失败，已自动切换到源C"), { timeout: 8000 });
@@ -172,6 +183,7 @@ describe("P0：播放失败自动切源", () => {
   it("P0-1.2 切过的源不再回切：第二次报错切到剩余源 B", async () => {
     const utils = await renderApp();
     await openPlayer(utils);
+    await settleProbes(utils);
     await emit("statusChange", { status: "error" });
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("c.com"))).toBe(true), { timeout: 8000 });
     await emit("statusChange", { status: "error" });
@@ -182,6 +194,7 @@ describe("P0：播放失败自动切源", () => {
   it("P0-1.3 自动切满 2 次后停在错误层手动处理，不再自动切", async () => {
     const utils = await renderApp();
     await openPlayer(utils);
+    await settleProbes(utils);
     await emit("statusChange", { status: "error" });
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("c.com"))).toBe(true), { timeout: 8000 });
     await emit("statusChange", { status: "error" });
