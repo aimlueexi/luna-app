@@ -174,6 +174,7 @@ describe("追剧页布局优化（概览卡/双列卡/统一续播钮）", () =>
     getByLabelText("重播");
     expect(getAllByLabelText("续播")).toHaveLength(1);
     await fireEvent.press(getByLabelText("清空观看历史"));
+    await fireEvent.press(getByLabelText("清空观看历史"));
     await waitFor(() => expect(queryByText("看完剧")).toBeNull());
   });
 });

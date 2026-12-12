@@ -13,7 +13,7 @@ export type AppCtx = {
   lang: LangCode;
   t: (key: string) => string;
   tf: (key: string, vars: Record<string, any>) => string;
-  showToast: (msg: string, kind?: "success" | "error" | "info") => void;
+  showToast: (msg: string, kind?: "success" | "error" | "info", action?: { label: string; onPress: () => void }) => void;
   // 通知铃铛（所有 Tab 页眉显示，对齐参考版）
   openNotifications: () => void;
   noticeCount: number;

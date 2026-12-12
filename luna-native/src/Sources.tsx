@@ -15,6 +15,8 @@ import {
   proxyFetchUrl,
   parseImportJson,
   parseM3u,
+  normalizeUrlKey,
+  restoreAt,
   type EpgProgram,
   type LiveSource,
   type VideoSource,
@@ -106,7 +108,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
       );
       showToast(t("videoSourceUpdated"));
     } else {
-      if (videoSources.some((s) => s.api === a)) {
+      if (videoSources.some((s) => normalizeUrlKey(s.api) === normalizeUrlKey(a))) {
         showToast(t("apiAlreadyExists"));
         return;
       }
@@ -295,8 +297,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
           style={styles.primaryBtn}
           accessibilityLabel={t("confirmDelete")}
           onPress={() => {
-            if (deleteTarget) setVideoSources((prev) => prev.filter((s) => s.id !== deleteTarget.id));
-            showToast(t("videoDeleted"));
+            if (deleteTarget) { const idx = videoSources.findIndex((s) => s.id === deleteTarget.id); const removed = deleteTarget; setVideoSources((prev) => prev.filter((s) => s.id !== removed.id)); showToast(t("videoDeleted"), "info", { label: t("undoAction"), onPress: () => setVideoSources((prev) => restoreAt(prev, removed, idx, (x) => normalizeUrlKey(x.api))) }); }
             setDeleteTarget(null);
           }}
         >
@@ -374,7 +375,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
     setEpgLoading(true);
     setEpgModal({ source: s, programs: [] });
     try {
-      const res = await fetchWithTimeout(proxyFetchUrl(s.epg, getGeneralProxyBase()));
+      const res = await fetchWithTimeout(proxyFetchUrl(s.epg, getGeneralProxyBase()), undefined, 3000);
       if (!res.ok) throw new Error("HTTP " + res.status);
       const programs = parseEpgXml(await res.text());
       setEpgModal({ source: s, programs });
@@ -398,7 +399,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
       showToast(t("subUrlScheme"));
       return;
     }
-    if (liveSources.some((s) => s.m3u === m3u)) {
+    if (liveSources.some((s) => normalizeUrlKey(s.m3u) === normalizeUrlKey(m3u))) {
       showToast(t("subAlreadyExists"));
       return;
     }
@@ -464,7 +465,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
       showToast(t("subLinkScheme"));
       return;
     }
-    if (liveSources.some((s) => s.m3u === url)) {
+    if (liveSources.some((s) => normalizeUrlKey(s.m3u) === normalizeUrlKey(url))) {
       showToast(t("subAlreadyExists"));
       return;
     }
@@ -669,8 +670,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
           style={styles.primaryBtn}
           accessibilityLabel={t("confirmDelete")}
           onPress={() => {
-            if (deleteTarget) setLiveSources((prev) => prev.filter((s) => s.id !== deleteTarget.id));
-            showToast(t("liveDeleted"));
+            if (deleteTarget) { const idx = liveSources.findIndex((s) => s.id === deleteTarget.id); const removed = deleteTarget; setLiveSources((prev) => prev.filter((s) => s.id !== removed.id)); showToast(t("liveDeleted"), "info", { label: t("undoAction"), onPress: () => setLiveSources((prev) => restoreAt(prev, removed, idx, (x) => normalizeUrlKey(x.m3u))) }); }
             setDeleteTarget(null);
           }}
         >
@@ -698,8 +698,10 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
 
   // 合并导入：按 api / m3u 去重，保留已有启停状态
   const mergeSources = (video: Array<{ name: string; api: string; enabled: boolean }>, live: Array<{ name: string; m3u: string; epg: string; enabled: boolean }>) => {
-    const newVideo = video.filter((s) => !videoSources.some((x) => x.api === s.api));
-    const newLive = live.filter((s) => !liveSources.some((x) => x.m3u === s.m3u));
+    const seenV = new Set(videoSources.map((x) => normalizeUrlKey(x.api)));
+    const newVideo = video.filter((s) => { const k = normalizeUrlKey(s.api); if (seenV.has(k)) return false; seenV.add(k); return true; });
+    const seenL = new Set(liveSources.map((x) => normalizeUrlKey(x.m3u)));
+    const newLive = live.filter((s) => { const k = normalizeUrlKey(s.m3u); if (seenL.has(k)) return false; seenL.add(k); return true; });
     if (newVideo.length > 0) setVideoSources([...videoSources, ...newVideo.map((s) => ({ id: newId("video"), name: s.name, api: s.api, enabled: s.enabled }))]);
     if (newLive.length > 0) setLiveSources([...liveSources, ...newLive.map((s) => ({ id: newId("live"), name: s.name, m3u: s.m3u, epg: s.epg, enabled: s.enabled }))]);
     return { addedVideo: newVideo.length, addedLive: newLive.length };
@@ -724,7 +726,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
       }
       mergeSources(video, live);
       if (recordSub) {
-        setTvboxSubs((prev) => (prev.some((s) => s.url === recordSub.url) ? prev : [...prev, { id: `sub-${Date.now()}`, url: recordSub.url, name: recordSub.name, addedAt: new Date().toISOString() }]));
+        setTvboxSubs((prev) => (prev.some((s) => normalizeUrlKey(s.url) === normalizeUrlKey(recordSub.url)) ? prev : [...prev, { id: `sub-${Date.now()}`, url: recordSub.url, name: recordSub.name, addedAt: new Date().toISOString() }]));
       }
       setPaste("");
       setImportOpen(false);
@@ -868,9 +870,11 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
           style={styles.primaryBtn}
           accessibilityLabel={t("confirmDelete")}
           onPress={() => {
+            const idx = tvboxSubs.findIndex((s) => s.id === deleteId);
+            const removed = tvboxSubs[idx];
             setTvboxSubs(tvboxSubs.filter((s) => s.id !== deleteId));
             setDeleteId(null);
-            showToast(t("subDeletedKept"));
+            showToast(t("subDeletedKept"), "info", removed ? { label: t("undoAction"), onPress: () => setTvboxSubs((prev) => restoreAt(prev, removed, idx, (x) => normalizeUrlKey(x.url))) } : undefined);
           }}
         >
           <Text style={styles.primaryBtnText}>{t("confirmDelete")}</Text>

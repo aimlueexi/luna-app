@@ -17,6 +17,9 @@ import {
   isTestSource,
   resolveWatchlistItems,
   mapImportedVideo,
+  normalizeQuality,
+  normalizeUrlKey,
+  isHttpUrl,
   parseImportJson,
   type VideoItem,
   type VideoSource,
@@ -130,7 +133,7 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
     if (typeof st.loopPlayback === "boolean") ctx.setLoopSingle(st.loopPlayback);
     if (typeof st.autoSkipSegments === "boolean") ctx.setAutoSkip(st.autoSkipSegments);
     if (typeof st.subtitleEnabled === "boolean") ctx.setSubtitlesOn(st.subtitleEnabled);
-    if (typeof st.quality === "string" && st.quality) ctx.setQuality(st.quality);
+    if (typeof st.quality === "string" && st.quality) ctx.setQuality(normalizeQuality(st.quality));
     if (typeof st.playbackSpeed === "number" && st.playbackSpeed > 0) ctx.setSpeed(st.playbackSpeed);
     if (typeof st.defaultSubtitleUrl === "string" && st.defaultSubtitleUrl) ctx.setSubtitleUrl(st.defaultSubtitleUrl);
     if (Array.isArray(st.recentSubtitleUrls) && st.recentSubtitleUrls.length > 0) {
@@ -138,8 +141,9 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
     }
     if (typeof st.doubanHotEndpoint === "string" && st.doubanHotEndpoint) ctx.setDoubanEndpoint(st.doubanHotEndpoint);
     if (st.doubanDisplayType === "movie" || st.doubanDisplayType === "tv") ctx.setDoubanDisplayType(st.doubanDisplayType);
-    if (Array.isArray(st.doubanMovieTags)) ctx.setDoubanMovieTags([...ctx.doubanMovieTags, ...st.doubanMovieTags.filter((x: any) => typeof x === "string" && x && !ctx.doubanMovieTags.includes(x))]);
-    if (Array.isArray(st.doubanTvTags)) ctx.setDoubanTvTags([...ctx.doubanTvTags, ...st.doubanTvTags.filter((x: any) => typeof x === "string" && x && !ctx.doubanTvTags.includes(x))]);
+    const mergeTags = (cur: string[], inc: any) => [...new Set([...cur, ...(Array.isArray(inc) ? inc.filter((x: any) => typeof x === "string").map((x: string) => x.trim()).filter(Boolean) : [])])];
+    if (Array.isArray(st.doubanMovieTags)) ctx.setDoubanMovieTags(mergeTags(ctx.doubanMovieTags, st.doubanMovieTags));
+    if (Array.isArray(st.doubanTvTags)) ctx.setDoubanTvTags(mergeTags(ctx.doubanTvTags, st.doubanTvTags));
     if (typeof st.adultFilterEnabled === "boolean") ctx.setAdultFilter(st.adultFilterEnabled);
     if (typeof st.hideAdultSource === "boolean") ctx.setHideAdultSource(st.hideAdultSource);
     else if (typeof st.hideBuiltInAdultSources === "boolean") ctx.setHideAdultSource(st.hideBuiltInAdultSources);
@@ -180,8 +184,9 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
     [...ctx.searchHistory, ...parsed.searchHistory].forEach((x: any) => {
       if (x && typeof x.keyword === "string" && x.keyword) {
         const at = typeof x.searchedAt === "number" ? x.searchedAt : 0;
-        const old = map.get(x.keyword);
-        if (!old || at > old.searchedAt) map.set(x.keyword, { keyword: x.keyword, searchedAt: at });
+        const k = x.keyword.trim().toLowerCase();
+        const old = map.get(k);
+        if (!old || at > old.searchedAt) map.set(k, { keyword: x.keyword.trim(), searchedAt: at });
       }
     });
     ctx.setSearchHistory([...map.values()].sort((a, b) => b.searchedAt - a.searchedAt).slice(0, 50));
@@ -189,11 +194,11 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
 
   // TVBox 订阅记录合并（按 URL）
   if (Array.isArray(parsed?.tvboxSubscriptions)) {
-    const known = new Set(ctx.tvboxSubs.map((s) => s.url));
+    const known = new Set(ctx.tvboxSubs.map((s) => normalizeUrlKey(s.url)));
     const merged = [...ctx.tvboxSubs];
     parsed.tvboxSubscriptions.forEach((s: any) => {
-      if (s && typeof s.url === "string" && s.url && !known.has(s.url)) {
-        known.add(s.url);
+      if (s && isHttpUrl(s.url) && !known.has(normalizeUrlKey(s.url))) {
+        known.add(normalizeUrlKey(s.url));
         merged.push({ id: typeof s.id === "string" ? s.id : `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, url: s.url, name: typeof s.name === "string" && s.name ? s.name : s.url, addedAt: typeof s.addedAt === "string" ? s.addedAt : new Date().toISOString() });
       }
     });
@@ -203,18 +208,18 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
   // 视频源/直播源合并累加器：多段合并（Luna/外部配置段 + TVBox 段）共用同一数组，最后统一落盘，
   // 避免后一段用旧 state 重建数组覆盖前一段的结果
   const mergedVideo: VideoSource[] = [...ctx.videoSources];
-  const knownVideo = new Set(ctx.videoSources.map((s) => s.api));
+  const knownVideo = new Set(ctx.videoSources.map((s) => normalizeUrlKey(s.api)));
   let videoChanged = false;
   const mergedLive = [...ctx.liveSources];
-  const knownLive = new Set(ctx.liveSources.map((s) => s.m3u));
+  const knownLive = new Set(ctx.liveSources.map((s) => normalizeUrlKey(s.m3u)));
   let liveChanged = false;
 
   // 视频源合并（按 api 去重，默认源互斥：新默认清旧默认且生效，末个胜出）
   const found = extractVideoSources(parsed);
   if (found.length > 0) {
     found.forEach((it) => {
-      if (knownVideo.has(it.api)) return;
-      knownVideo.add(it.api);
+      if (knownVideo.has(normalizeUrlKey(it.api))) return;
+      knownVideo.add(normalizeUrlKey(it.api));
       if (it.isDefault) mergedVideo.forEach((m) => (m.isDefault = false));
       mergedVideo.push({ id: newId("video"), name: it.name, api: it.api, enabled: it.enabled, isDefault: !!it.isDefault, isAdult: it.isAdult, detailUrl: it.detailUrl });
       videoChanged = true;
@@ -226,10 +231,10 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
   // 把视频源误写在这里，那些项没有 m3u/url，会被自然跳过，视频源由 extractVideoSources 收）
   if (Array.isArray(parsed?.live?.sources)) {
     parsed.live.sources.forEach((s: any) => {
-      const m3u = typeof s?.m3u === "string" ? s.m3u : typeof s?.url === "string" ? s.url : "";
-      if (!m3u || knownLive.has(m3u)) return;
-      knownLive.add(m3u);
-      mergedLive.push({ id: newId("live"), name: typeof s.name === "string" && s.name ? s.name : ctx.t("unnamedLiveSource"), m3u, epg: typeof s.epg === "string" ? s.epg : "", enabled: s.enabled !== false });
+      const m3u = typeof s?.m3u === "string" ? s.m3u.trim() : typeof s?.url === "string" ? s.url.trim() : "";
+      if (!isHttpUrl(m3u) || knownLive.has(normalizeUrlKey(m3u))) return;
+      knownLive.add(normalizeUrlKey(m3u));
+      mergedLive.push({ id: newId("live"), name: typeof s.name === "string" && s.name ? s.name : ctx.t("unnamedLiveSource"), m3u, epg: isHttpUrl(s.epg) ? s.epg.trim() : "", enabled: s.enabled !== false });
       liveChanged = true;
       counts.live += 1;
     });
@@ -239,32 +244,24 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
   // 稍后与现有追剧合并，并为缺条目的 ID 补解析影片信息（见下方 resolveStringFavorites）
   const stringFavIds: string[] = [];
   // live.favorites：字符串 ID 列表 → 追剧 ID；对象列表 → 直播收藏
+  const mapLiveChan = (x: any) => ({ name: typeof x?.name === "string" && x.name ? x.name : ctx.t("unnamedLiveSource"), m3u: typeof x?.m3u === "string" && x.m3u ? x.m3u.trim() : typeof x?.url === "string" ? x.url.trim() : "", logo: typeof x?.logo === "string" ? x.logo : "", group: typeof x?.group === "string" ? x.group : "" });
+  const mergeLiveChans = (cur: any[], inc: any[], cap: number) => {
+    const seen = new Set<string>(); const out: any[] = [];
+    [...inc, ...cur].forEach((x: any) => { const c = mapLiveChan(x); const k = normalizeUrlKey(c.m3u); if (!isHttpUrl(c.m3u) || seen.has(k)) return; seen.add(k); out.push(c); });
+    return out.slice(0, cap);
+  };
   if (Array.isArray(parsed?.live?.favorites) && parsed.live.favorites.length > 0) {
     const favs = parsed.live.favorites;
-    if (favs.every((x: any) => typeof x === "string")) {
-      favs.forEach((x: any) => {
-        const id = normWatchId(x);
-        if (id) stringFavIds.push(id);
-      });
-    } else if (favs.every((x: any) => x && typeof x === "object")) {
-      // 外部配置形状认 url 字段，Luna 形状认 m3u，两者都收（对齐参考版）
-      const chans = favs
-        .map((x: any) => ({ name: typeof x.name === "string" && x.name ? x.name : ctx.t("unnamedLiveSource"), m3u: typeof x.m3u === "string" && x.m3u ? x.m3u : typeof x.url === "string" ? x.url : "", logo: typeof x.logo === "string" ? x.logo : "", group: typeof x.group === "string" ? x.group : "" }))
-        .filter((x: any) => x.m3u);
-      if (chans.length > 0) ctx.setLiveFavorites(chans.slice(0, 50));
-    }
+    favs.forEach((x: any) => { if (typeof x === "string") { const id = normWatchId(x); if (id) stringFavIds.push(id); } });
+    const chans = favs.filter((x: any) => x && typeof x === "object");
+    if (chans.length > 0) ctx.setLiveFavorites(mergeLiveChans(ctx.liveFavorites, chans, 50));
   }
   if (Array.isArray(parsed?.live?.recent) && parsed.live.recent.length > 0) {
-    const recent = parsed.live.recent;
-    if (recent.every((x: any) => x && typeof x === "object")) {
-      const chans = recent
-        .map((x: any) => ({ name: typeof x.name === "string" && x.name ? x.name : ctx.t("unnamedLiveSource"), m3u: typeof x.m3u === "string" && x.m3u ? x.m3u : typeof x.url === "string" ? x.url : "", logo: typeof x.logo === "string" ? x.logo : "", group: typeof x.group === "string" ? x.group : "" }))
-        .filter((x: any) => x.m3u);
-      if (chans.length > 0) ctx.setLiveRecent(chans.slice(0, 14));
-    }
+    const chans = parsed.live.recent.filter((x: any) => x && typeof x === "object");
+    if (chans.length > 0) ctx.setLiveRecent(mergeLiveChans(ctx.liveRecent, chans, 14));
   }
-  if (Array.isArray(parsed?.live?.liveFavorites) && parsed.live.liveFavorites.length > 0) ctx.setLiveFavorites(parsed.live.liveFavorites.slice(0, 50));
-  if (Array.isArray(parsed?.live?.liveRecent) && parsed.live.liveRecent.length > 0) ctx.setLiveRecent(parsed.live.liveRecent.slice(0, 14));
+  if (Array.isArray(parsed?.live?.liveFavorites) && parsed.live.liveFavorites.length > 0) ctx.setLiveFavorites(mergeLiveChans(ctx.liveFavorites, parsed.live.liveFavorites, 50));
+  if (Array.isArray(parsed?.live?.liveRecent) && parsed.live.liveRecent.length > 0) ctx.setLiveRecent(mergeLiveChans(ctx.liveRecent, parsed.live.liveRecent, 14));
 
   // 顶层 favorites（影片对象）→ 导入影片库 + 追剧 ID（逐项过滤，混合数组不整批忽略；追剧追加不前插，对齐参考版）
   if (Array.isArray(parsed?.favorites) && parsed.favorites.length > 0) {
@@ -282,9 +279,9 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
       const byId = new Map(ctx.importedItems.map((x) => [x.id, x]));
       mapped.forEach((v) => byId.set(v.id, v));
       ctx.setImportedItems([...byId.values()].slice(-200));
-      const ids = mapped.map((v) => v.id).filter((id) => !ctx.myWatchlist.includes(id));
+      const ids = [...new Set(mapped.map((v) => v.id))].filter((id) => !ctx.myWatchlist.includes(id) && !stringFavIds.includes(id));
       if (ids.length > 0) {
-        ctx.setMyWatchlist([...ctx.myWatchlist, ...ids]);
+        ctx.setMyWatchlist((prev) => [...prev, ...ids.filter((id) => !prev.includes(id))]);
         counts.fav += ids.length;
       }
     }
@@ -319,29 +316,41 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
   // 顶层 history（{video, watchedAt, lastPositionSeconds} 三层嵌套）→ 观看历史（对齐参考版：只认嵌套 video，
   // progress 归 0，timeLeft 记集数，watchedAt 更晚者胜，合并顺序不重排）
   if (Array.isArray(parsed?.history) && parsed.history.length > 0) {
-    const recs = parsed.history.filter((x: any) => x && typeof x === "object" && x.video && typeof x.video === "object" && typeof x.video.title === "string");
+    // Q3：兼容嵌套 {video,...} 与自导出扁平条目，往返不丢
+    const recs = parsed.history.filter((x: any) => x && typeof x === "object" && ((x.video && typeof x.video === "object" && typeof x.video.title === "string") || typeof x.title === "string"));
     if (recs.length > 0) {
       const merged = [...ctx.watchHistory];
       const byId = new Map(merged.map((x) => [x.id, x]));
       recs.forEach((entry: any) => {
-        const mapped = mapImportedVideo(entry.video);
+        const flat = !entry.video;
+        const mapped = mapImportedVideo(flat ? entry : entry.video);
         if (!mapped) return;
         const watchedAt = typeof entry.watchedAt === "number" ? entry.watchedAt : Date.parse(entry.watchedAt);
         const rec: any = {
           ...mapped,
-          progress: 0,
+          progress: flat && typeof entry.progress === "number" ? Math.max(0, Math.min(100, entry.progress)) : 0,
           lastPositionSeconds: typeof entry.lastPositionSeconds === "number" ? entry.lastPositionSeconds : 0,
           currentEpisode: mapped.currentEpisode,
-          timeLeft: ctx.tf("epTitle", { v0: mapped.currentEpisode || 1 }),
+          timeLeft: flat && typeof entry.timeLeft === "string" && entry.timeLeft ? entry.timeLeft : ctx.tf("epTitle", { v0: mapped.currentEpisode || 1 }),
+          ...(flat ? {
+            id: typeof entry.id === "string" && /^(cms-|douban-|imported-)/.test(entry.id) ? entry.id : mapped.id,
+            category: typeof entry.category === "string" && entry.category ? entry.category : mapped.category,
+            currentUpdate: typeof entry.currentUpdate === "string" ? entry.currentUpdate : mapped.currentUpdate,
+            episodes: typeof entry.episodes === "number" && entry.episodes > 0 ? entry.episodes : mapped.episodes,
+            currentEpisode: typeof entry.currentEpisode === "number" && entry.currentEpisode > 0 ? entry.currentEpisode : mapped.currentEpisode,
+            episodeUrls: Array.isArray(entry.episodeUrls) ? entry.episodeUrls.filter((u: any) => typeof u === "string") : mapped.episodeUrls,
+            cmsId: entry.cmsId, cmsSourceApi: entry.cmsSourceApi, cmsSourceName: entry.cmsSourceName,
+          } : {}),
         };
         if (!Number.isNaN(watchedAt)) rec.watchedAt = watchedAt;
-        const ex = byId.get(mapped.id);
+        const ex = byId.get(rec.id);
         if (!ex) {
-          byId.set(mapped.id, rec);
+          byId.set(rec.id, rec);
           merged.push(rec);
           counts.hist += 1;
         } else if (typeof rec.watchedAt === "number" && typeof ex.watchedAt === "number" && rec.watchedAt > ex.watchedAt) {
-          merged[merged.findIndex((m) => m.id === mapped.id)] = rec;
+          merged[merged.findIndex((m) => m.id === rec.id)] = rec;
+          byId.set(rec.id, rec);
         }
       });
       ctx.setWatchHistory(merged);
@@ -352,16 +361,16 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
   const tvbox = extractTvboxSources(parsed);
   if (tvbox.video.length > 0 || tvbox.live.length > 0) {
     tvbox.video.forEach((it: any) => {
-      if (knownVideo.has(it.api)) return;
-      knownVideo.add(it.api);
+      if (knownVideo.has(normalizeUrlKey(it.api))) return;
+      knownVideo.add(normalizeUrlKey(it.api));
       if (it.isDefault) mergedVideo.forEach((m) => (m.isDefault = false));
       mergedVideo.push({ id: newId("video"), name: it.name, api: it.api, enabled: it.enabled, isDefault: !!it.isDefault, isAdult: it.isAdult, detailUrl: it.detailUrl });
       videoChanged = true;
       counts.video += 1;
     });
     tvbox.live.forEach((it) => {
-      if (knownLive.has(it.m3u)) return;
-      knownLive.add(it.m3u);
+      if (knownLive.has(normalizeUrlKey(it.m3u))) return;
+      knownLive.add(normalizeUrlKey(it.m3u));
       mergedLive.push({ id: newId("live"), name: it.name, m3u: it.m3u, epg: it.epg, enabled: it.enabled });
       liveChanged = true;
       counts.live += 1;
@@ -464,15 +473,17 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
 
   const doClear = (kind: "watch" | "favorites" | "search") => {
     if (kind === "watch") {
+      const backup = ctx.watchHistory;
       ctx.setWatchHistory([]);
-      showToast(t("watchRecordsCleared"));
+      showToast(t("watchRecordsCleared"), "info", { label: t("undoAction"), onPress: () => ctx.setWatchHistory((prev) => { const seen = new Set(prev.map((x: any) => x.id)); return [...backup.filter((x: any) => !seen.has(x.id)), ...prev]; }) });
     } else if (kind === "favorites") {
-      // 只清追剧 ID，不连带清空导入影片库（对齐参考版）
+      const backup = ctx.myWatchlist;
       ctx.setMyWatchlist([]);
-      showToast(t("watchlistCleared"));
+      showToast(t("watchlistCleared"), "info", { label: t("undoAction"), onPress: () => ctx.setMyWatchlist((prev) => [...backup.filter((id) => !prev.includes(id)), ...prev]) });
     } else {
+      const backup = ctx.searchHistory;
       ctx.setSearchHistory([]);
-      showToast(t("searchHistCleared"));
+      showToast(t("searchHistCleared"), "info", { label: t("undoAction"), onPress: () => ctx.setSearchHistory((prev) => { const seen = new Set(prev.map((x) => x.keyword.trim().toLowerCase())); return [...backup.filter((x) => !seen.has(x.keyword.trim().toLowerCase())), ...prev].slice(0, 50); }) });
     }
     setClearTarget(null);
   };

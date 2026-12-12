@@ -659,8 +659,8 @@ describe("applyImportedConfig 设置映射变体", () => {
         favorites: ["cms-1", "  ", "123", "imported-9", 42],
       },
     });
-    expect(ctx2.setLiveFavorites).toHaveBeenCalledWith([{ name: "直通收藏", m3u: "https://live.com/x.m3u8" }]);
-    expect(ctx2.setLiveRecent).toHaveBeenCalledWith([{ name: "直通最近", m3u: "https://live.com/y.m3u8" }]);
+    expect(ctx2.setLiveFavorites).toHaveBeenCalledWith([{ name: "直通收藏", m3u: "https://live.com/x.m3u8", logo: "", group: "" }]);
+    expect(ctx2.setLiveRecent).toHaveBeenCalledWith([{ name: "直通最近", m3u: "https://live.com/y.m3u8", logo: "", group: "" }]);
   });
 
   it("favorites 混合数组与 history 新旧合并；ensureDefault 跳过测试/成人/禁用", () => {
@@ -857,8 +857,8 @@ describe("App 启动数据归一（种子）", () => {
     ]);
     const ui = await render(<App />);
     await waitFor(() => ui.getByText("首页"));
-    // 追剧角标：对象+字符串归一后 2 部
-    await waitFor(() => expect(ui.getAllByText("2").length).toBeGreaterThan(0));
+    // Q6：角标=更新数，无更新不显总数 2
+    await waitFor(() => expect(ui.queryByText("2")).toBeNull());
   });
 
   it("坏代理 JSON 与坏标签回默认不崩；无源空态", async () => {

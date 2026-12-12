@@ -21,6 +21,8 @@ import {
   getGeneralProxyBase,
   getHlsProxyBase,
   isM3u8Url,
+  normalizeQuality,
+  qualityTierHeight,
   proxyFetchUrl,
   resolveHlsUrl,
   parseVttCues,
@@ -32,7 +34,7 @@ import {
 import type { LangCode } from "./i18n";
 import { PosterCard } from "./PosterCard";
 import { fastestOtherSource, type ProbeResult } from "./probe";
-import { Sheet } from "./Sheet";
+import { Sheet, pushBackGuard } from "./Sheet";
 import { SourcesSheetBody } from "./SourcesSheet";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
@@ -149,7 +151,8 @@ export function PlayerPage({
   const [fastForward, setFastForward] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
-  const [sheet, setSheet] = useState<null | "quality" | "speed" | "episodes" | "sources">(null);
+  const [sheet, setSheet] = useState<null | "quality" | "speed" | "episodes" | "sources" | "subtitles">(null);
+  const [subtitlesOn, setSubtitlesOn] = useState(prefs.subtitles);
   const [error, setError] = useState(false);
   const [retryTick, setRetryTick] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
@@ -228,8 +231,9 @@ export function PlayerPage({
   // 锁屏时安卓返回键不关播放器（对齐参考版：锁屏状态 Esc 不退出）
   useEffect(() => {
     if (!locked) return;
+    const release = pushBackGuard();
     const sub = BackHandler.addEventListener("hardwareBackPress", () => true);
-    return () => sub.remove();
+    return () => { release(); sub.remove(); };
   }, [locked]);
 
   const resetHideTimer = () => {
@@ -372,6 +376,24 @@ export function PlayerPage({
     }
   }, [prefs.speed, fastForward, player]);
 
+  // Q2：偏好画质起播自动应用（多码率轨道就绪后设 maxResolution 上限）
+  const applyPreferredQuality = (hs: number[]) => {
+    const real = hs.filter((h) => h > 0);
+    if (real.length <= 1) return;
+    const q = normalizeQuality(prefs.quality);
+    try {
+      if (q === "AUTO") (player as any).maxResolution = null;
+      else {
+        const tierH = qualityTierHeight(q);
+        (player as any).maxResolution = { width: Math.round((tierH * 16) / 9), height: tierH };
+      }
+    } catch { /* 忽略 */ }
+  };
+  const applyQualityRef = useRef(applyPreferredQuality);
+  applyQualityRef.current = applyPreferredQuality;
+  // 轨道就绪后偏好变更/晚到轨道补应用（M3）
+  useEffect(() => { applyQualityRef.current(trackHeights); }, [prefs.quality, trackHeights]);
+
   // 播放器事件订阅
   useEffect(() => {
     const subs: any[] = [];
@@ -398,6 +420,11 @@ export function PlayerPage({
         setSlowBuffer(false);
         if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
         setHasFrame(true);
+        try {
+          const tracks = (player as any).availableVideoTracks || [];
+          const hs = tracks.map((tr: any) => tr?.size?.height || tr?.height || 0);
+          if (hs.some((h: number) => h > 0)) { setTrackHeights(hs); applyQualityRef.current(hs); }
+        } catch { /* 忽略 */ }
         if (stateRef.current.qosEnabled && stateRef.current.onQosEvent && qosWaitingSinceRef.current > 0) {
           stateRef.current.onQosEvent("buffer", Date.now() - qosWaitingSinceRef.current);
           qosWaitingSinceRef.current = 0;
@@ -443,7 +470,7 @@ export function PlayerPage({
       }
       try {
         const tracks = (player as any).availableVideoTracks || [];
-        setTrackHeights(tracks.map((tr: any) => tr?.size?.height || 0));
+        const hs = tracks.map((tr: any) => tr?.size?.height || tr?.height || 0); setTrackHeights(hs); applyQualityRef.current(hs);
       } catch {
         /* 轨道不可读时保持空 */
       }
@@ -462,7 +489,7 @@ export function PlayerPage({
     on("videoTrackChange", () => {
       try {
         const tracks = (player as any).availableVideoTracks || [];
-        setTrackHeights(tracks.map((tr: any) => tr?.size?.height || 0));
+        const hs = tracks.map((tr: any) => tr?.size?.height || tr?.height || 0); setTrackHeights(hs); applyQualityRef.current(hs);
       } catch {
         /* 忽略 */
       }
@@ -591,7 +618,7 @@ export function PlayerPage({
   // expo-video 无外挂字幕文件 API，改为自渲染覆盖层；拉取/转换失败不显示字幕、Toast 提示。
   useEffect(() => {
     const u = (prefs.subtitleUrl || "").trim();
-    if (!prefs.subtitles || !u) {
+    if (!subtitlesOn || !u) {
       setSubtitleCues([]);
       return;
     }
@@ -616,18 +643,19 @@ export function PlayerPage({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefs.subtitles, prefs.subtitleUrl, item.id]);
+  }, [subtitlesOn, prefs.subtitleUrl, item.id]);
   const activeCue = subtitleCues.find((c) => currentTime >= c.start && currentTime <= c.end);
 
   // 画质诚实化：轨道数未知(0)或单码率时为自动（对齐参考版，不显用户偏好假装生效）；
   // 多码率时档位映射为 maxResolution 上限（原生播放器在上限内选流）
-  const effectiveQuality = trackHeights.length <= 1 ? "AUTO" : prefs.quality;
-  const selectQuality = (q: string) => {
+  const effectiveQuality = trackHeights.filter((h) => h > 0).length <= 1 ? "AUTO" : normalizeQuality(prefs.quality);
+  const selectQuality = (rawQ: string) => {
+    const q = normalizeQuality(rawQ);
     setQuality(q);
     try {
       if (q === "AUTO") (player as any).maxResolution = null;
       else {
-        const tierH = q === "1080P" ? 1080 : q === "720P" ? 720 : q === "480P" ? 480 : 360;
+        const tierH = qualityTierHeight(q);
         (player as any).maxResolution = { width: Math.round((tierH * 16) / 9), height: tierH };
       }
     } catch {
@@ -663,11 +691,12 @@ export function PlayerPage({
     lastTapRef.current = { time: now, side };
     tapTimerRef.current = setTimeout(() => {
       lastTapRef.current = null;
+      // Q9：单击只显隐控制层，暂停只点暂停钮（YouTube 惯例）
       if (!stateRef.current.controlsVisible) {
         setControlsVisible(true);
         resetHideTimer();
       } else {
-        togglePlay();
+        setControlsVisible(false);
       }
     }, 280);
   };
@@ -1033,11 +1062,8 @@ export function PlayerPage({
               <Feather name={muted ? "volume-x" : "volume-2"} size={20} color={C.textOnMedia} />
               <Text style={styles.topIconLabel} numberOfLines={1}>{t("volumeLabel")}</Text>
             </Pressable>
-            <Pressable style={styles.topIconBtn} accessibilityLabel={t("cast")} onPress={() => showToast(t("castUnsupported"))}>
-              <Feather name="cast" size={20} color={C.textOnMedia} />
-              <Text style={styles.topIconLabel} numberOfLines={1}>{t("cast")}</Text>
-            </Pressable>
-            {/* 画中画按钮恒显（对齐参考版），不支持时 Toast */}
+            {/* Q4：画中画仅支持时显示，占位入口不进主路径 */}
+            {pipSupported ? (
             <Pressable
               style={styles.topIconBtn}
               accessibilityLabel={t("pip")}
@@ -1056,6 +1082,7 @@ export function PlayerPage({
               <Feather name="maximize" size={20} color={C.textOnMedia} />
               <Text style={styles.topIconLabel} numberOfLines={1}>{t("pip")}</Text>
             </Pressable>
+            ) : null}
           </View>
         ) : null}
 
@@ -1105,6 +1132,7 @@ export function PlayerPage({
                 </Pressable>
               ) : null}
               <View style={styles.ctlSpacer} />
+              <Pressable style={styles.ctlTextBtn} onPress={() => setSheet("subtitles")} accessibilityLabel={t("subtitleLabel")}><Text style={styles.ctlTextSmall}>{t("subtitleLabel")}</Text></Pressable>
               <Pressable style={styles.ctlTextBtn} onPress={() => setSheet("quality")} accessibilityLabel={t("quality")}>
                 <Text style={styles.ctlTextSmall}>{effectiveQuality === "AUTO" ? t("qualityAuto") : effectiveQuality}</Text>
               </Pressable>
@@ -1282,6 +1310,17 @@ export function PlayerPage({
             {prefs.speed === s ? <Feather name="check" size={17} color={C.purpleBright} /> : null}
           </Pressable>
         ))}
+      </Sheet>
+      <Sheet visible={sheet === "subtitles"} title={t("subtitleLabel")} closeLabel={t("close")} onClose={() => setSheet(null)}>
+        <Pressable style={[styles.sheetOption, subtitlesOn ? styles.sheetOptionOn : null]} accessibilityLabel={t("subtitleOn")} onPress={() => { setSubtitlesOn(true); setSheet(null); }}>
+          <Text style={styles.sheetOptionText}>{t("subtitleOn")}</Text>
+          {subtitlesOn ? <Feather name="check" size={17} color={C.purpleBright} /> : null}
+        </Pressable>
+        <Pressable style={[styles.sheetOption, !subtitlesOn ? styles.sheetOptionOn : null]} accessibilityLabel={t("subtitleOff")} onPress={() => { setSubtitlesOn(false); setSheet(null); }}>
+          <Text style={styles.sheetOptionText}>{t("subtitleOff")}</Text>
+          {!subtitlesOn ? <Feather name="check" size={17} color={C.purpleBright} /> : null}
+        </Pressable>
+        {prefs.subtitleUrl ? <Text style={styles.sheetNote}>{t("subtitleRecentUrl")}: {prefs.subtitleUrl}</Text> : <Text style={styles.sheetNote}>{t("subtitleNoUrl")}</Text>}
       </Sheet>
       <Sheet visible={sheet === "episodes"} title={t("episodes")} closeLabel={t("close")} onClose={() => setSheet(null)}>
         {episodeGrid((n) => {

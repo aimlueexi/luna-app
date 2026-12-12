@@ -90,7 +90,7 @@ describe("分类页（批次 2）", () => {
     await fireEvent.press(getByLabelText("分类"));
     await waitFor(() => getByText("科幻片A"));
     await fireEvent.press(getByLabelText("筛选"));
-    await waitFor(() => getByText("筛选仅作用于当前列表"));
+    await waitFor(() => getByText("筛选仅作用于已加载条目"));
     await fireEvent.press(getByLabelText("科幻"));
     await waitFor(() => expect(queryByText("剧情片C")).toBeNull());
     getByText("科幻片B");

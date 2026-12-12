@@ -6,7 +6,7 @@ import { useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
-import { displayTimeLeft, type VideoItem } from "./data";
+import { displayTimeLeft, hasWatchlistUpdate, restoreAt, watchlistUpdateEpisode, type VideoItem } from "./data";
 import { PosterImage } from "./PosterCard";
 import type { AppCtx } from "./ctx";
 import type { ThemeTokens } from "./theme";
@@ -34,6 +34,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, lang, watchHistory, setWatchHistory, myWatchlist, setMyWatchlist, showToast, openCmsDetail, playItemWithDetail, goHome } = ctx;
   const [hubTab, setHubTab] = useState<HubTab>("watchlist");
+  const [confirmClear, setConfirmClear] = useState(false);
 
   const unfinishedWatching = watchHistory.filter((i) => (i.progress || 0) < 100);
   // 追剧清单：候选池命中的条目 + 查不到条目的 ID 占位卡（未知影片，点爱心可删除），
@@ -44,15 +45,12 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
       poolById.get(id) ||
       ({ id, title: t("unknownTitle"), poster: "", category: "", rating: "", year: "", currentUpdate: id, description: "", episodes: 1, currentEpisode: 1, videoUrl: "" } as VideoItem),
   );
-  const updEpOf = (item: VideoItem) => {
-    const fresh = freshPool.find((i) => i.id === item.id);
-    return parseInt((((fresh && fresh.currentUpdate) || item.currentUpdate || "").match(/第(\d+)集/) || [])[1] || "0", 10);
-  };
+  const updEpOf = (item: VideoItem) => watchlistUpdateEpisode(item.id, freshPool);
   const sortedWatchlistItems = [...watchlistItems].sort((a, b) => {
     const upd = (it: VideoItem) => {
       const hist = watchHistory.find((i) => i.id === it.id);
       if (!hist) return 0;
-      return updEpOf(it) > (hist.currentEpisode || 0) ? 1 : 0;
+      return hasWatchlistUpdate(it.id, watchHistory, freshPool) ? 1 : 0;
     };
     const watched = (it: VideoItem) => watchHistory.find((i) => i.id === it.id)?.watchedAt || 0;
     return upd(b) - upd(a) || watched(b) - watched(a);
@@ -199,7 +197,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                 {sortedWatchlistItems.map((item) => {
                   const hist = watchHistory.find((i) => i.id === item.id);
                   const updEp = updEpOf(item);
-                  const hasUpdate = !!hist && updEp > (hist.currentEpisode || 0);
+                  const hasUpdate = hasWatchlistUpdate(item.id, watchHistory, freshPool);
                   const playable = !!((item as any).cmsSourceApi || item.videoUrl);
                   const openDetail = () => (playable ? openCmsDetail(item) : showToast(t("unknownTitle")));
                   return (
@@ -223,8 +221,9 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                           accessibilityLabel={t("unfollow")}
                           onPress={(e) => {
                             e.stopPropagation();
+                            const idx = myWatchlist.indexOf(item.id);
                             setMyWatchlist((prev) => prev.filter((id) => id !== item.id));
-                            showToast(tf("unfollowedToast", { v0: 1 }));
+                            showToast(tf("unfollowedToast", { v0: 1 }), "info", { label: t("undoAction"), onPress: () => setMyWatchlist((prev) => restoreAt(prev, item.id, idx, (x) => x)) });
                           }}
                         >
                           <Feather name="heart" size={16} color={C.red} />
@@ -281,8 +280,9 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                 showPlay: true,
                 resumeEp: item.currentEpisode || 1,
                 onDelete: () => {
+                  const idx = watchHistory.findIndex((x) => x.id === item.id);
                   setWatchHistory((prev) => prev.filter((x) => x.id !== item.id));
-                  showToast(t("historyDeleted"));
+                  showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => setWatchHistory((prev) => restoreAt(prev, item, idx, (x) => x.id)) });
                 },
               }),
             )
@@ -299,11 +299,14 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                     style={styles.clearBtn}
                     accessibilityLabel={t("clearHistory")}
                     onPress={() => {
+                      if (!confirmClear) { setConfirmClear(true); showToast(t("clearHistoryConfirm")); return; }
+                      const backup = watchHistory;
                       setWatchHistory([]);
-                      showToast(t("historyDeleted"));
+                      setConfirmClear(false);
+                      showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => setWatchHistory((prev) => { const seen = new Set(prev.map((x) => x.id)); return [...backup.filter((x) => !seen.has(x.id)), ...prev]; }) });
                     }}
                   >
-                    <Text style={styles.clearText}>{t("clearHistory")}</Text>
+                    <Text style={styles.clearText}>{confirmClear ? t("confirmClearHistory") : t("clearHistory")}</Text>
                   </Pressable>
                 ) : null}
               </View>
@@ -317,8 +320,9 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                   finished: (item.progress || 0) >= 100,
                   resumeEp: item.currentEpisode || 1,
                   onDelete: () => {
+                    const idx = watchHistory.findIndex((x) => x.id === item.id);
                     setWatchHistory((prev) => prev.filter((x) => x.id !== item.id));
-                    showToast(t("historyDeleted"));
+                    showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => setWatchHistory((prev) => restoreAt(prev, item, idx, (x) => x.id)) });
                   },
                 }),
               )}

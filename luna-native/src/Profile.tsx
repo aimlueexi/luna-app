@@ -11,6 +11,7 @@ import { DEFAULT_DOUBAN_ENDPOINT, fetchWithTimeout, hashLockPassword } from "./d
 import { tagLabel, type LangSetting } from "./i18n";
 import { APP_VERSION } from "./storage";
 import { Sheet } from "./Sheet";
+import { getLockFail, loadLockFail, lockRemainingMs, recordLockFail, resetLockFail } from "./lockFail";
 import type { AppCtx } from "./ctx";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
@@ -205,8 +206,7 @@ export function PlaybackPage({ ctx }: { ctx: AppCtx }) {
         <SettingSwitch label={t("autoPlayNextLabel")} desc={t("autoPlayNextHint")} on={autoPlay} onToggle={() => setAutoPlay(!autoPlay)} />
         <SettingSwitch label={t("loopSingleLabel")} desc={t("loopSingleHint")} on={loopSingle} onToggle={() => setLoopSingle(!loopSingle)} />
         <SettingSwitch label={t("subtitleLabel")} desc={t("subtitleDesc")} on={subtitlesOn} onToggle={() => setSubtitlesOn(!subtitlesOn)} />
-        {/* 自动跳过片头/片尾：源站不提供时间戳，诚实灰显（关状态 + disabled，存量偏好不改） */}
-        <SettingSwitch label={t("autoSkip")} desc={t("autoSkipUnavailable")} on={false} onToggle={() => {}} disabled />
+        {/* Q4：自动跳过未实现，隐藏占位入口 */}
       </View>
       <Text style={styles.subpageSection}>{t("themeLabel")}</Text>
       <View style={styles.card}>
@@ -436,6 +436,8 @@ export function LanguagePage({ ctx }: { ctx: AppCtx }) {
 }
 
 // 访问保护：设置/修改/关闭密码（只存 cyrb53 哈希，连错 5 次锁 30 秒）
+// Q19/H2：失败计数/锁定与主校验门共用 lockFail 落盘
+
 export function LockPage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
@@ -446,27 +448,26 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
   const [showClose, setShowClose] = useState(false);
-  const [failCount, setFailCount] = useState(0);
-  const [lockUntil, setLockUntil] = useState(0);
+  const [failCount, setFailCount] = useState(getLockFail().count);
+  const [lockUntil, setLockUntil] = useState(getLockFail().until);
+  useEffect(() => {
+    void loadLockFail().then((st) => { setFailCount(st.count); setLockUntil(st.until); });
+  }, []);
 
   const verifyCurrent = (): boolean => {
-    if (Date.now() < lockUntil) {
-      showToast(tf("lockTooMany", { v0: Math.ceil((lockUntil - Date.now()) / 1000) }));
+    const remain = Math.max(lockRemainingMs(), lockUntil - Date.now());
+    if (remain > 0) {
+      showToast(tf("lockTooMany", { v0: Math.ceil(remain / 1000) }));
       return false;
     }
     if (hashLockPassword(current) !== lockHash) {
-      const n = failCount + 1;
-      if (n >= 5) {
-        setLockUntil(Date.now() + 30000);
-        setFailCount(0);
-        showToast(t("tooManyAttempts"));
-      } else {
-        setFailCount(n);
-        showToast(t("lockPwdWrong"));
-      }
+      const { state, justLocked } = recordLockFail();
+      setFailCount(state.count); setLockUntil(state.until);
+      showToast(justLocked ? t("tooManyAttempts") : t("lockPwdWrong"));
       return false;
     }
-    setFailCount(0);
+    resetLockFail();
+    setFailCount(0); setLockUntil(0);
     return true;
   };
   const openModal = (m: "set" | "change") => {

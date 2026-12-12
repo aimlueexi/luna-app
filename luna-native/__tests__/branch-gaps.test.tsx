@@ -314,7 +314,7 @@ describe("data 纯函数边界", () => {
     expect(hashLockPassword("")).toMatch(/^[0-9a-f]{16}$/);
   });
 
-  it("fetchJson/fetchDouban/fetchLiveChannels：HTTP 错误抛错、无 subjects 回 []、单路清单回源本身", async () => {
+  it("fetchJson/fetchDouban/fetchLiveChannels：HTTP 错误抛错、无 subjects 回 []、单路清单0频道不占位", async () => {
     (globalThis as any).fetch = jest.fn(async () => ({ ok: false, status: 503, json: async () => ({}), text: async () => "" }));
     await expect(fetchJson("https://a.com/api")).rejects.toThrow("HTTP 503");
     (globalThis as any).fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" }));
@@ -325,7 +325,7 @@ describe("data 纯函数边界", () => {
     }));
     await expect(
       fetchLiveChannels({ id: "l1", name: "单路源", m3u: "https://a.com/live.m3u8", enabled: true }),
-    ).resolves.toEqual([{ name: "单路源", url: "https://a.com/live.m3u8", tvgId: "", logo: "", group: "" }]);
+    ).resolves.toEqual([]);
     (globalThis as any).fetch = jest.fn(async () => ({ ok: false, status: 404, json: async () => ({}), text: async () => "" }));
     await expect(
       fetchLiveChannels({ id: "l1", name: "单路源", m3u: "https://a.com/live.m3u8", enabled: true }),

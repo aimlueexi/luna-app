@@ -45,6 +45,9 @@ import {
   type LiveSource,
   type QosStats,
   type VideoItem,
+  hasWatchlistUpdate,
+  normalizeQuality,
+  restoreAt,
   type VideoSource,
 } from "./src/data";
 import { DetailPage } from "./src/Detail";
@@ -65,7 +68,8 @@ import {
 } from "./src/Profile";
 import { LiveSourcePage, TvboxPage, VideoSourcePage } from "./src/Sources";
 import { DEFAULT_FILTER_RULES, DataPage } from "./src/DataConfig";
-import { Sheet } from "./src/Sheet";
+import { Sheet, backGuardOpen } from "./src/Sheet";
+import { loadLockFail, lockRemainingMs, recordLockFail, resetLockFail } from "./src/lockFail";
 import { ThemeContext, getTokens, resolveTheme, useSystemColorScheme, useThemeTokens, type ThemeTokens } from "./src/theme";
 import type { AdRule, AppCtx, NetworkProxy, TvboxSub } from "./src/ctx";
 import { catLabel, resolveLang, tr, trf, type LangCode, type LangSetting } from "./src/i18n";
@@ -334,25 +338,30 @@ function AppContent() {
   const [filterRules, setFilterRules] = useState<AdRule[]>(DEFAULT_FILTER_RULES);
   const [profilePage, setProfilePage] = useState<ProfilePageId | null>(null);
   const [notifyDrawerOpen, setNotifyDrawerOpen] = useState(false);
+  const [noticeReadIds, setNoticeReadIds] = useState<string[]>([]);
+  useEffect(() => { loadJsonArray("luna-notice-read").then((v) => setNoticeReadIds(v.filter((x: any) => typeof x === "string").slice(-50))).catch(() => {}); }, []);
   const [searchAutoFocus, setSearchAutoFocus] = useState(false);
   const lockVerifyRef = useRef<(() => void) | null>(null);
   const [lockVerifyOpen, setLockVerifyOpen] = useState(false);
   const [lockVerifyInput, setLockVerifyInput] = useState("");
   const [toast, setToast] = useState("");
   const [toastKind, setToastKind] = useState<"success" | "error" | "info">("info");
+  const [toastAction, setToastAction] = useState<{ label: string; onPress: () => void } | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const insets = useSafeAreaInsets();
 
   // Toast 分色（对齐参考版：kind 圆点 + 2400ms）
-  const showToast = useCallback((msg: string, kind: "success" | "error" | "info" = "info") => {
+  const showToast = useCallback((msg: string, kind: "success" | "error" | "info" = "info", action?: { label: string; onPress: () => void }) => {
     setToast(msg);
     setToastKind(kind);
+    setToastAction(action || null);
     if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(""), 2400);
+    toastTimer.current = setTimeout(() => { setToast(""); setToastAction(null); }, action ? 5000 : 2400);
   }, []);
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
-  // 访问保护校验门：无密码直接执行，有密码先弹验证层（哈希比对，不记失败次数，与原型一致）
+  useEffect(() => { void loadLockFail(); }, []);
+  // 访问保护校验门：与设置页共用失败计数/锁定落盘（H2），锁定期间不执行
   const requireUnlock = useCallback(
     (action: () => void) => {
       if (!lockHash) {
@@ -366,15 +375,22 @@ function AppContent() {
     [lockHash],
   );
   const confirmLockVerify = useCallback(() => {
-    if (hashLockPassword(lockVerifyInput) !== lockHash) {
-      showToast(t("pwdWrong"));
+    const remain = lockRemainingMs();
+    if (remain > 0) {
+      showToast(tf("lockTooMany", { v0: Math.ceil(remain / 1000) }));
       return;
     }
+    if (hashLockPassword(lockVerifyInput) !== lockHash) {
+      const { justLocked } = recordLockFail();
+      showToast(justLocked ? t("tooManyAttempts") : t("pwdWrong"));
+      return;
+    }
+    resetLockFail();
     setLockVerifyOpen(false);
     const act = lockVerifyRef.current;
     lockVerifyRef.current = null;
     if (act) act();
-  }, [lockVerifyInput, lockHash, showToast, t]);
+  }, [lockVerifyInput, lockHash, showToast, t, tf]);
 
   // QoS 事件（播放器上报：起播耗时/缓冲/错误）
   const onQosEvent = useCallback((kind: "start" | "buffer" | "error", ms?: number) => {
@@ -438,7 +454,7 @@ function AppContent() {
                 const list = Array.isArray(d?.list) ? d.list : [];
                 settled.push({
                   status: "fulfilled",
-                  value: list.slice(0, 9).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")),
+                  value: list.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")),
                 });
                 let best: any = null;
                 let bestTier = 99;
@@ -723,20 +739,20 @@ function AppContent() {
   // 保证只点爱心、从未播放的追剧导出时也有全量条目，不再只剩字符串 ID。
   const toggleWatchlist = useCallback(
     (id: string, item?: VideoItem) => {
-      setMyWatchlist((prev) => {
-        const adding = !prev.includes(id);
-        showToast(adding ? t("addedWatchlist") : t("removedWatchlist"));
-        if (adding && item && item.id === id) {
-          setImportedItems((items) => {
-            const byId = new Map(items.map((x: any) => [x.id, x]));
-            byId.set(id, item);
-            return [...byId.values()].slice(-200);
-          });
-        }
-        return adding ? [...prev, id] : prev.filter((x) => x !== id);
-      });
+      const idx = myWatchlist.indexOf(id);
+      const adding = idx < 0;
+      if (adding && item && item.id === id) {
+        setImportedItems((items) => {
+          const byId = new Map(items.map((x: any) => [x.id, x]));
+          byId.set(id, item);
+          return [...byId.values()].slice(-200);
+        });
+      }
+      setMyWatchlist((prev) => (adding ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id)));
+      if (adding) showToast(t("addedWatchlist"));
+      else showToast(t("removedWatchlist"), "info", { label: t("undoAction"), onPress: () => setMyWatchlist((prev) => restoreAt(prev, id, idx, (x) => x)) });
     },
-    [showToast, t],
+    [showToast, t, myWatchlist],
   );
 
   // 播放器历史回调：进度（Player 内已节流）/ 播完标记 / 换集
@@ -853,7 +869,7 @@ function AppContent() {
       setMyWatchlist(sanitizeWatchlistIds(wl).filter((id: string) => !DEMO_IDS.has(id)));
       setAutoPlay(prefs.autoPlay);
       setLoopSingle(prefs.loopSingle);
-      setQuality(prefs.quality);
+      setQuality(normalizeQuality(prefs.quality));
       setSpeed(prefs.speed);
       setSubtitlesOn(prefs.subtitles);
       if (subUrl) setSubtitleUrl(subUrl);
@@ -1145,27 +1161,17 @@ function AppContent() {
   const liveTriedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!ready) return;
-    let cancelled = false;
-    (async () => {
-      for (const s of enabledLiveSources) {
-        if (cancelled) return;
-        if (liveTriedRef.current.has(s.id) || liveChannels[s.id]) continue;
-        liveTriedRef.current.add(s.id);
-        try {
-          const chans = await fetchLiveChannels(s);
-          if (cancelled) return;
-          setLiveChannels((prev) => ({ ...prev, [s.id]: chans }));
-          // 回写频道数与状态（对齐参考版 channelCount/channelState 持久化）
-          setLiveSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, channelCount: chans.length, channelState: "ok" } : x)));
-        } catch {
-          if (cancelled) return;
-          setLiveSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, channelState: "fail" } : x)));
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+    // Q16/H1：并行拉取先到先显；不因 liveSources 变化取消在途请求，两源先后都显示
+    enabledLiveSources.forEach((s) => {
+      if (liveTriedRef.current.has(s.id) || liveChannels[s.id]) return;
+      liveTriedRef.current.add(s.id);
+      fetchLiveChannels(s).then((chans) => {
+        setLiveChannels((prev) => ({ ...prev, [s.id]: chans }));
+        setLiveSources((prev) => prev.map((x) => (x.id === s.id && (x.channelCount !== chans.length || x.channelState !== "ok") ? { ...x, channelCount: chans.length, channelState: "ok" } : x)));
+      }).catch(() => {
+        setLiveSources((prev) => prev.map((x) => (x.id === s.id && x.channelState !== "fail" ? { ...x, channelState: "fail" } : x)));
+      });
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, liveSources]);
   // 直播源行点按播放：优先播该源已解析的第一个频道，否则把源本身当频道
@@ -1416,16 +1422,21 @@ function AppContent() {
     });
   }, []);
   const deleteSearchHistoryItem = useCallback((keyword: string) => {
+    const idx = searchHistory.findIndex((x) => x.keyword === keyword);
+    const removed = searchHistory[idx];
     setSearchHistory((prev) => {
       const next = prev.filter((x) => x.keyword !== keyword);
       void safeSet(K_SEARCH_HISTORY, JSON.stringify(next));
       return next;
     });
-  }, []);
+    if (removed) showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => setSearchHistory((prev) => { const next = restoreAt(prev, removed, idx, (x) => x.keyword.trim().toLowerCase()); void safeSet(K_SEARCH_HISTORY, JSON.stringify(next)); return next; }) });
+  }, [searchHistory, showToast, t]);
   const clearSearchHistory = useCallback(() => {
+    const backup = searchHistory;
     setSearchHistory([]);
     void safeSet(K_SEARCH_HISTORY, "[]");
-  }, []);
+    if (backup.length > 0) showToast(t("searchHistCleared"), "info", { label: t("undoAction"), onPress: () => setSearchHistory((prev) => { const seen = new Set(prev.map((x) => x.keyword.trim().toLowerCase())); const next = [...backup.filter((x) => !seen.has(x.keyword.trim().toLowerCase())), ...prev].slice(0, 50); void safeSet(K_SEARCH_HISTORY, JSON.stringify(next)); return next; }) });
+  }, [searchHistory, showToast, t]);
 
   const openSearch = useCallback(() => {
     invalidateDoubanMatch();
@@ -1454,6 +1465,7 @@ function AppContent() {
   // 安卓返回键分层关闭：播放器 → 详情 → 搜索层 → 设置子页（对齐参考版顺序；抽屉/锁屏由各自守卫先行拦截）
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (backGuardOpen()) return false; // 抽屉/锁屏先关，不依赖注册顺序
       if (activePlayerItem) {
         closePlayer();
         return true;
@@ -1514,7 +1526,7 @@ function AppContent() {
       it.srcCount = srcCounts.get(y3 ? `${t3}|${y3}` : t3) || 1;
     });
     merged.sort((a: any, b: any) => relTier(a.title) - relTier(b.title));
-    setSourceSearchResults(merged.slice(0, 18));
+    setSourceSearchResults(merged);
     setSearchSourceCount(contributing);
   }, []);
 
@@ -1577,7 +1589,7 @@ function AppContent() {
           try {
             const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(q)}`, "", "", Math.min(3000, remain));
             sourceHealthRef.current.set(src.api, { fails: 0, lastMs: Date.now() - t0 });
-            const items = (Array.isArray(d?.list) ? d.list : []).slice(0, 9).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
+            const items = (Array.isArray(d?.list) ? d.list : []).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
             settled.push({ status: "fulfilled", value: items });
           } catch (e) {
             const h = sourceHealthRef.current.get(src.api);
@@ -1631,7 +1643,7 @@ function AppContent() {
   const liveAllChannels = enabledLiveSources.flatMap((s) => {
     const chans = liveChannels[s.id];
     if (chans && chans.length > 0) return chans.map((ch) => ({ ...ch, sourceId: s.id, sourceName: s.name }));
-    return [{ name: s.name, url: s.m3u, tvgId: "", logo: "", group: "", sourceId: s.id, sourceName: s.name }];
+    return []; // M6：0 频道/未拉取不占位
   });
   const liveGroups = ["全部", ...Array.from(new Set(liveAllChannels.map((ch) => (ch.group || "").trim()).filter(Boolean)))];
   const effectiveLiveGroup = liveGroups.includes(liveGroup) ? liveGroup : "全部";
@@ -1785,7 +1797,7 @@ function AppContent() {
           </View>
         ) : null}
 
-        {enabledLiveSources.length > 0 ? (
+        {liveRowChannels.length > 0 ? (
           <View>
             <SectionTitle title={t("secLive")} color={C.red} t={t} actionLabel={t("allChannels")} action={() => switchTab("profile")} />
             {liveGroups.length > 2 ? (
@@ -2147,15 +2159,21 @@ function AppContent() {
   };
 
   // 通知列表：由未看完列表生成（与原型一致：标题+正文两行；第 3 条更新提醒 + 第 1 条继续观看）
-  const noticeList: { item: VideoItem; title: string; body: string }[] = [];
+  const noticeKey = (h: VideoItem) => `${h.id}|${h.currentUpdate || ""}|${h.currentEpisode || 0}`;
+  const noticeList: { item: VideoItem; title: string; body: string; key: string }[] = [];
   if (unfinishedWatching[2]) {
     const h = unfinishedWatching[2];
-    noticeList.push({ item: h, title: h.title, body: h.currentUpdate || "" });
+    noticeList.push({ item: h, title: h.title, body: h.currentUpdate || "", key: noticeKey(h) });
   }
   if (unfinishedWatching[0]) {
     const h = unfinishedWatching[0];
-    noticeList.push({ item: h, title: t("homeContinue"), body: displayTimeLeft(lang, h.timeLeft || "") });
+    noticeList.push({ item: h, title: t("homeContinue"), body: displayTimeLeft(lang, h.timeLeft || ""), key: noticeKey(h) });
   }
+  const markNoticeRead = (keys: string[]) => {
+    const ids = [...new Set([...noticeReadIds, ...keys])].slice(-50);
+    setNoticeReadIds(ids);
+    void safeSet("luna-notice-read", JSON.stringify(ids));
+  };
 
   // 追剧候选池：历史 + 导入影片 + 最新 + 搜索 + 分类 + 豆瓣（按 id 去重）
   const hubPool = (() => {
@@ -2188,8 +2206,8 @@ function AppContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
-  // 底部角标：追剧总数（清单含未知占位行，全部渲染，口径一致）
-  const watchlistRenderCount = myWatchlist.length;
+  // Q6：底部角标=有更新数（fresh 集数 > 历史当前集），无更新不显
+  const watchlistRenderCount = myWatchlist.filter((id) => hasWatchlistUpdate(id, watchHistory, freshPool)).length;
 
   // 恢复出厂：内存状态全部回默认（存储清理由 DataPage 先行执行，声明回到未接受）
   const handleFactoryReset = useCallback(() => {
@@ -2309,9 +2327,6 @@ function AppContent() {
                   <Feather name="x" size={16} color={C.muted} />
                 </Pressable>
               ) : null}
-              <Pressable onPress={() => showToast(t("voiceSearchTodo"))} accessibilityLabel={t("voiceSearch")} style={styles.searchClearX}>
-                <Feather name="mic" size={16} color={C.muted} />
-              </Pressable>
             </View>
           </View>
           {renderSearch()}
@@ -2522,7 +2537,10 @@ function AppContent() {
       </Sheet>
 
       {/* 通知抽屉 */}
-      <Sheet visible={notifyDrawerOpen} title={t("notifyTitle")} closeLabel={t("close")} onClose={() => setNotifyDrawerOpen(false)}>
+      <Sheet visible={notifyDrawerOpen} title={t("notifyTitle")} closeLabel={t("close")} onClose={() => {
+        setNotifyDrawerOpen(false);
+        markNoticeRead(noticeList.map((n) => n.key));
+      }}>
         {noticeList.length === 0 ? (
           <Text style={styles.noticeEmpty}>{t("notifyEmpty")}</Text>
         ) : (
@@ -2532,6 +2550,7 @@ function AppContent() {
               style={styles.noticeRow}
               accessibilityLabel={n.title}
               onPress={() => {
+                markNoticeRead([n.key]);
                 setNotifyDrawerOpen(false);
                 openCmsDetail(n.item);
               }}
@@ -2546,6 +2565,7 @@ function AppContent() {
                   </Text>
                 ) : null}
               </View>
+              {noticeReadIds.includes(n.key) ? <Text style={styles.noticeBody}>{t("noticeRead")}</Text> : null}
               <Feather name="chevron-right" size={16} color={C.muted} />
             </Pressable>
           ))
@@ -2570,6 +2590,11 @@ function AppContent() {
         <View style={[styles.toast, { bottom: insets.bottom + 76 }]}>
           <View style={[styles.toastDot, toastKind === "success" ? styles.toastDotOk : toastKind === "error" ? styles.toastDotErr : styles.toastDotInfo]} />
           <Text style={styles.toastText}>{toast}</Text>
+          {toastAction ? (
+            <Pressable accessibilityLabel={toastAction.label} onPress={() => { toastAction.onPress(); setToast(""); setToastAction(null); }}>
+              <Text style={styles.toastActionText}>{toastAction.label}</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
@@ -2770,6 +2795,8 @@ function CategoryBody({
       numColumns={3}
       columnWrapperStyle={styles.gridRow}
       contentContainerStyle={styles.categoryContent}
+      onEndReached={() => { if (hasMore && !loadingMore) onLoadMore(); }}
+      onEndReachedThreshold={0.5}
       ListHeaderComponent={header}
       ListEmptyComponent={emptyView}
       ListFooterComponent={
@@ -2951,6 +2978,7 @@ const makeStyles = (C: ThemeTokens) =>
     gap: 8,
   },
   toastText: { color: C.toastText, fontSize: 13, flexShrink: 1 },
+  toastActionText: { color: C.purpleBright, fontSize: 14, fontWeight: "700", paddingHorizontal: 8 },
   doubanOpening: {
     position: "absolute",
     top: "45%",

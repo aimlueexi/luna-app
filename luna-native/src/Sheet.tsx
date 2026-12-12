@@ -7,6 +7,11 @@ import { Animated, BackHandler, KeyboardAvoidingView, Modal, PanResponder, Platf
 import { Feather } from "@expo/vector-icons";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
+// 返回栈守卫计数：抽屉/锁屏打开时页面层返回处理让行，不依赖注册顺序（L1）
+let guardCount = 0;
+export const backGuardOpen = () => guardCount > 0;
+export const pushBackGuard = () => { guardCount += 1; return () => { guardCount = Math.max(0, guardCount - 1); }; };
+
 export function Sheet({
   visible,
   title,
@@ -29,11 +34,12 @@ export function Sheet({
   // 抽屉守卫：抽屉打开时安卓返回键先关抽屉，不穿透到页面层
   useEffect(() => {
     if (!visible) return;
+    const release = pushBackGuard();
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
       onClose();
       return true;
     });
-    return () => sub.remove();
+    return () => { release(); sub.remove(); };
   }, [visible, onClose]);
   const pan = useRef(
     PanResponder.create({

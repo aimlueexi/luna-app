@@ -33,6 +33,7 @@ const cmsList = Array.from({ length: 8 }, (_, i) => ({
 }));
 
 const mockFetch = makeFetchMock(async (u) => {
+  if (u.includes("live.example.com")) return { ok: true, status: 200, json: async () => ({}), text: async () => "#EXTM3U\n#EXTINF:-1,频道一\nhttps://live.example.com/1.m3u8\n" };
   if (u.includes("wd=")) {
     const wd = decodeURIComponent(u.split("wd=")[1].split("&")[0]);
     return {
@@ -201,27 +202,26 @@ describe("顶栏 YouTube 式搜索入口", () => {
     expect(u.queryByLabelText("搜索片名、演员或热播剧...")).toBeNull();
   });
 
-  it("点搜索图标进搜索页：返回+搜索框+语音图标；返回回首页", async () => {
+  it("点搜索图标进搜索页：返回+搜索框（语音占位已隐藏）；返回回首页", async () => {
     await seed({});
     const u = await render(<App />);
     await waitFor(() => u.getByLabelText("搜索"));
     await fireEvent.press(u.getByLabelText("搜索"));
     await waitFor(() => u.getByPlaceholderText("搜索片名、演员或热播剧..."));
     u.getByLabelText("返回");
-    u.getByLabelText("语音搜索");
+    expect(u.queryByLabelText("语音搜索")).toBeNull();
     await fireEvent.press(u.getByLabelText("返回"));
     await waitFor(() => u.getByLabelText("搜索"));
     expect(u.queryByPlaceholderText("搜索片名、演员或热播剧...")).toBeNull();
   });
 
-  it("语音图标点击诚实提示待实现（不假装可用）", async () => {
+  it("Q4：语音搜索占位入口已隐藏", async () => {
     await seed({});
     const u = await render(<App />);
     await waitFor(() => u.getByLabelText("搜索"));
     await fireEvent.press(u.getByLabelText("搜索"));
-    await waitFor(() => u.getByLabelText("语音搜索"));
-    await fireEvent.press(u.getByLabelText("语音搜索"));
-    await waitFor(() => expect(u.queryByText(/待实现/)).not.toBeNull());
+    await waitFor(() => u.getByPlaceholderText("搜索片名、演员或热播剧..."));
+    expect(u.queryByLabelText("语音搜索")).toBeNull();
   });
 });
 

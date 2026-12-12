@@ -203,22 +203,21 @@ describe("追剧角标", () => {
     expect(tabTexts(u, "watchlist")).toEqual(["追剧"]);
   });
 
-  it("3 条显示角标 3", async () => {
+  it("Q6：3 条无更新不显示角标（角标=更新数非总数）", async () => {
     const u = await renderApp({ watchlist: ["w1", "w2", "w3"] });
-    await waitFor(() => expect(tabTexts(u, "watchlist")).toContain("3"));
+    await waitFor(() => expect(tabTexts(u, "watchlist")).toEqual(["追剧"]));
   });
 
-  it("边界：99 条显示 99，100 条显示 99+", async () => {
+  it("边界：99 条无更新不显示角标", async () => {
     const ids99 = Array.from({ length: 99 }, (_, i) => `w${i}`);
     const u = await renderApp({ watchlist: ids99 });
-    await waitFor(() => expect(tabTexts(u, "watchlist")).toContain("99"));
-    expect(tabTexts(u, "watchlist")).not.toContain("99+");
+    await waitFor(() => expect(tabTexts(u, "watchlist")).toEqual(["追剧"]));
   });
 
-  it("边界：100 条显示 99+", async () => {
+  it("边界：100 条无更新不显示角标", async () => {
     const ids100 = Array.from({ length: 100 }, (_, i) => `w${i}`);
     const u = await renderApp({ watchlist: ids100 });
-    await waitFor(() => expect(tabTexts(u, "watchlist")).toContain("99+"));
+    await waitFor(() => expect(tabTexts(u, "watchlist")).toEqual(["追剧"]));
   });
 });
 

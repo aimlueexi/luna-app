@@ -28,6 +28,38 @@ export type LiveSource = {
 export type LiveChannel = { name: string; url: string; tvgId: string; logo: string; group: string };
 export type VideoItem = { id: string; title: string; poster: string; [k: string]: any };
 
+// 去重键统一：URL 去尾斜杠/主机小写/默认端口，导入各段共用，重复导入不翻倍
+export function normalizeUrlKey(raw: any): string {
+  if (typeof raw !== "string") return "";
+  let u = raw.trim();
+  if (!u) return "";
+  if (!/^https?:\/\//i.test(u) && /^[\w-]+(\.[\w-]+)+(:\d+)?(\/\S*)?$/.test(u)) u = "https://" + u;
+  try {
+    const x = new URL(u);
+    const port = x.port && !((x.protocol === "http:" && x.port === "80") || (x.protocol === "https:" && x.port === "443")) ? `:${x.port}` : "";
+    return `${x.protocol}//${x.hostname.toLowerCase()}${port}${x.pathname.replace(/\/+$/, "")}${x.search}`;
+  } catch { return u.replace(/\/+$/, "").toLowerCase(); }
+}
+export const isHttpUrl = (raw: any): boolean => typeof raw === "string" && /^https?:\/\/\S+$/i.test(raw.trim());
+// 画质白名单：非法存量/导入值一律 AUTO，不误落 360P
+export const QUALITY_TIERS = ["AUTO", "1080P", "720P", "480P", "360P"] as const;
+export const normalizeQuality = (q: any): string => (QUALITY_TIERS as readonly string[]).includes(q) ? q : "AUTO";
+export const qualityTierHeight = (q: any): number => { const n = normalizeQuality(q); return n === "1080P" ? 1080 : n === "720P" ? 720 : n === "480P" ? 480 : n === "360P" ? 360 : 0; };
+// 追剧更新派生共用（角标与 Hub 同口径）：只认 fresh 池集数 > 历史当前集
+export function watchlistUpdateEpisode(id: string, freshPool: any[]): number {
+  const fresh = (freshPool || []).find((i: any) => i && i.id === id);
+  return parseInt((((fresh && fresh.currentUpdate) || "").match(/第(\d+)集/) || [])[1] || "0", 10);
+}
+export function hasWatchlistUpdate(id: string, history: any[], freshPool: any[]): boolean {
+  const hist = (history || []).find((i: any) => i && i.id === id);
+  return !!hist && watchlistUpdateEpisode(id, freshPool) > (hist.currentEpisode || 0);
+}
+// 撤销恢复：原位置插入，合并现有（不覆盖撤销期间新增）
+export function restoreAt<T>(prev: T[], item: T, index: number, key: (x: T) => string): T[] {
+  if (prev.some((x) => key(x) === key(item))) return prev;
+  const at = Math.max(0, Math.min(index, prev.length));
+  return [...prev.slice(0, at), item, ...prev.slice(at)];
+}
 export function parseImportJson(text: string): any {
   const t = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   return JSON.parse(t);
@@ -68,8 +100,9 @@ export function extractVideoSources(parsed: any): Array<{ name: string; api: str
   };
   const push = (name: string, api: string, enabled: boolean, extra?: { isDefault?: boolean; isAdult?: boolean; detailUrl?: string }) => {
     const n = normalizeApi(api);
-    if (!n || seen.has(n)) return;
-    seen.add(n);
+    const k = normalizeUrlKey(n);
+    if (!n || seen.has(k)) return;
+    seen.add(k);
     out.push({ name: name || n, api: n, enabled, isDefault: extra?.isDefault === true, isAdult: extra?.isAdult === true, detailUrl: typeof extra?.detailUrl === "string" ? extra.detailUrl : "" });
   };
   const readDetailUrl = (it: any): string => {
@@ -409,6 +442,7 @@ export function enrichCmsVod(item: any, detail: any): any {
 export function importedVideoId(raw: any): string {
   const base = String(raw || "").trim().split("::")[0].trim();
   if (/^\d+$/.test(base)) return `cms-${base}`;
+  if (/^(cms-|douban-|imported-)/.test(base)) return base;
   return base ? `imported-${base}` : "";
 }
 export function mapImportedVideo(v: any): any | null {
@@ -416,6 +450,8 @@ export function mapImportedVideo(v: any): any | null {
   const id = importedVideoId(v.id);
   if (!id) return null;
   const eps = parseCmsPlayUrl(typeof v.vodPlayUrl === "string" ? v.vodPlayUrl : "");
+  const keptUrls = Array.isArray(v.episodeUrls) ? v.episodeUrls.filter((u: any) => typeof u === "string" && u) : [];
+  const keptNames = Array.isArray(v.episodeNames) ? v.episodeNames.filter((u: any) => typeof u === "string") : [];
   const title = v.title.trim();
   const epFromTitle = title.match(/第(\d+)集$/);
   const epFromId = String(v.id || "").match(/::episode::(\d+)$/);
@@ -425,19 +461,22 @@ export function mapImportedVideo(v: any): any | null {
     id,
     title: epFromTitle ? title.slice(0, epFromTitle.index).trim() : title,
     poster: validPosterUrl(v.poster),
-    category: typeof v.typeName === "string" && v.typeName.trim() ? v.typeName.trim() : "影视",
-    rating: "",
+    category: typeof v.category === "string" && v.category.trim() ? v.category.trim() : typeof v.typeName === "string" && v.typeName.trim() ? v.typeName.trim() : "影视",
+    rating: v.rating != null ? String(v.rating) : "",
     year: v.year ? String(v.year) : "",
-    currentUpdate: typeof v.remarks === "string" ? v.remarks.trim() : "",
+    currentUpdate: typeof v.currentUpdate === "string" ? v.currentUpdate : typeof v.remarks === "string" ? v.remarks.trim() : "",
     description: typeof v.description === "string" ? v.description.replace(/<[^>]+>/g, "").trim() : "",
-    genre: [],
-    cast: typeof v.actor === "string" && v.actor ? v.actor.split(",").filter(Boolean).slice(0, 8) : [],
+    genre: Array.isArray(v.genre) ? v.genre.filter((x: any) => typeof x === "string") : [],
+    cast: Array.isArray(v.cast) ? v.cast.filter((x: any) => typeof x === "string").slice(0, 8) : typeof v.actor === "string" && v.actor ? v.actor.split(/[,，、]/).map((x: string) => x.trim()).filter(Boolean).slice(0, 8) : [],
     director: typeof v.director === "string" ? v.director : "",
-    episodes: eps.length > 0 ? eps.length : 1,
-    currentEpisode,
-    episodeUrls: eps.map((e) => e.url),
-    episodeNames: eps.map((e) => e.name),
-    videoUrl: eps.length > 0 ? eps[0].url : typeof v.url === "string" ? v.url : "",
+    area: typeof v.area === "string" ? v.area : "",
+    lang: typeof v.lang === "string" ? v.lang : "",
+    episodes: eps.length > 0 ? eps.length : keptUrls.length > 0 ? keptUrls.length : typeof v.episodes === "number" && v.episodes > 0 ? v.episodes : 1,
+    currentEpisode: typeof v.currentEpisode === "number" && v.currentEpisode > 0 ? v.currentEpisode : currentEpisode,
+    episodeUrls: eps.length > 0 ? eps.map((e) => e.url) : keptUrls,
+    episodeNames: eps.length > 0 ? eps.map((e) => e.name) : keptNames,
+    videoUrl: eps.length > 0 ? eps[0].url : typeof v.videoUrl === "string" && v.videoUrl ? v.videoUrl : typeof v.url === "string" ? v.url : "",
+    cmsId: v.cmsId, cmsSourceApi: v.cmsSourceApi, cmsSourceName: v.cmsSourceName, cmsDetailUrl: v.cmsDetailUrl,
   };
 }
 export function mapDoubanSubject(s: any, displayType: "movie" | "tv" = "movie"): any {
@@ -472,8 +511,9 @@ export function extractTvboxSources(parsed: any): { video: Array<{ name: string;
   const seenLive = new Set<string>();
   const pushLive = (name: string, url: string, epg: string, enabled: boolean) => {
     const m3u = typeof url === "string" ? url.trim() : "";
-    if (!m3u || !/^https?:\/\//i.test(m3u) || seenLive.has(m3u)) return;
-    seenLive.add(m3u);
+    const k = normalizeUrlKey(m3u);
+    if (!m3u || !/^https?:\/\//i.test(m3u) || seenLive.has(k)) return;
+    seenLive.add(k);
     live.push({ name: name && name.trim() ? name.trim() : m3u, m3u, epg: typeof epg === "string" ? epg.trim() : "", enabled });
   };
   if (parsed && typeof parsed === "object") {
@@ -691,12 +731,12 @@ export function parseVttCues(vtt: string): SubtitleCue[] {
 
 // 取一个直播订阅并解析频道：返回频道数组（单路媒体清单时返回源本身一个频道）；读不到抛错
 export async function fetchLiveChannels(s: LiveSource): Promise<LiveChannel[]> {
-  const res = await fetchWithTimeout(proxyFetchUrl(s.m3u, currentGeneralProxy));
+  const res = await fetchWithTimeout(proxyFetchUrl(s.m3u, currentGeneralProxy), undefined, 3000);
   if (!res.ok) throw new Error("HTTP " + res.status);
   const parsed = parseM3u(await res.text());
   // 台标常是相对路径/协议相对/http，按订阅地址补全归一，垃圾值丢弃
   const channels = parsed.map((ch) => ({ ...ch, logo: validPosterUrl(ch.logo, s.m3u) }));
-  return channels.length > 0 ? channels : [{ name: s.name, url: s.m3u, tvgId: "", logo: "", group: "" }];
+  return channels;
 }
 
 // QoS 统计（key: luna-qos-stats）：会话数、首帧启动耗时、缓冲次数/时长、错误数
