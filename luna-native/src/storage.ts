@@ -9,6 +9,7 @@ import type { LiveSource, VideoItem, VideoSource } from "./data";
 // ---------------------------------------------------------------------------
 export const K_ACCESS_LOCK = "luna-access-lock";
 export const K_CMS_CLASSES = "luna-cms-classes";
+export const K_LATEST_CACHE = "luna-latest-cache";
 export const K_AUTO_SKIP = "luna-auto-skip-segments";
 export const K_DISCLAIMER = "luna-disclaimer-accepted";
 export const K_DOUBAN_DISPLAY_TYPE = "luna-douban-display-type";

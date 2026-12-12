@@ -207,29 +207,54 @@ export function getGeneralProxyBase(): string {
 export function getHlsProxyBase(): string {
   return currentHlsProxy;
 }
-// CMS/豆瓣/搜索单请求超时（阶段8：串行多源时另有总 deadline 约束，见 fetchSourceLatest/fetchCmsDetail）
-export const TIMEOUT_CMS = 3000;
+// 超时分级（真机实测：暴风单请求约 3 秒、真机网络+大响应解析更慢，3 秒误杀整链）：
+// 搜索/详情单请求 8 秒，列表（最新/分类）单请求 10 秒；总 deadline 不得砍回旧值。
+export const TIMEOUT_SEARCH = 8000;
+export const TIMEOUT_DETAIL = 8000;
+export const TIMEOUT_LIST = 10000;
+export const TIMEOUT_CMS = TIMEOUT_SEARCH;
 // 请求超时：第三方源站挂死时 8 秒 abort，避免列表无限 loading；离线时快速失败
 export async function fetchWithTimeout(url: string, init?: any, ms = 8000): Promise<any> {
   if (typeof fetch !== "function") throw new Error("fetch 不可用");
   if (typeof AbortController === "undefined") return fetch(url, init);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
+  const ext = init?.signal;
+  const onAbort = () => ctrl.abort();
+  if (ext?.aborted) ctrl.abort();
+  else ext?.addEventListener?.("abort", onAbort);
   try {
     return await fetch(url, { ...(init || {}), signal: ctrl.signal });
   } finally {
     clearTimeout(timer);
+    ext?.removeEventListener?.("abort", onAbort);
   }
 }
-export async function fetchJson(rawUrl: string, authToken = "", timeoutMs?: number): Promise<any> {
+export async function fetchJson(rawUrl: string, authToken = "", timeoutMs?: number, signal?: any): Promise<any> {
   if (typeof fetch !== "function") throw new Error("fetch 不可用");
-  const res = await fetchWithTimeout(rawUrl, authToken ? { headers: { Authorization: "Bearer " + authToken } } : undefined, timeoutMs);
-  if (!res.ok) throw new Error("HTTP " + res.status);
-  return res.json();
+  const ms = timeoutMs ?? 8000;
+  if (typeof AbortController === "undefined") {
+    const res0 = await fetch(rawUrl, authToken ? { headers: { Authorization: "Bearer " + authToken } } : undefined);
+    if (!res0.ok) throw new Error("HTTP " + res0.status);
+    return res0.json();
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  const onAbort = () => ctrl.abort();
+  if (signal?.aborted) ctrl.abort();
+  else signal?.addEventListener?.("abort", onAbort);
+  try {
+    const res = await fetch(rawUrl, { ...(authToken ? { headers: { Authorization: "Bearer " + authToken } } : {}), signal: ctrl.signal });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return await res.json(); // 定时器保持到响应体消费完，慢 body 同样受超时约束
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener?.("abort", onAbort);
+  }
 }
 // 经通用代理转发（proxyBase 为空时用 App 注入的当前通用代理；都为空则直连）
-export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToken = "", timeoutMs?: number): Promise<any> {
-  return fetchJson(proxyFetchUrl(rawUrl, proxyBase || currentGeneralProxy), authToken, timeoutMs);
+export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToken = "", timeoutMs?: number, signal?: any): Promise<any> {
+  return fetchJson(proxyFetchUrl(rawUrl, proxyBase || currentGeneralProxy), authToken, timeoutMs, signal);
 }
 // 旧记录里的剩余时间“--”占位在显示时替换为“刚刚开始”
 export const displayTimeLeft = (lang: LangCode, t: string) => (t && t.includes("--") ? tr(lang, "justStarted") : t);
@@ -572,51 +597,107 @@ export function getDataSource(
   return orderSourcesForData(pool)[0] || null;
 }
 
+export type SourceFailure = { id: string; name: string; api: string; reason: string; code: "timeout" | "http" | "empty" | "conn"; httpStatus?: number; idx: number };
 export type SourceLatestResult = {
   items: VideoItem[];
   classes: any[];
   source: VideoSource | null;
   fellBack: boolean;
+  failures: SourceFailure[];
 };
 
-// 最新上映：默认源优先取数，失败/空时自动降级到下一个启用源（单源失效兜底）
+// 逐源失败原因分类：abort/超时、HTTP 状态、空列表、其余连接失败
+export function sourceFailureReason(e: any): string {
+  if (!e) return "暂无数据";
+  if (e.name === "AbortError" || /abort|timeout/i.test(String(e.message || ""))) return "超时";
+  const m = String(e.message || "").match(/HTTP\s*(\d+)/);
+  if (m) return `HTTP ${m[1]}`;
+  return "连接失败";
+}
+
+// 最新上映：多源竞速首成功（并发 4）；默认源 1.2 秒优先窗口防快源抢占全局数据源，
+// 测试源有常规源时不参与竞速；videolist 非空即胜出不等 ac=list；胜出 abort 其余。
 export async function fetchSourceLatest(
   videoSources: VideoSource[],
   adultFilter: boolean,
   hideAdultSource: boolean,
 ): Promise<SourceLatestResult> {
-  const pool = videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult));
-  const ordered = orderSourcesForData(pool);
-  // 总 deadline 6 秒：逐源降级不能无限串行拖长首屏；每源两请求并行、各自超时取 min(3000, 剩余)
-  const deadline = Date.now() + 6000;
-  for (let idx = 0; idx < ordered.length; idx++) {
-    const remain = deadline - Date.now();
-    if (remain <= 0) break;
-    const timeoutMs = Math.min(TIMEOUT_CMS, remain);
-    const src = ordered[idx];
-    try {
-      // 条目走 ac=videolist（多数源 ac=list 不带 vod_pic 海报字段），分类表走 ac=list（videolist 不带 class）；
-      // 并行取、互不拖累：videolist 失败/空时回落 list 条目，list 失败时分类表为空
-      const base = `${src.api.replace(/\/+$/, "")}/`;
-      const [dv, dl] = await Promise.all([
-        fetchJsonViaProxy(`${base}?ac=videolist`, "", "", timeoutMs).catch(() => null),
-        fetchJsonViaProxy(`${base}?ac=list`, "", "", timeoutMs).catch(() => null),
-      ]);
-      const listV = Array.isArray(dv?.list) ? dv.list : [];
-      const listL = Array.isArray(dl?.list) ? dl.list : [];
-      const list = listV.length > 0 ? listV : listL;
-      if (list.length === 0) continue;
-      return {
-        items: list.slice(0, 12).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")),
-        classes: Array.isArray(dl?.class) ? dl.class : [],
-        source: src,
-        fellBack: idx > 0,
-      };
-    } catch {
-      // 下一个源
-    }
-  }
-  return { items: [], classes: [], source: null, fellBack: false };
+  const pool0 = videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult));
+  const nonTest = pool0.filter((x) => !isTestSource(x));
+  const ordered = orderSourcesForData(nonTest.length > 0 ? nonTest : pool0);
+  const failures: SourceFailure[] = [];
+  if (ordered.length === 0) return { items: [], classes: [], source: null, fellBack: false, failures };
+  return new Promise<SourceLatestResult>((resolve) => {
+    let done = false;
+    let settled = 0;
+    let cursor = 0;
+    let defaultSettled = ordered[0].isDefault ? false : true;
+    let pendingWinner: SourceLatestResult | null = null;
+    let graceTimer: any = null;
+    const ctrls = new Set<AbortController>();
+    const finish = (r: SourceLatestResult) => {
+      if (done) return;
+      done = true;
+      if (graceTimer) clearTimeout(graceTimer);
+      ctrls.forEach((c) => { try { c.abort(); } catch {} });
+      failures.sort((a, b) => a.idx - b.idx);
+      resolve({ ...r, failures });
+    };
+    const win = (r: SourceLatestResult, idx: number) => {
+      if (done) return;
+      if (idx > 0 && !defaultSettled && !pendingWinner) {
+        pendingWinner = r;
+        graceTimer = setTimeout(() => { if (pendingWinner) finish(pendingWinner); }, 1200);
+        return;
+      }
+      finish(r);
+    };
+    const worker = async () => {
+      while (cursor < ordered.length && !done) {
+        const idx = cursor++;
+        const src = ordered[idx];
+        const base = `${src.api.replace(/\/+$/, "")}/`;
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        if (ctrl) ctrls.add(ctrl);
+        let dv: any = null, dl: any = null, errV: any = null, errL: any = null;
+        const pV = fetchJsonViaProxy(`${base}?ac=videolist`, "", "", TIMEOUT_LIST, ctrl?.signal).then((d) => { dv = d; }).catch((e) => { errV = e; });
+        const pL = fetchJsonViaProxy(`${base}?ac=list`, "", "", TIMEOUT_LIST, ctrl?.signal).then((d) => { dl = d; }).catch((e) => { errL = e; });
+        await pV;
+        const listV0 = Array.isArray(dv?.list) ? dv.list : [];
+        if (listV0.length === 0) await pL; // videolist 非空即胜出，分类表不等
+        if (ctrl) ctrls.delete(ctrl);
+        settled += 1;
+        if (idx === 0) {
+          defaultSettled = true;
+          if (pendingWinner && listV0.length === 0 && !(Array.isArray(dl?.list) && dl.list.length > 0)) {
+            finish(pendingWinner);
+            return;
+          }
+        }
+        if (done) return;
+        const listL = Array.isArray(dl?.list) ? dl.list : [];
+        const list = listV0.length > 0 ? listV0 : listL;
+        if (list.length > 0) {
+          win({
+            items: list.slice(0, 12).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")),
+            classes: Array.isArray(dl?.class) ? dl.class : [],
+            source: src,
+            fellBack: idx > 0,
+            failures,
+          }, idx);
+          return;
+        }
+        const err = errV || errL;
+        const reason = err ? sourceFailureReason(err) : "暂无数据";
+        const code = !err ? "empty" : reason === "超时" ? "timeout" : reason.startsWith("HTTP") ? "http" : "conn";
+        failures.push({ id: src.id, name: src.name, api: src.api, reason, code: code as any, httpStatus: code === "http" ? Number(reason.replace(/\D/g, "")) : undefined, idx });
+        if (settled >= ordered.length && !pendingWinner) finish({ items: [], classes: [], source: null, fellBack: false, failures });
+        else if (settled >= ordered.length && pendingWinner) finish(pendingWinner);
+      }
+    };
+    const n = Math.min(4, ordered.length);
+    for (let i = 0; i < n; i++) void worker();
+  });
 }
 
 // 豆瓣热门推荐：按展示类型 + 标签向豆瓣接口取数
@@ -637,13 +718,13 @@ export async function fetchDouban(
 }
 
 // 取 CMS 详情（集数/播放地址）：先 ac=videolist&ids=，无结果时回落 ac=detail&ids=（两种都是苹果 CMS 标准）。
-// 两腿共享总预算 totalMs（默认 4 秒）：第一腿最多 TIMEOUT_CMS，第二腿用剩余预算（至少 1 秒兜底）。
-export async function fetchCmsDetail(item: any, totalMs = 4000): Promise<any | null> {
+// 两腿共享总预算 totalMs（默认 16 秒）：第一腿最多 TIMEOUT_DETAIL(8 秒)，第二腿用剩余预算。
+export async function fetchCmsDetail(item: any, totalMs = 16000): Promise<any | null> {
   const base = `${(item.cmsDetailUrl || item.cmsSourceApi).replace(/\/+$/, "")}/`;
   const id = encodeURIComponent(item.cmsId);
   const t0 = Date.now();
   try {
-    const d = await fetchJsonViaProxy(`${base}?ac=videolist&ids=${id}`, "", "", Math.min(TIMEOUT_CMS, totalMs));
+    const d = await fetchJsonViaProxy(`${base}?ac=videolist&ids=${id}`, "", "", Math.min(TIMEOUT_DETAIL, totalMs));
     const v = Array.isArray(d?.list) && d.list[0];
     if (v) return v;
   } catch {
@@ -654,25 +735,25 @@ export async function fetchCmsDetail(item: any, totalMs = 4000): Promise<any | n
   return (Array.isArray(d2?.list) && d2.list[0]) || null;
 }
 
-// 字符串追剧 ID 补条目：对缺条目的 cms-<数字> ID 依次在各启用源按 ids 查详情
-// （默认/常规源优先，任一命中即止）。各源 ID 命名空间独立，默认源优先降低误配。
+// 字符串追剧 ID 补条目：CMS ID 各源命名空间独立，只查主源（默认/首个常规）防同 ID 误配；
+// ID 间并发 4，单 ID 总预算 8 秒。
 export async function resolveWatchlistItems(ids: string[], sources: VideoSource[]): Promise<any[]> {
   const ordered = orderSourcesForData(sources.filter((x) => x.enabled && !x.isAdult));
+  const primary = ordered[0];
+  if (!primary) return [];
+  const valid = ids.filter((id) => /^cms-\d+$/.test(id)).slice(0, 50);
   const out: any[] = [];
-  for (const id of ids.slice(0, 50)) {
-    if (!/^cms-\d+$/.test(id)) continue;
-    for (const ds of ordered) {
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < valid.length) {
+      const id = valid[cursor++];
       try {
-        const v = await fetchCmsDetail({ cmsSourceApi: ds.api, cmsDetailUrl: ds.detailUrl || "", cmsId: id.slice(4) });
-        if (v && v.vod_name) {
-          out.push(mapCmsVod(v, ds.name, ds.api, ds.detailUrl || ""));
-          break;
-        }
-      } catch {
-        /* 该源查不到，试下一个 */
-      }
+        const v = await fetchCmsDetail({ cmsSourceApi: primary.api, cmsDetailUrl: primary.detailUrl || "", cmsId: id.slice(4) }, TIMEOUT_DETAIL);
+        if (v && v.vod_name) out.push(mapCmsVod(v, primary.name, primary.api, primary.detailUrl || ""));
+      } catch { /* 主源查不到保持未知，不拿别源同 ID 冒充 */ }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, valid.length) }, () => worker()));
   return out;
 }
 

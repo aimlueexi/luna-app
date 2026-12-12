@@ -144,6 +144,8 @@ describe("追剧页布局优化（概览卡/双列卡/统一续播钮）", () =>
     expect(queryByLabelText("1 追剧")).toBeNull();
     expect(queryByLabelText("1 历史")).toBeNull();
     expect(queryByLabelText("1 继续看")).toBeNull();
+    // Lu 要求去掉「去首页发现更多」入口（追剧 ≤2 部时原会显示）
+    expect(queryByLabelText("去首页发现更多")).toBeNull();
     getByText("共 1 部");
     await fireEvent.press(getByLabelText("历史"));
     await waitFor(() => getByText("观看历史"));

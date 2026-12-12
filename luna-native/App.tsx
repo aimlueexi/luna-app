@@ -27,6 +27,9 @@ import {
   DEFAULT_DOUBAN_TV_TAGS,
   DEFAULT_GENERAL_PROXY,
   QOS_ZERO,
+  TIMEOUT_LIST,
+  TIMEOUT_SEARCH,
+  type SourceFailure,
   displayTimeLeft,
   enrichCmsVod,
   fetchCmsDetail,
@@ -88,6 +91,7 @@ import {
   K_LIVE_FAVORITES,
   K_LIVE_RECENT,
   K_LIVE_SOURCES,
+  K_LATEST_CACHE,
   K_NETWORK_PROXY,
   K_PLAYBACK_SETTINGS,
   K_QOS_ENABLED,
@@ -248,6 +252,7 @@ function AppContent() {
   const { width: windowWidth } = useWindowDimensions();
   const continueCardWidth = Math.round(windowWidth * 0.85);
   const [tab, setTab] = useState<TabId>("home");
+  const [hubTab, setHubTab] = useState<"watchlist" | "continue" | "history">("watchlist");
   const [langSetting, setLangSetting] = useState<LangSetting>("system");
   const lang: LangCode = resolveLang(langSetting);
   const t = useCallback((key: string) => tr(lang, key), [lang]);
@@ -305,6 +310,13 @@ function AppContent() {
     return (ha?.lastMs ?? 1500) - (hb?.lastMs ?? 1500);
   }), []);
   const preloadedSearchRef = useRef<{ query: string; settled: PromiseSettledResult<any[]>[]; at: number; poolKey: string } | null>(null);
+  // 搜索键盘：IME 返回只发 keyboardDidHide；程序主动收键盘先置抑制标记防误关搜索页
+  const searchKeyboardVisibleRef = useRef(false);
+  const suppressKeyboardHideRef = useRef(0);
+  const dismissKeyboardProgrammatic = useCallback(() => {
+    if (searchKeyboardVisibleRef.current) suppressKeyboardHideRef.current = Date.now();
+    Keyboard.dismiss();
+  }, []);
   const [selectedEpisode, setSelectedEpisode] = useState(1);
   // 切源续播位置覆盖：自动/手动切源时带当前进度，新源条目 id 不同、历史里查不到
   const [resumeOverride, setResumeOverride] = useState<{ itemId: string; ep: number; seconds: number } | null>(null);
@@ -408,7 +420,7 @@ function AppContent() {
   // 找不到才落到搜索页；其余条目直接开详情
   const openItem = useCallback(
     (item: VideoItem) => {
-      Keyboard.dismiss();
+      dismissKeyboardProgrammatic();
       if (String(item.id || "").startsWith("douban-")) {
         if (doubanOpeningRef.current) return;
         const pool = videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult));
@@ -427,12 +439,12 @@ function AppContent() {
         (async () => {
           // 并发 4 先到先得：精确/规范化精确命中立即直达详情，不等慢源；
           // 包含候选收集后按源优先级+标题长度差排序（年份不一致排除），全部查完才用。
-          // 单源超时 3 秒；代次被导航作废后迟到结果全部丢弃。
+          // 单源超时 8 秒；代次被导航作废后迟到结果全部丢弃。
           const settled: PromiseSettledResult<any[]>[] = [];
           const contains: Array<{ hit: any; src: VideoSource; srcIdx: number; lenDiff: number }> = [];
           let done = false;
           let cursor = 0;
-          const deadline = Date.now() + 6000;
+          const deadline = Date.now() + Math.ceil(ordered.length / 4) * TIMEOUT_SEARCH;
           const finish = () => {
             if (!isCurrent()) return;
             doubanOpeningRef.current = false;
@@ -448,7 +460,7 @@ function AppContent() {
                   `${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(item.title)}`,
                   "",
                   "",
-                  Math.min(3000, Math.max(500, deadline - Date.now())),
+                  TIMEOUT_SEARCH,
                 );
                 if (!isCurrent() || done) return;
                 const list = Array.isArray(d?.list) ? d.list : [];
@@ -513,7 +525,7 @@ function AppContent() {
   const openCmsDetail = useCallback((item: VideoItem) => {
     invalidateDoubanMatch();
     invalidateSourceSwitch();
-    Keyboard.dismiss();
+    dismissKeyboardProgrammatic();
     setActiveDetailItem(item);
     if (!item.cmsId || !item.cmsSourceApi || typeof fetch !== "function") return;
     setDetailLoadingId(item.id);
@@ -545,7 +557,7 @@ function AppContent() {
       }
       const gen = ++sourceSwitchGenRef.current;
       setSourceSwitching(true);
-      fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`, "", "", 3000)
+      fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`, "", "", TIMEOUT_SEARCH)
         .then((d) => {
           if (gen !== sourceSwitchGenRef.current) return;
           setSourceSwitching(false);
@@ -570,7 +582,7 @@ function AppContent() {
   const launchPlayer = useCallback(
     (item: VideoItem, episodeNum = 1, resumeSeconds = 0) => {
       invalidateSourceSwitch();
-      Keyboard.dismiss();
+      dismissKeyboardProgrammatic();
       // 无播放地址不开播放器：提示后直接返回
       const urls = (item && item.episodeUrls) || [];
       if (!((item && item.videoUrl) || urls[episodeNum - 1])) {
@@ -714,7 +726,7 @@ function AppContent() {
       }
       const gen = ++sourceSwitchGenRef.current;
       setSourceSwitching(true);
-      fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`, "", "", 3000)
+      fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`, "", "", TIMEOUT_SEARCH)
         .then((d) => {
           if (gen !== sourceSwitchGenRef.current) return;
           const list = Array.isArray(d?.list) ? d.list : [];
@@ -1071,6 +1083,8 @@ function AppContent() {
   const [sourceLatest, setSourceLatest] = useState<VideoItem[]>([]);
   const [sourceLatestState, setSourceLatestState] = useState<"idle" | "loading" | "ok" | "fail">("idle");
   const [latestRetryNonce, setLatestRetryNonce] = useState(0);
+  const [latestFailures, setLatestFailures] = useState<SourceFailure[]>([]);
+  const latestCacheRef = useRef<VideoItem[]>([]);
   const [activeDataSourceId, setActiveDataSourceId] = useState<string | null>(null);
   const [cmsClasses, setCmsClasses] = useState<any[]>([]);
   // 分类表所属源 api：与当前数据源不一致视为无表，补取刷新（不拿别源的表套当前源）
@@ -1087,10 +1101,39 @@ function AppContent() {
     if (!ready) return;
     let cancelled = false;
     setSourceLatestState("loading");
+    const poolKey = videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult)).map((x) => `${x.id}|${x.api}`).sort().join(",") + `|${adultFilter}|${hideAdultSource}`;
+    let freshResolved = false;
+    // 缓存兜底：绑定源池指纹+过滤状态、24h TTL、条目净化；新数据先到则缓存不覆盖
+    void getItem(K_LATEST_CACHE).then((raw) => {
+      if (cancelled || freshResolved || !raw) return;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed?.poolKey !== poolKey || !parsed?.savedAt || Date.now() - parsed.savedAt > 24 * 3600 * 1000) return;
+        const poolApis = new Set(videoSources.filter((x) => x.enabled).map((x) => x.api));
+        const items = (Array.isArray(parsed?.items) ? parsed.items : []).filter((i: any) =>
+          i && typeof i.id === "string" && typeof i.title === "string" && i.title &&
+          (!i.cmsSourceApi || poolApis.has(i.cmsSourceApi)),
+        ).map((i: any) => ({ ...i, poster: typeof i.poster === "string" && /^https?:\/\//.test(i.poster) ? i.poster : "" }));
+        if (items.length > 0 && !freshResolved) {
+          latestCacheRef.current = items;
+          setSourceLatest((prev) => (prev.length > 0 ? prev : items));
+        }
+      } catch { /* 坏缓存忽略 */ }
+    });
     fetchSourceLatest(videoSources, adultFilter, hideAdultSource)
       .then((r) => {
         if (cancelled) return;
-        setSourceLatest(r.items);
+        freshResolved = true;
+        if (r.items.length > 0) {
+          setSourceLatest(r.items);
+          latestCacheRef.current = r.items;
+          setLatestFailures([]);
+          void safeSet(K_LATEST_CACHE, JSON.stringify({ items: r.items, savedAt: Date.now(), poolKey }));
+        } else {
+          setLatestFailures(r.failures || []);
+          if (latestCacheRef.current.length > 0) setSourceLatest(latestCacheRef.current);
+          else setSourceLatest([]);
+        }
         // ac=list 失败致分类表为空时回落该源未过期缓存表，不让分类页只剩固定签
         const freshClasses = sanitizeCmsClasses(r.classes);
         const cachedClasses = r.source ? freshCachedClasses(cmsClassesCacheRef.current[r.source.api]) : [];
@@ -1099,7 +1142,7 @@ function AppContent() {
         setCmsClassesApi(r.source && effectiveClasses.length > 0 ? r.source.api : null);
         if (r.source && freshClasses.length > 0) persistCmsClasses(r.source.api, freshClasses);
         setActiveDataSourceId(r.source ? r.source.id : null);
-        setSourceLatestState(r.items.length > 0 ? "ok" : "fail");
+        setSourceLatestState(r.items.length > 0 || latestCacheRef.current.length > 0 ? "ok" : "fail");
         if (r.fellBack && r.source) showToast(tf("srcFallback", { v0: r.source.name }));
       })
       .catch(() => {
@@ -1209,13 +1252,13 @@ function AppContent() {
   const fetchCategoryPage = useCallback(
     async (src: VideoSource, cat: string, pg: number, onPartial?: (d: any) => void, isCurrent?: () => boolean): Promise<any> => {
       const base = `${src.api.replace(/\/+$/, "")}/`;
-      if (cat === "全部") return fetchJsonViaProxy(`${base}?ac=videolist&pg=${pg}`, "", "", 3000); // videolist 带 vod_pic，list 多数源不带海报
+      if (cat === "全部") return fetchJsonViaProxy(`${base}?ac=videolist&pg=${pg}`, "", "", TIMEOUT_LIST); // videolist 带 vod_pic，list 多数源不带海报
       const targets = resolveCategoryClasses(cat, cmsClassesApi === src.api ? cmsClasses : []);
       if (targets.length === 0) return null;
       if (targets.length === 1) {
-        return fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(targets[0].type_id)}&pg=${pg}`, "", "", 3000);
+        return fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(targets[0].type_id)}&pg=${pg}`, "", "", TIMEOUT_LIST);
       }
-      // 父分类展开：限流并行（3）+ 单请求 3 秒 + 先到先显（onPartial），慢子分类不堵首屏
+      // 父分类展开：限流并行（3）+ 单请求 10 秒 + 先到先显（onPartial），慢子分类不堵首屏
       const results: any[] = [];
       let cursor = 0;
       const mergeResults = () => {
@@ -1232,15 +1275,15 @@ function AppContent() {
         merged0.sort((a, b) => String(b?.vod_time || "").localeCompare(String(a?.vod_time || "")));
         return merged0;
       };
-      // 总时限 6 秒：到时返回已合并 partial，不逐个子分类挂满
-      const deadline = Date.now() + 6000;
+      // 总时限 20 秒：到时返回已合并 partial，不逐个子分类挂满
+      const deadline = Date.now() + 20000;
       const worker = async () => {
         while (cursor < targets.length) {
           if (isCurrent && !isCurrent()) return;
           const remain = deadline - Date.now();
           if (remain <= 0) return;
           const c = targets[cursor++];
-          const d = await fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(c.type_id)}&pg=${pg}`, "", "", Math.min(3000, remain)).catch(() => null);
+          const d = await fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(c.type_id)}&pg=${pg}`, "", "", Math.min(TIMEOUT_LIST, remain)).catch(() => null);
           results.push(d);
           const partial = mergeResults();
           if (onPartial && partial.length > 0) onPartial({ list: partial, pagecount: 1, total: partial.length });
@@ -1286,7 +1329,7 @@ function AppContent() {
     classesAttemptRef.current = key;
     let cancelled = false;
     setClassesFetchState("loading");
-    fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=list`, "", "", 3000)
+    fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=list`, "", "", TIMEOUT_LIST)
       .then((d) => {
         if (cancelled) return;
         const cls = sanitizeCmsClasses(d?.class);
@@ -1456,7 +1499,7 @@ function AppContent() {
     [invalidateDoubanMatch, invalidateSourceSwitch],
   );
   const closeSearch = useCallback(() => {
-    Keyboard.dismiss();
+    dismissKeyboardProgrammatic();
     setShowSearch(false);
     setSearchQuery("");
     setFilledQuery(null);
@@ -1483,10 +1526,34 @@ function AppContent() {
         setProfilePage(null);
         return true;
       }
+      if (tab !== "home") {
+        switchTab("home");
+        return true;
+      }
       return false;
     });
     return () => sub.remove();
-  }, [activePlayerItem, activeDetailItem, profilePage, showSearch, closePlayer, closeSearch]);
+  }, [activePlayerItem, activeDetailItem, profilePage, showSearch, closePlayer, closeSearch, tab, switchTab]);
+
+  // 搜索键盘返回：IME 先吃返回键只收键盘（keyboardDidHide），此时关搜索页回首页；
+  // 程序主动收键盘（提交/点结果/关搜索）已置抑制标记，不误关
+  useEffect(() => {
+    if (!showSearch) return;
+    suppressKeyboardHideRef.current = 0;
+    const showSub = Keyboard.addListener("keyboardDidShow", () => { searchKeyboardVisibleRef.current = true; suppressKeyboardHideRef.current = 0; });
+    const hideSub = Keyboard.addListener("keyboardDidHide", () => {
+      if (suppressKeyboardHideRef.current && Date.now() - suppressKeyboardHideRef.current < 2000) {
+        suppressKeyboardHideRef.current = 0;
+        searchKeyboardVisibleRef.current = false;
+        return;
+      }
+      if (searchKeyboardVisibleRef.current) {
+        searchKeyboardVisibleRef.current = false;
+        closeSearch();
+      }
+    });
+    return () => { showSub.remove(); hideSub.remove(); };
+  }, [showSearch, closeSearch]);
 
   // 搜索结果合并发布：按片名+年份去重、源计数、相关性排序（精确 > 前缀 > 其余）。
   // 正常搜索渐进发布与豆瓣回落复用已查结果共用同一口径
@@ -1577,8 +1644,8 @@ function AppContent() {
       const settled: PromiseSettledResult<any[]>[] = [];
       const publish = () => publishSearchSettled(settled, q, seq);
       let cursor = 0;
-      // 总时限 6 秒：到时以已有结果收尾，死源不把搜索拖到 12 秒
-      const deadline = Date.now() + 6000;
+      // 总时限 20 秒（单源 8 秒、多批并发）：渐进出结果，慢源不被总时限砍回旧值
+      const deadline = Date.now() + Math.ceil(ordered.length / 4) * TIMEOUT_SEARCH;
       const worker = async () => {
         while (cursor < ordered.length) {
           if (seq !== searchSeqRef.current) return;
@@ -1587,13 +1654,13 @@ function AppContent() {
           const src = ordered[cursor++];
           const t0 = Date.now();
           try {
-            const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(q)}`, "", "", Math.min(3000, remain));
+            const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(q)}`, "", "", TIMEOUT_SEARCH);
             sourceHealthRef.current.set(src.api, { fails: 0, lastMs: Date.now() - t0 });
             const items = (Array.isArray(d?.list) ? d.list : []).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
             settled.push({ status: "fulfilled", value: items });
           } catch (e) {
             const h = sourceHealthRef.current.get(src.api);
-            sourceHealthRef.current.set(src.api, { fails: (h?.fails || 0) + 1, lastMs: h?.lastMs ?? 3000 });
+            sourceHealthRef.current.set(src.api, { fails: (h?.fails || 0) + 1, lastMs: h?.lastMs ?? TIMEOUT_SEARCH });
             settled.push({ status: "rejected", reason: e });
           }
           if (seq === searchSeqRef.current) {
@@ -1605,7 +1672,7 @@ function AppContent() {
       Promise.all(Array.from({ length: Math.min(4, ordered.length) }, () => worker()))
         .then(() => {
           if (seq !== searchSeqRef.current) return;
-          if (settled.length >= ordered.length && settled.every((r) => r.status === "rejected")) {
+          if (settled.length > 0 && settled.every((r) => r.status === "rejected")) {
             setSearchAllFailed(true);
             showToast(t("searchFailed"));
           }
@@ -1637,7 +1704,18 @@ function AppContent() {
   })();
 
   // ---- 首页派生数据 ----
-  const unfinishedWatching = watchHistory.filter((i) => (i.progress || 0) < 100);
+  const unfinishedWatching = watchHistory.filter((i) => (i.progress || 0) < 100).map((item) => {
+    if (item.poster) return item;
+    const key = normalizeTitle(item.title || "");
+    if (!key) return item;
+    const hit = [...doubanItems, ...sourceLatest].find((x) => {
+      if (!x.poster || normalizeTitle(x.title || "") !== key) return false;
+      const y1 = String((item as any).year || "").trim();
+      const y2 = String((x as any).year || "").trim();
+      return !y1 || !y2 || y1 === y2;
+    });
+    return hit ? { ...item, poster: hit.poster, cmsSourceApi: (hit as any).cmsSourceApi || "" } : item;
+  });
   // 最新上映=源数据原样展示，不按观看状态/hits 剔除（问题24）
   const latestRowItems = sourceLatest;
   const liveAllChannels = enabledLiveSources.flatMap((s) => {
@@ -1753,9 +1831,14 @@ function AppContent() {
               ))}
             </View>
           ) : sourceLatestState === "fail" && sourceLatest.length === 0 ? (
-            <Pressable onPress={() => setLatestRetryNonce((n) => n + 1)}>
-              <Text style={styles.retryText}>{t("loadFailRetry")}</Text>
-            </Pressable>
+            <View>
+              <Pressable onPress={() => setLatestRetryNonce((n) => n + 1)}>
+                <Text style={styles.retryText}>{t("loadFailRetry")}</Text>
+              </Pressable>
+              {latestFailures.map((f) => (
+                <Text key={f.id || f.api} style={styles.retryText}>{`${f.name}: ${f.code === "http" ? `HTTP ${f.httpStatus ?? ""}` : t(f.code === "timeout" ? "srcTimeout" : f.code === "empty" ? "srcEmpty" : "srcConnFail")}`}</Text>
+              ))}
+            </View>
           ) : (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
               {latestRowItems.map((item) => (
@@ -2204,7 +2287,7 @@ function AppContent() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
+  }, [tab, myWatchlist, videoSources]);
 
   // Q6：底部角标=有更新数（fresh 集数 > 历史当前集），无更新不显
   const watchlistRenderCount = myWatchlist.filter((id) => hasWatchlistUpdate(id, watchHistory, freshPool)).length;
@@ -2306,6 +2389,7 @@ function AppContent() {
                   if (searchQuery.trim() && searchQuery.trim() !== filledQuery) recordSearch(searchQuery);
                 }}
                 onSubmitEditing={() => {
+                  if (searchKeyboardVisibleRef.current) suppressKeyboardHideRef.current = Date.now();
                   setFilledQuery(null);
                   recordSearch(searchQuery);
                 }}
@@ -2357,7 +2441,7 @@ function AppContent() {
           {tab === "home" ? renderHome() : renderCategory()}
         </>
       ) : tab === "watchlist" ? (
-        <HubPage ctx={ctx} pool={hubPool} freshPool={freshPool} />
+        <HubPage ctx={ctx} pool={hubPool} freshPool={freshPool} tab={hubTab} onTabChange={setHubTab} />
       ) : (
         <ProfileHome ctx={ctx} onOpenPage={setProfilePage} />
       )}

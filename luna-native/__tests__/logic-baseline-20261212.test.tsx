@@ -272,7 +272,7 @@ describe("③请求时限：3 秒超时、渐进出结果、死源不占槽", ()
     await waitFor(() => u.getByText("长征甲"), { timeout: 3000 });
   });
 
-  it("C1b 搜索首批全挂死：3 秒 abort 释放槽，后续源结果到达", async () => {
+  it("C1b 搜索首批全挂死：8 秒 abort 释放槽，后续源结果到达", async () => {
     await setSources([0, 1, 2, 3, 4, 5].map((i) => src(i)));
     fetchRule = (u, init) => {
       if (u.includes("wd=")) {
@@ -288,8 +288,8 @@ describe("③请求时限：3 秒超时、渐进出结果、死源不占槽", ()
     await fireEvent.press(u.getByLabelText("搜索"));
     const t0 = Date.now();
     await fireEvent.changeText(u.getByLabelText(/搜索片名/), "长征");
-    await waitFor(() => u.getByText("长征乙"), { timeout: 6000 });
-    expect(Date.now() - t0).toBeLessThan(6000);
+    await waitFor(() => u.getByText("长征乙"), { timeout: 12000 });
+    expect(Date.now() - t0).toBeLessThan(12000);
   });
 
   it("C2 分类父分类：子请求并行先到先显，不串行等慢子分类", async () => {
@@ -315,7 +315,7 @@ describe("③请求时限：3 秒超时、渐进出结果、死源不占槽", ()
     await act(async () => { gate.resolve(jsonRes({ list: [], pagecount: 1 })); });
   });
 
-  it("C3 分类表补取挂死：3 秒 abort 落失败重试，不无限加载", async () => {
+  it("C3 分类表补取挂死：10 秒 abort 落失败重试，不无限加载", async () => {
     let listCalls = 0;
     fetchRule = (u, init) => {
       if (u.includes("ac=list")) {
@@ -331,8 +331,8 @@ describe("③请求时限：3 秒超时、渐进出结果、死源不占槽", ()
     const t0 = Date.now();
     await fireEvent.press(u.getByLabelText("分类"));
     await fireEvent.press(u.getByLabelText("电影"));
-    await waitFor(() => u.getByText("加载失败，点击重试"), { timeout: 6000 });
-    expect(Date.now() - t0).toBeLessThan(6000);
+    await waitFor(() => u.getByText("加载失败，点击重试"), { timeout: 14000 });
+    expect(Date.now() - t0).toBeLessThan(14000);
   });
 });
 

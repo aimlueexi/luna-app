@@ -180,7 +180,7 @@ describe("问题4：豆瓣点按并发/loading/放宽匹配/回落复用", () =>
     expect(u.queryByText("两京十五日外传")).toBeNull();
   });
 
-  it("4.3 单源超时 3 秒 abort + 回落复用结果、超时源不重查", async () => {
+  it("4.3 单源超时 8 秒 abort + 回落复用结果、超时源不重查", async () => {
     await setSources([src(0), src(1)]);
     const wdCount: Record<string, number> = {};
     fetchRule = (u, init) => {
@@ -204,9 +204,9 @@ describe("问题4：豆瓣点按并发/loading/放宽匹配/回落复用", () =>
     await waitFor(() => u.getByText("豆瓣热片一"), { timeout: 6000 });
     const t0 = Date.now();
     await fireEvent.press(u.getByLabelText("豆瓣热片一"));
-    // 3 秒超时后回落搜索页（旧 8 秒超时在此必然超时挂掉）
-    await waitFor(() => u.getByDisplayValue("豆瓣热片一"), { timeout: 6000 });
-    expect(Date.now() - t0).toBeLessThan(6000);
+    // 8 秒超时后回落搜索页（超时分级基线变更）
+    await waitFor(() => u.getByDisplayValue("豆瓣热片一"), { timeout: 12000 });
+    expect(Date.now() - t0).toBeLessThan(12000);
     // 回落复用已查结果：相关片直接展示，且每源 wd 只请求一次
     await waitFor(() => u.getByText("相关片"), { timeout: 3000 });
     expect(wdCount["cms-0"]).toBe(1);

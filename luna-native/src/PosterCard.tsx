@@ -144,7 +144,7 @@ export function PosterCard({
         {onToggleWatchlist ? (
           <Pressable
             style={styles.heartBtn}
-            hitSlop={6}
+            hitSlop={8}
             accessibilityLabel={toggleLabel}
             onPress={() => onToggleWatchlist(item.id, item)}
           >
@@ -219,6 +219,8 @@ const makeStyles = (C: ThemeTokens) =>
     height: 32,
     borderRadius: 16,
     backgroundColor: "rgba(0,0,0,0.72)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.65)",
     alignItems: "center",
     justifyContent: "center",
   },

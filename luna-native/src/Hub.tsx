@@ -29,11 +29,13 @@ function continueLabel(
   return displayTimeLeft(lang, typeof item.timeLeft === "string" ? item.timeLeft : "");
 }
 
-export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem[]; freshPool: VideoItem[] }) {
+export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { ctx: AppCtx; pool: VideoItem[]; freshPool: VideoItem[]; tab?: HubTab; onTabChange?: (t: HubTab) => void }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, lang, watchHistory, setWatchHistory, myWatchlist, setMyWatchlist, showToast, openCmsDetail, playItemWithDetail, goHome } = ctx;
-  const [hubTab, setHubTab] = useState<HubTab>("watchlist");
+  const [hubTabState, setHubTabState] = useState<HubTab>("watchlist");
+  const hubTab = tabProp ?? hubTabState;
+  const setHubTab = (t: HubTab) => { setHubTabState(t); onTabChange?.(t); };
   const [confirmClear, setConfirmClear] = useState(false);
 
   const unfinishedWatching = watchHistory.filter((i) => (i.progress || 0) < 100);
@@ -43,7 +45,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
   const watchlistItems = myWatchlist.map(
     (id) =>
       poolById.get(id) ||
-      ({ id, title: t("unknownTitle"), poster: "", category: "", rating: "", year: "", currentUpdate: id, description: "", episodes: 1, currentEpisode: 1, videoUrl: "" } as VideoItem),
+      ({ id, title: t("unknownTitle"), poster: "", category: "", rating: "", year: "", currentUpdate: t("noInfoYet"), description: "", episodes: 1, currentEpisode: 1, videoUrl: "" } as VideoItem),
   );
   const updEpOf = (item: VideoItem) => watchlistUpdateEpisode(item.id, freshPool);
   const sortedWatchlistItems = [...watchlistItems].sort((a, b) => {
@@ -170,6 +172,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
         {tabs.map((tb) => (
           <Pressable
             key={tb.id}
+            testID={`hub-tab-${tb.id}`}
             style={[styles.tab, hubTab === tb.id ? styles.tabActive : null]}
             accessibilityRole="tab"
             accessibilityState={{ selected: hubTab === tb.id }}
@@ -218,6 +221,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                         </View>
                         <Pressable
                           style={styles.cardHeart}
+                          hitSlop={8}
                           accessibilityLabel={t("unfollow")}
                           onPress={(e) => {
                             e.stopPropagation();
@@ -226,7 +230,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                             showToast(tf("unfollowedToast", { v0: 1 }), "info", { label: t("undoAction"), onPress: () => setMyWatchlist((prev) => restoreAt(prev, item.id, idx, (x) => x)) });
                           }}
                         >
-                          <Feather name="heart" size={16} color={C.red} />
+                          <Feather name="heart" size={16} color={C.red} fill={C.red} />
                         </Pressable>
                         <Text style={styles.cardTitle} numberOfLines={1}>
                           {item.title}
@@ -261,11 +265,6 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                   );
                 })}
               </View>
-              {sortedWatchlistItems.length <= 2 ? (
-                <Pressable style={styles.discover} accessibilityLabel={t("goDiscover")} onPress={goHome}>
-                  <Text style={styles.discoverText}>{t("goDiscover")}</Text><Feather name="chevron-right" size={14} color={C.purpleBright} />
-                </Pressable>
-              ) : null}
             </>
           )
         ) : hubTab === "continue" ? (
@@ -378,8 +377,6 @@ const makeStyles = (C: ThemeTokens) =>
   unfollowBtn: { backgroundColor: C.red, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center" },
   unfollowText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   btnDisabled: { opacity: 0.4 },
-  discover: { alignItems: "center", paddingVertical: 14 },
-  discoverText: { color: C.link, fontSize: 14 },
   groupLabel: { color: C.muted, fontSize: 13, marginTop: 10, marginBottom: 8 },
   groupHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   clearBtn: { minHeight: 44, justifyContent: "center", paddingHorizontal: 4 },
@@ -399,7 +396,7 @@ const makeStyles = (C: ThemeTokens) =>
   cardFallback: { backgroundColor: C.surface2, alignItems: "center", justifyContent: "center" },
   cardBadge: { position: "absolute", top: 10, left: 10, backgroundColor: "rgba(11,15,42,0.72)", borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
   cardBadgeText: { color: "#fff", fontSize: 11 },
-  cardHeart: { position: "absolute", top: 8, right: 8, width: 36, height: 36, borderRadius: 18, backgroundColor: "rgba(0,0,0,0.72)", alignItems: "center", justifyContent: "center" },
+  cardHeart: { position: "absolute", top: 8, right: 8, width: 36, height: 36, borderRadius: 18, backgroundColor: "rgba(0,0,0,0.72)", borderWidth: 1, borderColor: "rgba(255,255,255,0.65)", alignItems: "center", justifyContent: "center" },
   cardTitle: { position: "absolute", left: 12, right: 12, bottom: 10, color: "#fff", fontSize: 15, fontWeight: "700", textShadowColor: "rgba(0,0,0,0.6)", textShadowRadius: 6 },
   cardBody: { padding: 12 },
   cardSub: { color: C.muted, fontSize: 13, marginBottom: 10 },
