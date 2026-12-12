@@ -189,7 +189,7 @@ describe("HubPage 结构守卫（三 tab + 概览卡）", () => {
     episodeUrls: ["https://a.com/1.m3u8"],
   };
   for (const lang of ["zh-CN", "zh-TW", "en"] as LangCode[]) {
-    it(`${lang}：概览卡计数 pill 与三 tab 齐全，tab 选中态可切换`, async () => {
+    it(`${lang}：概览卡无计数 pill、三 tab 齐全，分区计数在标题行，tab 选中态可切换`, async () => {
       const ctx = makeCtx({ lang, langSetting: lang, watchHistory: [item], myWatchlist: ["h1"] });
       const ui = await render(
         <ThemeContext.Provider value={darkTokens}>
@@ -197,10 +197,11 @@ describe("HubPage 结构守卫（三 tab + 概览卡）", () => {
         </ThemeContext.Provider>,
       );
       expect(ui.getByText(HUB[lang].overview)).toBeTruthy();
-      // 概览 pill：追剧 1 / 历史 1 / 继续看 1（计数与 label 组合定位）
+      // 新基线：统计 pill 已删（与 tab 重复）；计数只在分区标题行
       for (const label of HUB[lang].tabs) {
-        expect(ui.getByLabelText(`1 ${label}`)).toBeTruthy();
+        expect(ui.queryByLabelText(`1 ${label}`)).toBeNull();
       }
+      expect(ui.getByText(lang === "en" ? "1 titles" : "共 1 部")).toBeTruthy();
       const tabs = ui.getAllByRole("tab");
       expect(tabs.map((t: any) => t.props.accessibilityLabel)).toEqual(HUB[lang].tabs);
       expect(tabs[0].props.accessibilityState).toMatchObject({ selected: true });

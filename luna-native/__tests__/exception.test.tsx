@@ -303,7 +303,7 @@ describe("异常场景：海报字段（ac=list 不带 vod_pic）", () => {
   });
 });
 
-describe("异常场景：父分类串行取数早停（真机并行超时）", () => {
+describe("异常场景：父分类限流并行取数（新基线：并行3+先到先显）", () => {
   const classes = [
     { type_id: 20, type_pid: 0, type_name: "电影片" },
     { type_id: 21, type_pid: 20, type_name: "动作片" },
@@ -312,7 +312,7 @@ describe("异常场景：父分类串行取数早停（真机并行超时）", (
   ];
   const mk = (id: number, name: string) => ({ ...listItem, vod_id: id, vod_name: name });
 
-  it("10.1 父分类够一页即停，不再请求子分类", async () => {
+  it("10.1 父分类并行请求父+子分类并合并去重显示", async () => {
     const requested: string[] = [];
     fetchRule = (u) => {
       if (u.includes("ac=videolist") && u.includes("t=")) {
@@ -332,8 +332,13 @@ describe("异常场景：父分类串行取数早停（真机并行超时）", (
     await waitFor(() => utils.getByLabelText("电影"));
     await fireEvent.press(utils.getByLabelText("电影"));
     await waitFor(() => utils.getByText("父类片0"), { timeout: 6000 });
-    expect(requested).toHaveLength(1); // 只请求父分类 t=20，子分类未发
-    expect(requested[0]).toContain("t=20");
+    // 新基线：父分类展开限流并行（父 t=20 + 子 t=21/22 同时发），不再串行早停
+    expect(requested).toHaveLength(3);
+    expect(requested.some((u) => u.includes("t=20"))).toBe(true);
+    expect(requested.some((u) => u.includes("t=21"))).toBe(true);
+    expect(requested.some((u) => u.includes("t=22"))).toBe(true);
+    // 三路返回同批片，合并去重后只显示一份
+    expect(utils.getAllByText("父类片0")).toHaveLength(1);
   });
 
   it("10.2 父分类请求失败时继续子分类，不空屏", async () => {

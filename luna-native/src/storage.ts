@@ -2,6 +2,7 @@
 // 改为异步；存储键沿用原型的 luna-* 键名，保证导入导出格式兼容）。
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import type { LiveSource, VideoItem, VideoSource } from "./data";
 
 // ---------------------------------------------------------------------------
 // 本地持久化 key 常量表（与 luna-prototype / Luna TV 一致，全部 luna-* key）
@@ -119,3 +120,147 @@ export const loadPlaybackPrefs = async (): Promise<PlaybackPrefs> => {
   }
   return dflt;
 };
+
+// ---------------------------------------------------------------------------
+// 存量数据净化（纯函数）：启动加载/导入落盘前统一过一遍，坏条目丢弃、字段强制类型，
+// 避免旧版本/手改/导入的脏数据让列表渲染与播放逻辑拿到错类型。输入任意形状，
+// 非数组一律回空数组；不做 DEMO id 过滤（仍由 App 加载侧负责）。
+// ---------------------------------------------------------------------------
+
+const isRecord = (v: any): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
+const strField = (v: any): string => (typeof v === "string" ? v.trim() : "");
+// 只认 http(s) 绝对地址（trim 后）；无 scheme/相对路径/ftp 等一律无效
+const httpUrlField = (v: any): string => {
+  const u = strField(v);
+  if (!/^https?:\/\/\S+$/i.test(u)) return "";
+  try {
+    return new URL(u).hostname ? u : "";
+  } catch {
+    return "";
+  }
+};
+const finiteNum = (v: any): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+// 视频源：api 必须 http(s) 否则丢；按 api 去重（保首条）；id 缺失按 api 生成
+// （确定性，重复净化不漂移）；name 缺失回落 api；enabled 仅显式 false 才停用；
+// isDefault 只留首个为 true 的，其余强制 false。
+export function sanitizeVideoSources(raw: unknown): VideoSource[] {
+  if (!Array.isArray(raw)) return [];
+  const seenApi = new Set<string>();
+  let defaultTaken = false;
+  const out: VideoSource[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue;
+    const api = httpUrlField(entry.api);
+    if (!api || seenApi.has(api)) continue;
+    seenApi.add(api);
+    const isDefault = entry.isDefault === true && !defaultTaken;
+    if (entry.isDefault === true) defaultTaken = true;
+    out.push({
+      ...entry,
+      id: strField(entry.id) || `video-${api}`,
+      name: strField(entry.name) || api,
+      api,
+      detailUrl: httpUrlField(entry.detailUrl),
+      enabled: entry.enabled !== false,
+      isDefault,
+      isAdult: entry.isAdult === true,
+    });
+  }
+  return out;
+}
+
+// 直播源：m3u 必须 http(s) 否则丢；按 m3u 去重（保首条）；id 缺失按 m3u 生成；
+// name 缺失回落 m3u；enabled 仅显式 false 才停用；epg 非 http(s) 清空；
+// channelCount/channelState 错类型时移除（不留假状态）。
+export function sanitizeLiveSources(raw: unknown): LiveSource[] {
+  if (!Array.isArray(raw)) return [];
+  const seenM3u = new Set<string>();
+  const out: LiveSource[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue;
+    const m3u = httpUrlField(entry.m3u);
+    if (!m3u || seenM3u.has(m3u)) continue;
+    seenM3u.add(m3u);
+    const clean: LiveSource = {
+      ...entry,
+      id: strField(entry.id) || `live-${m3u}`,
+      name: strField(entry.name) || m3u,
+      m3u,
+      epg: httpUrlField(entry.epg),
+      enabled: entry.enabled !== false,
+    };
+    const count = finiteNum(entry.channelCount);
+    if (count !== null && count >= 0) clean.channelCount = Math.floor(count);
+    else delete clean.channelCount;
+    if (entry.channelState === "loading" || entry.channelState === "ok" || entry.channelState === "fail")
+      clean.channelState = entry.channelState;
+    else delete clean.channelState;
+    out.push(clean);
+  }
+  return out;
+}
+
+// 观看历史：无有效 id 的条目丢弃，按 id 去重（保首条）后封顶 50 条；
+// progress 强制数值并 clamp 0–100（错类型/NaN 回 0）；episodes/currentEpisode
+// 强制整数且 >=1；watchedAt/lastPositionSeconds 强制非负数值；
+// 字符串字段错类型回 ""；数组字段只留 string（trim 后去空）；
+// progress<=0 时清 timeLeft（切集/重播后旧剩余时间不可信，副行按刚刚开始派生）。
+export function sanitizeWatchHistory(raw: unknown): VideoItem[] {
+  if (!Array.isArray(raw)) return [];
+  const seenId = new Set<string>();
+  const out: VideoItem[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue;
+    const id = strField(entry.id);
+    if (!id || seenId.has(id)) continue;
+    seenId.add(id);
+    const progressRaw = finiteNum(entry.progress);
+    const progress = progressRaw === null ? 0 : Math.min(100, Math.max(0, progressRaw));
+    const epField = (v: any) => {
+      const n = finiteNum(v);
+      return n === null ? 1 : Math.max(1, Math.floor(n));
+    };
+    const nonNeg = (v: any) => {
+      const n = finiteNum(v);
+      return n === null || n < 0 ? 0 : n;
+    };
+    const clean: VideoItem = { ...entry, id, title: strField(entry.title), poster: strField(entry.poster) };
+    // 数组字段只留 string（genre/cast/episodeUrls/episodeNames 及未知数组字段同口径）
+    for (const [k, v] of Object.entries(clean)) {
+      if (Array.isArray(v)) clean[k] = v.filter((x) => typeof x === "string" && x.trim()).map((x: string) => x.trim());
+    }
+    for (const k of ["genre", "cast", "episodeUrls", "episodeNames"]) {
+      if (!Array.isArray(clean[k])) clean[k] = [];
+    }
+    for (const k of [
+      "category", "rating", "year", "currentUpdate", "description", "director", "area", "lang",
+      "videoUrl", "cmsId", "cmsSourceApi", "cmsSourceName", "cmsDetailUrl",
+    ]) {
+      if (k in clean) clean[k] = strField(clean[k]);
+    }
+    clean.progress = progress;
+    clean.episodes = epField(entry.episodes);
+    clean.currentEpisode = epField(entry.currentEpisode);
+    clean.watchedAt = nonNeg(entry.watchedAt);
+    clean.lastPositionSeconds = nonNeg(entry.lastPositionSeconds);
+    clean.timeLeft = progress <= 0 ? "" : strField(entry.timeLeft);
+    out.push(clean);
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
+// 追剧 id 列表：只留非空字符串（兼容旧版对象数组 {id}），trim、去空、去重（保序）。
+export function sanitizeWatchlistIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of raw) {
+    const id = typeof entry === "string" ? entry.trim() : isRecord(entry) ? strField(entry.id) : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}

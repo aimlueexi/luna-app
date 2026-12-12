@@ -7,7 +7,6 @@ import {
   ActivityIndicator,
   BackHandler,
   FlatList,
-  Image,
   Keyboard,
   Modal,
   Pressable,
@@ -50,7 +49,7 @@ import {
 } from "./src/data";
 import { DetailPage } from "./src/Detail";
 import { PlayerPage } from "./src/Player";
-import { PosterCard } from "./src/PosterCard";
+import { PosterCard, PosterImage } from "./src/PosterCard";
 import { useSourceProbes } from "./src/probe";
 import { HubPage } from "./src/Hub";
 import {
@@ -104,6 +103,10 @@ import {
   loadPlaybackPrefs,
   removeItem,
   safeSet,
+  sanitizeLiveSources,
+  sanitizeVideoSources,
+  sanitizeWatchHistory,
+  sanitizeWatchlistIds,
   setStorageFailHandler,
 } from "./src/storage";
 
@@ -208,16 +211,6 @@ function freshCachedClasses(entry: any): any[] {
   return sanitizeCmsClasses(entry.classes);
 }
 
-// 豆瓣图片防盗链：doubanio.com 域名的图片请求带 Referer，其余图片不加 header
-function doubanImageHeaders(uri: string) {
-  try {
-    const host = new URL(uri).hostname;
-    return host.includes("doubanio.com") ? { Referer: "https://movie.douban.com/" } : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function SectionTitle({
   title,
   color,
@@ -287,7 +280,26 @@ function AppContent() {
     doubanOpeningRef.current = false;
     setDoubanOpening(false);
   }, []);
+  // 播放/换源代次：异步取详情/搜目标源期间用户导航（切 tab/开搜索/开新详情/关播放器）
+  // 即作废，迟到结果不得抢页面；换源/取播放地址期间显 loading 防重复点按误判无反应
+  const sourceSwitchGenRef = useRef(0);
+  const [sourceSwitching, setSourceSwitching] = useState(false);
+  const invalidateSourceSwitch = useCallback(() => {
+    sourceSwitchGenRef.current += 1;
+    setSourceSwitching(false);
+  }, []);
   // 回落搜索复用结果带时间戳+源池指纹，过期/源池变化丢弃重查
+  // 源健康记忆（内存，不落盘）：失败>=2 沉底、成功按耗时升序，只降权不跳过
+  const sourceHealthRef = useRef(new Map<string, { fails: number; lastMs: number }>());
+  const sortByHealth = useCallback((pool: VideoSource[]) => [...pool].sort((a, b) => {
+    if (!!b.isDefault !== !!a.isDefault) return b.isDefault ? 1 : -1;
+    const ha = sourceHealthRef.current.get(a.api);
+    const hb = sourceHealthRef.current.get(b.api);
+    const da = ha && ha.fails >= 2 ? 1 : 0;
+    const db = hb && hb.fails >= 2 ? 1 : 0;
+    if (da !== db) return da - db;
+    return (ha?.lastMs ?? 1500) - (hb?.lastMs ?? 1500);
+  }), []);
   const preloadedSearchRef = useRef<{ query: string; settled: PromiseSettledResult<any[]>[]; at: number; poolKey: string } | null>(null);
   const [selectedEpisode, setSelectedEpisode] = useState(1);
   // 切源续播位置覆盖：自动/手动切源时带当前进度，新源条目 id 不同、历史里查不到
@@ -322,7 +334,7 @@ function AppContent() {
   const [filterRules, setFilterRules] = useState<AdRule[]>(DEFAULT_FILTER_RULES);
   const [profilePage, setProfilePage] = useState<ProfilePageId | null>(null);
   const [notifyDrawerOpen, setNotifyDrawerOpen] = useState(false);
-  const [unreadNotice, setUnreadNotice] = useState(true);
+  const [searchAutoFocus, setSearchAutoFocus] = useState(false);
   const lockVerifyRef = useRef<(() => void) | null>(null);
   const [lockVerifyOpen, setLockVerifyOpen] = useState(false);
   const [lockVerifyInput, setLockVerifyInput] = useState("");
@@ -338,6 +350,7 @@ function AppContent() {
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(""), 2400);
   }, []);
+  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
   // 访问保护校验门：无密码直接执行，有密码先弹验证层（哈希比对，不记失败次数，与原型一致）
   const requireUnlock = useCallback(
@@ -383,9 +396,10 @@ function AppContent() {
       if (String(item.id || "").startsWith("douban-")) {
         if (doubanOpeningRef.current) return;
         const pool = videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult));
-        const ordered = [...pool].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
+        const ordered = sortByHealth(pool);
         if (ordered.length === 0) {
           setSearchQuery(item.title);
+          setSearchAutoFocus(false);
           setShowSearch(true);
           return;
         }
@@ -402,6 +416,7 @@ function AppContent() {
           const contains: Array<{ hit: any; src: VideoSource; srcIdx: number; lenDiff: number }> = [];
           let done = false;
           let cursor = 0;
+          const deadline = Date.now() + 6000;
           const finish = () => {
             if (!isCurrent()) return;
             doubanOpeningRef.current = false;
@@ -409,6 +424,7 @@ function AppContent() {
           };
           const worker = async () => {
             while (cursor < ordered.length && !done && isCurrent()) {
+              if (Date.now() >= deadline) return;
               const srcIdx = cursor++;
               const src = ordered[srcIdx];
               try {
@@ -416,7 +432,7 @@ function AppContent() {
                   `${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(item.title)}`,
                   "",
                   "",
-                  3000,
+                  Math.min(3000, Math.max(500, deadline - Date.now())),
                 );
                 if (!isCurrent() || done) return;
                 const list = Array.isArray(d?.list) ? d.list : [];
@@ -465,6 +481,7 @@ function AppContent() {
           }
           preloadedSearchRef.current = { query: item.title, settled, at: Date.now(), poolKey };
           setSearchQuery(item.title);
+          setSearchAutoFocus(false);
           setShowSearch(true);
         })();
         return;
@@ -479,6 +496,7 @@ function AppContent() {
   // CMS 影片：先开详情页，再异步取详情（集数/播放地址）回填；无 cmsSourceApi 的历史/导入条目直接用本地数据开详情
   const openCmsDetail = useCallback((item: VideoItem) => {
     invalidateDoubanMatch();
+    invalidateSourceSwitch();
     Keyboard.dismiss();
     setActiveDetailItem(item);
     if (!item.cmsId || !item.cmsSourceApi || typeof fetch !== "function") return;
@@ -492,7 +510,7 @@ function AppContent() {
       .catch(() => {
         setDetailLoadingId((prev) => (prev === item.id ? null : prev));
       });
-  }, [invalidateDoubanMatch]);
+  }, [invalidateDoubanMatch, invalidateSourceSwitch]);
 
   // 详情换源：优先用测速命中的条目，否则去目标源按片名搜索，命中后用该源数据重开详情
   const switchDetailSource = useCallback(
@@ -509,8 +527,12 @@ function AppContent() {
         showToast(t("sourceTitleNotFound"));
         return;
       }
-      fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`)
+      const gen = ++sourceSwitchGenRef.current;
+      setSourceSwitching(true);
+      fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`, "", "", 3000)
         .then((d) => {
+          if (gen !== sourceSwitchGenRef.current) return;
+          setSourceSwitching(false);
           const list = Array.isArray(d?.list) ? d.list : [];
           const hit = list.find((v: any) => (v.vod_name || "").trim() === cur.title.trim());
           if (!hit) {
@@ -519,7 +541,11 @@ function AppContent() {
           }
           openCmsDetail(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""));
         })
-        .catch(() => showToast(t("sourceTitleNotFound")));
+        .catch(() => {
+          if (gen !== sourceSwitchGenRef.current) return;
+          setSourceSwitching(false);
+          showToast(t("sourceTitleNotFound"));
+        });
     },
     [activeDetailItem, sourceProbes, openCmsDetail, showToast, t],
   );
@@ -527,6 +553,8 @@ function AppContent() {
   // ---- 启动播放 ----
   const launchPlayer = useCallback(
     (item: VideoItem, episodeNum = 1, resumeSeconds = 0) => {
+      invalidateSourceSwitch();
+      Keyboard.dismiss();
       // 无播放地址不开播放器：提示后直接返回
       const urls = (item && item.episodeUrls) || [];
       if (!((item && item.videoUrl) || urls[episodeNum - 1])) {
@@ -546,6 +574,10 @@ function AppContent() {
         const base = exists
           ? {
               ...exists,
+              // 换集播放清旧集进度口径，同集续播保持
+              ...(episodeNum !== (exists.currentEpisode || 1)
+                ? { progress: 0, lastPositionSeconds: 0, timeLeft: (item.episodes || exists.episodes || 1) > 1 ? tf("epJustStarted", { v0: episodeNum }) : t("justStarted") }
+                : null),
               currentEpisode: episodeNum,
               watchedAt: now,
               cmsSourceApi: exists.cmsSourceApi || item.cmsSourceApi,
@@ -566,7 +598,7 @@ function AppContent() {
         return [base, ...prev.filter((i) => i.id !== item.id)].slice(0, 50);
       });
     },
-    [showToast, t, tf, qosEnabled],
+    [showToast, t, tf, qosEnabled, invalidateSourceSwitch],
   );
   // CMS 条目播放：先取详情（播放地址）再开播放器；已有 episodeUrls 的直接开
   const playCmsItem = useCallback(
@@ -575,21 +607,29 @@ function AppContent() {
         showToast(t("sourceNoPlayUrl"));
         return;
       }
+      const gen = ++sourceSwitchGenRef.current;
+      setSourceSwitching(true);
       fetchCmsDetail(item)
         .then((v) => {
+          if (gen !== sourceSwitchGenRef.current) return;
+          setSourceSwitching(false);
           if (!v) {
             showToast(t("noPlayUrl"));
             return;
           }
           launchPlayer(enrichCmsVod(item, v), ep, resumeSeconds);
         })
-        .catch(() => showToast(t("noPlayUrl")));
+        .catch(() => {
+          if (gen !== sourceSwitchGenRef.current) return;
+          setSourceSwitching(false);
+          showToast(t("noPlayUrl"));
+        });
     },
     [launchPlayer, showToast, t],
   );
   const playItemWithDetail = useCallback(
     (item: VideoItem, ep: number) => {
-      if (item && item.cmsId && item.cmsSourceApi && !item.episodeUrls) {
+      if (item && item.cmsId && item.cmsSourceApi && !(item.episodeUrls && item.episodeUrls.length > 0)) {
         playCmsItem(item, ep);
         return;
       }
@@ -598,8 +638,14 @@ function AppContent() {
     [playCmsItem, launchPlayer],
   );
   const closePlayer = useCallback(() => {
+    invalidateSourceSwitch();
     setActivePlayerItem(null);
-  }, []);
+  }, [invalidateSourceSwitch]);
+  // 播放器就绪后才关详情（取详情期间详情承接，不闪首页）
+  const activePlayerId = activePlayerItem?.id;
+  useEffect(() => {
+    if (activePlayerId) setActiveDetailItem(null);
+  }, [activePlayerId]);
   // 直播频道点按：以直播模式开播放器（隐藏选集/上下集，不写历史）
   const launchLivePlayer = useCallback(
     (ch: LiveChannel & { sourceId?: string; sourceName?: string }) => {
@@ -650,17 +696,25 @@ function AppContent() {
         showToast(t("sourceTitleNotFound"));
         return;
       }
-      fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`)
+      const gen = ++sourceSwitchGenRef.current;
+      setSourceSwitching(true);
+      fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`, "", "", 3000)
         .then((d) => {
+          if (gen !== sourceSwitchGenRef.current) return;
           const list = Array.isArray(d?.list) ? d.list : [];
           const hit = list.find((v: any) => (v.vod_name || "").trim() === cur.title.trim());
           if (!hit) {
+            setSourceSwitching(false);
             showToast(t("sourceTitleNotFound"));
             return;
           }
           playCmsItem(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""), selectedEpisode, resumeSeconds);
         })
-        .catch(() => showToast(t("sourceTitleNotFound")));
+        .catch(() => {
+          if (gen !== sourceSwitchGenRef.current) return;
+          setSourceSwitching(false);
+          showToast(t("sourceTitleNotFound"));
+        });
     },
     [activePlayerItem, sourceProbes, selectedEpisode, playCmsItem, showToast, t],
   );
@@ -716,10 +770,14 @@ function AppContent() {
       const pid = activePlayerItem?.id;
       if (!pid) return;
       setWatchHistory((prev) =>
-        prev.map((i) => (i.id === pid ? { ...i, currentEpisode: ep, progress: 0, lastPositionSeconds: 0, watchedAt: Date.now() } : i)),
+        prev.map((i) =>
+          i.id === pid
+            ? { ...i, currentEpisode: ep, progress: 0, lastPositionSeconds: 0, watchedAt: Date.now(), timeLeft: (i.episodes || 1) > 1 ? tf("epJustStarted", { v0: ep }) : t("justStarted") }
+            : i,
+        ),
       );
     },
-    [activePlayerItem?.id],
+    [activePlayerItem?.id, t, tf],
   );
 
   // 打开详情时预探测（多源时），源卡摘要与抽屉直接用
@@ -783,22 +841,16 @@ function AppContent() {
       }
       setDisclaimerAccepted(disc === "1");
       if (langV === "zh-CN" || langV === "zh-TW" || langV === "en" || langV === "system") setLangSetting(langV);
-      setVideoSources(vs);
-      setLiveSources(ls);
+      setVideoSources(sanitizeVideoSources(vs));
+      setLiveSources(sanitizeLiveSources(ls));
       setWatchHistory(
-        hist.filter(
-          (it: any) => it && typeof it === "object" && typeof it.id === "string" && (!DEMO_IDS.has(it.id) || typeof it.watchedAt === "number"),
-        ),
+        sanitizeWatchHistory(hist).filter((it: any) => !DEMO_IDS.has(it.id) || typeof it.watchedAt === "number"),
       );
       setWatchlist(
         wl.filter((it: any) => it && typeof it === "object" && typeof it.id === "string" && !DEMO_IDS.has(it.id)),
       );
       // 追剧 id 列表归一：原型存 id 字符串数组，旧数据可能是对象数组，两种都认
-      setMyWatchlist(
-        wl
-          .map((it: any) => (typeof it === "string" ? it : it && typeof it.id === "string" ? it.id : ""))
-          .filter((id: string) => id && !DEMO_IDS.has(id)),
-      );
+      setMyWatchlist(sanitizeWatchlistIds(wl).filter((id: string) => !DEMO_IDS.has(id)));
       setAutoPlay(prefs.autoPlay);
       setLoopSingle(prefs.loopSingle);
       setQuality(prefs.quality);
@@ -811,8 +863,8 @@ function AppContent() {
       const histNorm: { keyword: string; searchedAt: number }[] = [];
       for (const x of sh) {
         const kw = typeof x === "string" ? x.trim() : x && typeof x.keyword === "string" ? x.keyword.trim() : "";
-        if (!kw || seenKw.has(kw)) continue;
-        seenKw.add(kw);
+        if (!kw || seenKw.has(kw.toLowerCase())) continue;
+        seenKw.add(kw.toLowerCase());
         histNorm.push({ keyword: kw, searchedAt: x && typeof x.searchedAt === "number" ? x.searchedAt : 0 });
         if (histNorm.length >= 50) break;
       }
@@ -1135,48 +1187,70 @@ function AppContent() {
   const [categoryPage, setCategoryPage] = useState(1);
   const [categoryPageCount, setCategoryPageCount] = useState(1);
   const [categoryLoadingMore, setCategoryLoadingMore] = useState(false);
+  const [categoryFetching, setCategoryFetching] = useState(false);
+  const categoryReqKeyRef = useRef("");
+  const categoryLoadingMoreRef = useRef(false);
 
   const categorySource = useCallback(
-    () => videoSources.find((x) => x.id === activeDataSourceId) || getDataSource(videoSources, adultFilter, hideAdultSource),
+    () => {
+      const cur = videoSources.find((x) => x.id === activeDataSourceId);
+      // 首页选中源后来被停用/成人过滤隐藏时不得继续用，与首页池口径一致
+      if (cur && cur.enabled && !((adultFilter || hideAdultSource) && cur.isAdult)) return cur;
+      return getDataSource(videoSources, adultFilter, hideAdultSource);
+    },
     [videoSources, activeDataSourceId, adultFilter, hideAdultSource],
   );
   const fetchCategoryPage = useCallback(
-    async (src: VideoSource, cat: string, pg: number): Promise<any> => {
+    async (src: VideoSource, cat: string, pg: number, onPartial?: (d: any) => void, isCurrent?: () => boolean): Promise<any> => {
       const base = `${src.api.replace(/\/+$/, "")}/`;
-      if (cat === "全部") return fetchJsonViaProxy(`${base}?ac=videolist&pg=${pg}`); // videolist 带 vod_pic，list 多数源不带海报
+      if (cat === "全部") return fetchJsonViaProxy(`${base}?ac=videolist&pg=${pg}`, "", "", 3000); // videolist 带 vod_pic，list 多数源不带海报
       const targets = resolveCategoryClasses(cat, cmsClassesApi === src.api ? cmsClasses : []);
       if (targets.length === 0) return null;
       if (targets.length === 1) {
-        return fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(targets[0].type_id)}&pg=${pg}`);
+        return fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(targets[0].type_id)}&pg=${pg}`, "", "", 3000);
       }
-      // 父分类展开：父+子分类串行取数、合并够一页（20 条）即停。
-      // 并行全发在真机上会互相抢带宽、全部撞 8 秒超时（暴风电影 11 个请求实测），串行早停最多 2-3 个请求
+      // 父分类展开：限流并行（3）+ 单请求 3 秒 + 先到先显（onPartial），慢子分类不堵首屏
       const results: any[] = [];
-      let collected = 0;
-      for (const c of targets) {
-        const d = await fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(c.type_id)}&pg=${pg}`).catch(() => null);
-        results.push(d);
-        collected += Array.isArray(d?.list) ? d.list.length : 0;
-        if (collected >= 20) break;
-      }
-      const seen = new Set<string>();
-      const merged: any[] = [];
+      let cursor = 0;
+      const mergeResults = () => {
+        const seen0 = new Set<string>();
+        const merged0: any[] = [];
+        for (const d of results) {
+          for (const v of Array.isArray(d?.list) ? d.list : []) {
+            const key = String(v?.vod_id || v?.vod_name || "");
+            if (key && seen0.has(key)) continue;
+            if (key) seen0.add(key);
+            merged0.push(v);
+          }
+        }
+        merged0.sort((a, b) => String(b?.vod_time || "").localeCompare(String(a?.vod_time || "")));
+        return merged0;
+      };
+      // 总时限 6 秒：到时返回已合并 partial，不逐个子分类挂满
+      const deadline = Date.now() + 6000;
+      const worker = async () => {
+        while (cursor < targets.length) {
+          if (isCurrent && !isCurrent()) return;
+          const remain = deadline - Date.now();
+          if (remain <= 0) return;
+          const c = targets[cursor++];
+          const d = await fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(c.type_id)}&pg=${pg}`, "", "", Math.min(3000, remain)).catch(() => null);
+          results.push(d);
+          const partial = mergeResults();
+          if (onPartial && partial.length > 0) onPartial({ list: partial, pagecount: 1, total: partial.length });
+          if (partial.length >= 20) return;
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(3, targets.length) }, () => worker()));
+      const merged = mergeResults();
       let pagecount = 0;
       let total = 0;
       for (const d of results) {
-        const list = Array.isArray(d?.list) ? d.list : [];
-        for (const v of list) {
-          const key = String(v?.vod_id ?? v?.vod_name ?? "");
-          if (key && seen.has(key)) continue;
-          if (key) seen.add(key);
-          merged.push(v);
-        }
         const pc = typeof d?.pagecount === "number" ? d.pagecount : parseInt(String(d?.pagecount), 10);
         if (pc > pagecount) pagecount = pc;
         const tt = typeof d?.total === "number" ? d.total : parseInt(String(d?.total), 10);
         if (tt > 0) total += tt;
       }
-      merged.sort((a, b) => String(b?.vod_time || "").localeCompare(String(a?.vod_time || "")));
       // 多目标全部请求失败：抛错走 fail 重试态，不冒充空分类
       if (results.length > 0 && results.every((d) => d === null)) throw new Error("category fetch failed");
       return { list: merged, pagecount, total };
@@ -1206,7 +1280,7 @@ function AppContent() {
     classesAttemptRef.current = key;
     let cancelled = false;
     setClassesFetchState("loading");
-    fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=list`)
+    fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=list`, "", "", 3000)
       .then((d) => {
         if (cancelled) return;
         const cls = sanitizeCmsClasses(d?.class);
@@ -1229,6 +1303,7 @@ function AppContent() {
 
   useEffect(() => {
     if (tab !== "category") {
+      categoryReqKeyRef.current = "";
       setCategoryItems([]);
       setCategoryState("idle");
       return;
@@ -1248,10 +1323,25 @@ function AppContent() {
       else setCategoryState("loading");
       return;
     }
+    // 请求键守卫：effect 因 classes 状态/源引用变化重跑时同键不重发
+    const reqKey = `${src.api}|${selectedCategory}|${categoryRetryNonce}`;
+    if (categoryReqKeyRef.current === reqKey) return;
+    categoryReqKeyRef.current = reqKey;
     let cancelled = false;
+    let settledReq = false;
     setCategoryState("loading");
     setCategoryPage(1);
-    fetchCategoryPage(src, selectedCategory, 1)
+    setCategoryPageCount(1);
+    setCategoryFetching(true);
+    fetchCategoryPage(src, selectedCategory, 1, (partial) => {
+      if (cancelled) return;
+      const plist = Array.isArray(partial?.list) ? partial.list : [];
+      if (plist.length > 0) {
+        setCategoryItems(plist.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")));
+        setCategoryPageCount(1);
+        setCategoryState("ok");
+      }
+    }, () => !cancelled)
       .then((d) => {
         if (cancelled) return;
         const list = Array.isArray(d?.list) ? d.list : [];
@@ -1264,20 +1354,26 @@ function AppContent() {
           setCategoryItems([]);
           setCategoryState("fail");
         }
-      });
+      })
+      .finally(() => { settledReq = true; if (!cancelled) setCategoryFetching(false); });
     return () => {
       cancelled = true;
+      // 未落定就被 deps 变化取消：清键允许下一轮重发，避免守卫误杀首发
+      if (!settledReq && categoryReqKeyRef.current === reqKey) categoryReqKeyRef.current = "";
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, selectedCategory, videoSources, adultFilter, hideAdultSource, cmsClasses, cmsClassesApi, categoryRetryNonce, activeDataSourceId, classesFetchState]);
   // 分类分页加载：取下一页追加（按 id 去重，避免源站翻页重复）
   const loadMoreCategory = useCallback(() => {
     const src = categorySource();
-    if (!src || categoryLoadingMore || categoryPage >= categoryPageCount) return;
+    if (!src || categoryLoadingMore || categoryLoadingMoreRef.current || categoryFetching || categoryPage >= categoryPageCount) return;
     const nextPage = categoryPage + 1;
+    const baseKey = categoryReqKeyRef.current;
+    categoryLoadingMoreRef.current = true;
     setCategoryLoadingMore(true);
-    fetchCategoryPage(src, selectedCategory, nextPage)
+    fetchCategoryPage(src, selectedCategory, nextPage, undefined, () => categoryReqKeyRef.current === baseKey)
       .then((d) => {
+        if (categoryReqKeyRef.current !== baseKey) return;
         const list = Array.isArray(d?.list) ? d.list : [];
         const mapped = list.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
         setCategoryItems((prev) => {
@@ -1290,8 +1386,8 @@ function AppContent() {
       .catch(() => {
         showToast(t("loadFailedRetryLater"));
       })
-      .finally(() => setCategoryLoadingMore(false));
-  }, [categorySource, categoryLoadingMore, categoryPage, categoryPageCount, fetchCategoryPage, selectedCategory, showToast, t]);
+      .finally(() => { categoryLoadingMoreRef.current = false; setCategoryLoadingMore(false); });
+  }, [categorySource, categoryLoadingMore, categoryFetching, categoryPage, categoryPageCount, fetchCategoryPage, selectedCategory, showToast, t]);
 
   // ---- 搜索（批次 2） ----
   const [showSearch, setShowSearch] = useState(false);
@@ -1314,7 +1410,7 @@ function AppContent() {
     if (!query) return;
     setSearchHistory((prev) => {
       // 同关键词不重复：移到最前并更新 searchedAt（秒）；最多保留 50 条
-      const next = [{ keyword: query, searchedAt: Math.floor(Date.now() / 1000) }, ...prev.filter((x) => x.keyword !== query)].slice(0, 50);
+      const next = [{ keyword: query, searchedAt: Math.floor(Date.now() / 1000) }, ...prev.filter((x) => x.keyword.trim().toLowerCase() !== query.toLowerCase())].slice(0, 50);
       void safeSet(K_SEARCH_HISTORY, JSON.stringify(next));
       return next;
     });
@@ -1333,17 +1429,20 @@ function AppContent() {
 
   const openSearch = useCallback(() => {
     invalidateDoubanMatch();
+    invalidateSourceSwitch();
+    setSearchAutoFocus(true);
     setShowSearch(true);
     setSearchFocused(true);
-  }, [invalidateDoubanMatch]);
+  }, [invalidateDoubanMatch, invalidateSourceSwitch]);
   // 切 tab 作废进行中的豆瓣匹配，迟到结果不抢页面
   const switchTab = useCallback(
     (id: TabId) => {
       invalidateDoubanMatch();
+      invalidateSourceSwitch();
       setShowSearch(false);
       setTab(id);
     },
-    [invalidateDoubanMatch],
+    [invalidateDoubanMatch, invalidateSourceSwitch],
   );
   const closeSearch = useCallback(() => {
     Keyboard.dismiss();
@@ -1360,6 +1459,7 @@ function AppContent() {
         return true;
       }
       if (activeDetailItem) {
+        invalidateSourceSwitch();
         setActiveDetailItem(null);
         return true;
       }
@@ -1453,7 +1553,7 @@ function AppContent() {
       return;
     }
     if (preloaded && preloaded.query.trim() === q) preloadedSearchRef.current = null;
-    const ordered = [...pool].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
+    const ordered = sortByHealth(pool);
     // 防闪：防抖窗口内也算加载中，避免先闪一帧「没有找到匹配结果」再出结果
     setSearchLoading(true);
     setSearchProgress({ done: 0, total: ordered.length });
@@ -1465,15 +1565,23 @@ function AppContent() {
       const settled: PromiseSettledResult<any[]>[] = [];
       const publish = () => publishSearchSettled(settled, q, seq);
       let cursor = 0;
+      // 总时限 6 秒：到时以已有结果收尾，死源不把搜索拖到 12 秒
+      const deadline = Date.now() + 6000;
       const worker = async () => {
         while (cursor < ordered.length) {
           if (seq !== searchSeqRef.current) return;
+          const remain = deadline - Date.now();
+          if (remain <= 0) return;
           const src = ordered[cursor++];
+          const t0 = Date.now();
           try {
-            const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(q)}`);
+            const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(q)}`, "", "", Math.min(3000, remain));
+            sourceHealthRef.current.set(src.api, { fails: 0, lastMs: Date.now() - t0 });
             const items = (Array.isArray(d?.list) ? d.list : []).slice(0, 9).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
             settled.push({ status: "fulfilled", value: items });
           } catch (e) {
+            const h = sourceHealthRef.current.get(src.api);
+            sourceHealthRef.current.set(src.api, { fails: (h?.fails || 0) + 1, lastMs: h?.lastMs ?? 3000 });
             settled.push({ status: "rejected", reason: e });
           }
           if (seq === searchSeqRef.current) {
@@ -1485,7 +1593,7 @@ function AppContent() {
       Promise.all(Array.from({ length: Math.min(4, ordered.length) }, () => worker()))
         .then(() => {
           if (seq !== searchSeqRef.current) return;
-          if (settled.length > 0 && settled.every((r) => r.status === "rejected")) {
+          if (settled.length >= ordered.length && settled.every((r) => r.status === "rejected")) {
             setSearchAllFailed(true);
             showToast(t("searchFailed"));
           }
@@ -1518,12 +1626,8 @@ function AppContent() {
 
   // ---- 首页派生数据 ----
   const unfinishedWatching = watchHistory.filter((i) => (i.progress || 0) < 100);
-  const latestRowItems = (() => {
-    const cwIds = new Set(unfinishedWatching.map((i) => i.id));
-    const topIds = new Set([...sourceLatest].sort((a, b) => (b.hits || 0) - (a.hits || 0)).slice(0, 5).map((i) => i.id));
-    const rest = sourceLatest.filter((item) => !topIds.has(item.id) && !cwIds.has(item.id));
-    return rest.length > 0 ? rest : sourceLatest;
-  })();
+  // 最新上映=源数据原样展示，不按观看状态/hits 剔除（问题24）
+  const latestRowItems = sourceLatest;
   const liveAllChannels = enabledLiveSources.flatMap((s) => {
     const chans = liveChannels[s.id];
     if (chans && chans.length > 0) return chans.map((ch) => ({ ...ch, sourceId: s.id, sourceName: s.name }));
@@ -1577,23 +1681,19 @@ function AppContent() {
               {unfinishedWatching.map((item) => (
                 <View key={item.id} testID={`continue-card-${item.id}`} style={[styles.continuePage, { width: continueCardWidth }]}>
                   <Pressable style={styles.continueCard} accessibilityLabel={item.title} onPress={() => openItem(item)}>
-                    {item.poster ? (
-                      <Image source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }} style={styles.continueImg} />
-                    ) : (
-                      <View style={[styles.continueImg, styles.posterFallback]} />
-                    )}
+                    <PosterImage uri={item.poster} sourceApi={item.cmsSourceApi} style={styles.continueImg} fallback={<View style={[styles.continueImg, styles.posterFallback]} />} />
                     <View style={styles.continueShade} />
                     <View style={styles.continueIn}>
-                      <View style={styles.continueBadge}>
-                        <Text style={styles.continueBadgeText}>{t("homeContinue")}</Text>
-                      </View>
                       <Text style={styles.continueTitle} numberOfLines={1}>
-                        {(item.currentEpisode || 0) > 0 && (item.episodes || 1) > 1
-                          ? `${item.title} ${tf("epTitle", { v0: item.currentEpisode })}`
-                          : item.title}
+                        {item.title}
                       </Text>
                       <Text style={styles.continueSub} numberOfLines={1}>
-                        {displayTimeLeft(lang, item.timeLeft || "")} · {tf("watchedPct", { v0: Math.round(item.progress || 0) })}
+                        {(item.progress || 0) <= 0
+                          ? (item.episodes || 1) > 1
+                            ? tf("epJustStarted", { v0: item.currentEpisode || 1 })
+                            : t("justStarted")
+                          : displayTimeLeft(lang, item.timeLeft || "")}{" "}
+                        · {tf("watchedPct", { v0: Math.round(item.progress || 0) })}
                       </Text>
                       {item.watchedAt ? (
                         <Text style={styles.continueSub}>
@@ -1704,13 +1804,7 @@ function AppContent() {
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
               {liveRowChannels.map((ch, i) => (
                 <Pressable key={`${ch.sourceId}-${i}`} style={styles.liveCard} accessibilityLabel={ch.name} onPress={() => playLiveChannel(ch)}>
-                  {ch.logo ? (
-                    <Image source={{ uri: ch.logo, headers: doubanImageHeaders(ch.logo) }} style={styles.liveLogo} />
-                  ) : (
-                    <Text style={styles.liveName} numberOfLines={2}>
-                      {ch.name}
-                    </Text>
-                  )}
+                  <PosterImage uri={ch.logo} style={styles.liveLogo} fallback={<Text style={styles.liveName} numberOfLines={2}>{ch.name}</Text>} />
                   <View style={styles.liveBadge}>
                     <View style={styles.liveDot} />
                     <Text style={styles.liveBadgeText}>LIVE</Text>
@@ -1759,13 +1853,14 @@ function AppContent() {
         setSelectedCategory={setSelectedCategory}
         items={categoryItems}
         state={categoryState}
-        classesLoading={classesFetchState === "loading" && categoryState !== "loading"}
+        classesLoading={classesFetchState === "loading" && !(cmsClasses.length > 0 && cmsClassesApi === categorySource()?.api)}
+        hasSources={!!categorySource()}
         onRetry={() => setCategoryRetryNonce((n) => n + 1)}
         onGoConfig={() => {
           switchTab("profile");
           setProfilePage("data");
         }}
-        hasMore={categoryPage < categoryPageCount}
+        hasMore={!categoryFetching && categoryPage < categoryPageCount}
         loadingMore={categoryLoadingMore}
         onLoadMore={loadMoreCategory}
         onOpen={openItem}
@@ -1872,9 +1967,11 @@ function AppContent() {
               {t("searchResultsFor")}
               <Text style={styles.searchResultsQuery}>“{searchQuery}”</Text>
             </Text>
-            <Text style={styles.searchResultsCount}>
-              {total} {t("resultCount")}
-            </Text>
+            {searchLoading && total === 0 ? null : (
+              <Text style={styles.searchResultsCount}>
+                {total} {t("resultCount")}
+              </Text>
+            )}
           </View>
         ) : null}
 
@@ -1897,17 +1994,19 @@ function AppContent() {
                   <Text style={styles.secondaryBtnText}>{t("changeKeyword")}</Text>
                 </Pressable>
               )}
-              <Pressable
-                style={styles.primaryBtn}
-                onPress={() => {
-                  closeSearch();
-                  switchTab("profile");
-                  setProfilePage("data");
-                }}
-              >
-                <GradientFill />
-                <Text style={styles.primaryBtnText}>{t("emptyBtn")}</Text>
-              </Pressable>
+              {videoSources.filter((x) => x.enabled).length === 0 ? (
+                <Pressable
+                  style={styles.primaryBtn}
+                  onPress={() => {
+                    closeSearch();
+                    switchTab("profile");
+                    setProfilePage("data");
+                  }}
+                >
+                  <GradientFill />
+                  <Text style={styles.primaryBtnText}>{t("emptyBtn")}</Text>
+                </Pressable>
+              ) : null}
             </View>
           )
         ) : (
@@ -1969,9 +2068,7 @@ function AppContent() {
     showToast,
     openNotifications: () => {
       setNotifyDrawerOpen(true);
-      setUnreadNotice(false);
     },
-    unreadNotice,
     noticeCount: (unfinishedWatching[2] ? 1 : 0) + (unfinishedWatching[0] ? 1 : 0),
     videoSources,
     setVideoSources,
@@ -2197,7 +2294,7 @@ function AppContent() {
                 placeholder={t("searchPlaceholder")}
                 placeholderTextColor={C.muted}
                 accessibilityLabel={t("searchPlaceholder")}
-                autoFocus
+                autoFocus={searchAutoFocus}
                 returnKeyType="search"
               />
               {searchQuery ? (
@@ -2232,11 +2329,9 @@ function AppContent() {
                   accessibilityLabel={t("notifications")}
                   onPress={() => {
                     setNotifyDrawerOpen(true);
-                    setUnreadNotice(false);
                   }}
                 >
                   <Feather name="bell" size={20} color={C.text2} />
-                  {unreadNotice && noticeList.length > 0 ? <View style={styles.bellDot} /> : null}
                 </Pressable>
               ) : null}
               <Pressable style={styles.bellBtn} accessibilityLabel={t("searchAction")} onPress={openSearch}>
@@ -2252,6 +2347,7 @@ function AppContent() {
         <ProfileHome ctx={ctx} onOpenPage={setProfilePage} />
       )}
 
+      {!activePlayerItem ? (
       <View style={[styles.tabBar, { paddingBottom: insets.bottom + 4 }]}>
         {tabs.map((x) => (
           <Pressable
@@ -2279,6 +2375,7 @@ function AppContent() {
           </Pressable>
         ))}
       </View>
+      ) : null}
 
       {/* 设置子页层 */}
       {profilePage ? (
@@ -2348,7 +2445,7 @@ function AppContent() {
           probes={sourceProbes}
           probe={probeSourcesByTitle}
           related={relatedFor(activeDetailItem)}
-          onClose={() => setActiveDetailItem(null)}
+          onClose={() => { invalidateSourceSwitch(); setActiveDetailItem(null); }}
           onPlay={playItemWithDetail}
           onCastSearch={(name) => {
             setActiveDetailItem(null);
@@ -2455,6 +2552,13 @@ function AppContent() {
         )}
       </Sheet>
 
+      {sourceSwitching ? (
+        <View testID="source-switch-loading" pointerEvents="none" style={styles.doubanOpening}>
+          <ActivityIndicator color={C.purpleBright} />
+          <Text style={styles.toastText}>{t("loadingText")}</Text>
+        </View>
+      ) : null}
+
       {doubanOpening ? (
         <View testID="douban-open-loading" pointerEvents="none" style={styles.doubanOpening}>
           <ActivityIndicator color={C.purpleBright} />
@@ -2515,6 +2619,7 @@ function CategoryBody({
   items: cmsItems,
   state: cmsState,
   classesLoading,
+  hasSources,
   onRetry,
   onGoConfig,
   hasMore,
@@ -2532,6 +2637,7 @@ function CategoryBody({
   items: VideoItem[];
   state: "idle" | "loading" | "ok" | "fail";
   classesLoading?: boolean;
+  hasSources?: boolean;
   onRetry: () => void;
   onGoConfig: () => void;
   hasMore: boolean;
@@ -2595,9 +2701,8 @@ function CategoryBody({
           </Pressable>
         ))}
       </ScrollView>
-      {classesLoading ? <Text style={styles.categoryLoading}>{t("loadingText")}</Text> : null}
       <View style={styles.categoryHead}>
-        {hasFilterOptions ? (
+        {cmsState === "ok" && hasFilterOptions ? (
           <Pressable
             style={[styles.filterToggle, filtersOpen || hasAnyFilter ? styles.filterToggleActive : null]}
             onPress={() => setFiltersOpen((v) => !v)}
@@ -2611,20 +2716,20 @@ function CategoryBody({
           </Pressable>
         ) : null}
       </View>
-      {showFilterRows && filterGenres.length >= 2 ? filterRow(t("filterGenre"), filterGenres, effGenre, setGenreFilter) : null}
-      {showFilterRows && filterYears.length >= 2 ? filterRow(t("filterYear"), filterYears, effYear, setYearFilter) : null}
-      {showFilterRows && filterAreas.length >= 2 ? filterRow(t("filterArea"), filterAreas, effArea, setAreaFilter) : null}
-      {filtersOpen && hasFilterOptions ? <Text style={styles.filterScopeNote}>{t("filterScopeNote")}</Text> : null}
+      {cmsState === "ok" && showFilterRows && filterGenres.length >= 2 ? filterRow(t("filterGenre"), filterGenres, effGenre, setGenreFilter) : null}
+      {cmsState === "ok" && showFilterRows && filterYears.length >= 2 ? filterRow(t("filterYear"), filterYears, effYear, setYearFilter) : null}
+      {cmsState === "ok" && showFilterRows && filterAreas.length >= 2 ? filterRow(t("filterArea"), filterAreas, effArea, setAreaFilter) : null}
+      {cmsState === "ok" && filtersOpen && hasFilterOptions ? <Text style={styles.filterScopeNote}>{t("filterScopeNote")}</Text> : null}
     </View>
   );
 
   const emptyView =
-    cmsState === "loading" ? (
-      <Text style={styles.categoryLoading}>{t("loadingText")}</Text>
-    ) : cmsState === "fail" ? (
+    cmsState === "fail" ? (
       <Pressable style={styles.retryBar} onPress={onRetry}>
         <Feather name="refresh-cw" size={14} color={C.purpleBright} /><Text style={styles.retryBarText}>{t("loadFailRetry")}</Text>
       </Pressable>
+    ) : classesLoading || cmsState === "loading" || (cmsState === "idle" && hasSources) ? (
+      <Text style={styles.categoryLoading}>{t("loadingText")}</Text>
     ) : hasAnyFilter ? (
       <View style={styles.categoryEmpty}>
         <Feather name="grid" size={36} color={C.muted} />
@@ -2645,9 +2750,15 @@ function CategoryBody({
       <View style={styles.categoryEmpty}>
         <Feather name="grid" size={36} color={C.muted} />
         <Text style={styles.categoryEmptyText}>{t("emptyCategory")}</Text>
-        <Pressable style={styles.primaryBtn} onPress={onGoConfig}><GradientFill />
-          <Text style={styles.primaryBtnText}>{t("emptyBtn")}</Text>
-        </Pressable>
+        {hasSources ? (
+          <Pressable style={styles.retryBar} onPress={onRetry}>
+            <Feather name="refresh-cw" size={14} color={C.purpleBright} /><Text style={styles.retryBarText}>{t("loadFailRetry")}</Text>
+          </Pressable>
+        ) : (
+          <Pressable style={styles.primaryBtn} onPress={onGoConfig}><GradientFill />
+            <Text style={styles.primaryBtnText}>{t("emptyBtn")}</Text>
+          </Pressable>
+        )}
       </View>
     );
 
@@ -2705,7 +2816,6 @@ const makeStyles = (C: ThemeTokens) =>
   bellBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   headerActions: { flexDirection: "row", alignItems: "center" },
   bellText: { fontSize: 17 },
-  bellDot: { position: "absolute", top: 8, right: 9, width: 9, height: 9, borderRadius: 5, backgroundColor: C.red },
   textInputFull: { backgroundColor: C.surface2, borderRadius: 14, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10, minHeight: 44 },
   noticeRow: { flexDirection: "row", alignItems: "center", paddingVertical: 12, gap: 8 },
   noticeText: { color: C.text2, fontSize: 14, flex: 1 },

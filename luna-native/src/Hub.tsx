@@ -3,25 +3,31 @@
 // 追剧排序：有更新置顶，其余按最近观看倒序；历史按 watchedAt 相对日期分组。
 
 import { useMemo, useState } from "react";
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
 import { displayTimeLeft, type VideoItem } from "./data";
+import { PosterImage } from "./PosterCard";
 import type { AppCtx } from "./ctx";
 import type { ThemeTokens } from "./theme";
 
-// 豆瓣图片防盗链：doubanio.com 域名的图片请求带 Referer，其余图片不加 header
-function doubanImageHeaders(uri: string) {
-  try {
-    const host = new URL(uri).hostname;
-    return host.includes("doubanio.com") ? { Referer: "https://movie.douban.com/" } : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-
 type HubTab = "watchlist" | "continue" | "history";
+
+// 继续/历史副行统一口径（与 data.ts continueTimeLeftLabel 同口径，本地派生）：
+// timeLeft 本身已含集数（如「第3集 还剩…」），不再套 epWithSuffix 避免集数重复；
+// progress<=0 时 timeLeft 可能是切集前的旧值，改显刚刚开始；>=100 显已看完。
+function continueLabel(
+  t: (key: string) => string,
+  tf: (key: string, vars: Record<string, any>) => string,
+  lang: Parameters<typeof displayTimeLeft>[0],
+  item: VideoItem,
+): string {
+  const progress = typeof item.progress === "number" && Number.isFinite(item.progress) ? item.progress : 0;
+  if (progress <= 0)
+    return (item.episodes || 1) > 1 ? tf("epJustStarted", { v0: item.currentEpisode || 1 }) : t("justStarted");
+  if (progress >= 100) return t("finishedWatching");
+  return displayTimeLeft(lang, typeof item.timeLeft === "string" ? item.timeLeft : "");
+}
 
 export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem[]; freshPool: VideoItem[] }) {
   const C = ctx.theme;
@@ -75,11 +81,16 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
   ) => (
     <Pressable key={item.id} style={styles.row} accessibilityLabel={item.title} onPress={opts.onRowClick}>
       <View style={styles.thumb}>
-        {item.poster ? (
-          <Image source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }} style={styles.thumbImg} />
-        ) : (
-          <Text style={styles.thumbFallback}>{(item.title || "?").slice(0, 1)}</Text>
-        )}
+        <PosterImage
+          uri={item.poster}
+          sourceApi={item.cmsSourceApi}
+          style={styles.thumbImg}
+          fallback={
+            <View style={[styles.thumbImg, styles.thumbFallbackWrap]}>
+              <Text style={styles.thumbFallback}>{(item.title || "?").slice(0, 1)}</Text>
+            </View>
+          }
+        />
         {opts.finished ? (
           <View style={styles.doneBadge}>
             <Text style={styles.doneBadgeText}>{t("finishedWatching")}</Text>
@@ -156,29 +167,8 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
       <View style={styles.overview}>
         <Text style={styles.overviewTitle}>{t("hubOverview")}</Text>
         <Text style={styles.overviewDesc}>{t("hubDesc")}</Text>
-        <View style={styles.pills}>
-          {(
-            [
-              { id: "watchlist" as HubTab, label: t("tabWatchlist"), count: sortedWatchlistItems.length },
-              { id: "history" as HubTab, label: t("tabHistory"), count: watchHistory.length },
-              { id: "continue" as HubTab, label: t("tabContinue"), count: unfinishedWatching.length },
-            ]
-          ).map((pill) => (
-            <Pressable
-              key={pill.id}
-              style={[styles.pill, hubTab === pill.id ? styles.pillOn : null]}
-              accessibilityLabel={`${pill.count} ${pill.label}`}
-              onPress={() => {
-                setHubTab(pill.id);
-              }}
-            >
-              <Text style={styles.pillCount}>{pill.count}</Text>
-              <Text style={styles.pillLabel}>{pill.label}</Text>
-            </Pressable>
-          ))}
-        </View>
       </View>
-      <View style={styles.tabs} accessibilityRole="tablist" accessibilityLabel={t("hubTitle")}>
+      <View style={styles.tabs} accessibilityRole="tablist">
         {tabs.map((tb) => (
           <Pressable
             key={tb.id}
@@ -215,13 +205,16 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
                   return (
                     <View key={item.id} style={styles.card}>
                       <Pressable style={styles.cardPoster} accessibilityLabel={item.title} onPress={openDetail}>
-                        {item.poster ? (
-                          <Image source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }} style={styles.cardImg} />
-                        ) : (
-                          <View style={[styles.cardImg, styles.cardFallback]}>
-                            <Text style={styles.thumbFallback}>{(item.title || "?").slice(0, 1)}</Text>
-                          </View>
-                        )}
+                        <PosterImage
+                          uri={item.poster}
+                          sourceApi={item.cmsSourceApi}
+                          style={styles.cardImg}
+                          fallback={
+                            <View style={[styles.cardImg, styles.cardFallback]}>
+                              <Text style={styles.thumbFallback}>{(item.title || "?").slice(0, 1)}</Text>
+                            </View>
+                          }
+                        />
                         <View style={styles.cardBadge}>
                           <Text style={styles.cardBadgeText}>{hasUpdate ? t("badgeHasUpdate") : t("badgeFollowing")}</Text>
                         </View>
@@ -282,7 +275,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
           ) : (
             unfinishedWatching.map((item) =>
               hubRow(item, {
-                subtitle: `${(item.currentEpisode || 0) > 0 ? tf("epWithSuffix", { v0: item.currentEpisode, v1: displayTimeLeft(lang, item.timeLeft || "") }) : displayTimeLeft(lang, item.timeLeft || "")} · ${tf("watchedPct", { v0: Math.round(item.progress || 0) })}`,
+                subtitle: [continueLabel(t, tf, lang, item), tf("watchedPct", { v0: Math.round(item.progress || 0) })].filter(Boolean).join(" · "),
                 progress: item.progress ?? 0,
                 onRowClick: () => playItemWithDetail(item, item.currentEpisode || 1),
                 showPlay: true,
@@ -316,7 +309,7 @@ export function HubPage({ ctx, pool, freshPool }: { ctx: AppCtx; pool: VideoItem
               </View>
               {g.items.map((item) =>
                 hubRow(item, {
-                  subtitle: `${(item.currentEpisode || 0) > 0 ? tf("epWithSuffix", { v0: item.currentEpisode, v1: displayTimeLeft(lang, item.timeLeft || "") }) : displayTimeLeft(lang, item.timeLeft || "")}${item.watchedAt ? ` · ${new Date(item.watchedAt).toTimeString().slice(0, 5)}` : ""}`,
+                  subtitle: [continueLabel(t, tf, lang, item), item.watchedAt ? new Date(item.watchedAt).toTimeString().slice(0, 5) : ""].filter(Boolean).join(" · "),
                   progress: item.progress ?? 0,
                   onRowClick: () => openCmsDetail(item),
                   showPlay: true,
@@ -345,7 +338,6 @@ const makeStyles = (C: ThemeTokens) =>
   headRight: { flexDirection: "row", alignItems: "center", gap: 4 },
   bellBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   bellText: { fontSize: 17 },
-  bellDot: { position: "absolute", top: 8, right: 8, width: 8, height: 8, borderRadius: 4, backgroundColor: C.red },
   pageTitle: { color: C.text, fontSize: 20, fontWeight: "700" },
   editBtn: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8 },
   editBtnText: { color: C.purpleBright, fontSize: 14 },
@@ -362,6 +354,7 @@ const makeStyles = (C: ThemeTokens) =>
   thumb: { width: 48, height: 72, borderRadius: 8, overflow: "hidden", backgroundColor: C.surface2, alignItems: "center", justifyContent: "center" },
   thumbImg: { width: "100%", height: "100%" },
   thumbFallback: { color: C.purpleBright, fontSize: 20, fontWeight: "600" },
+  thumbFallbackWrap: { alignItems: "center", justifyContent: "center" },
   rowMain: { flex: 1 },
   rowTitle: { color: C.text, fontSize: 14, fontWeight: "600" },
   rowSub: { color: C.muted, fontSize: 13, marginTop: 4 },
@@ -396,13 +389,13 @@ const makeStyles = (C: ThemeTokens) =>
   pillCount: { color: C.text, fontSize: 15, fontWeight: "700" },
   pillLabel: { color: C.text2, fontSize: 13 },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
-  card: { width: "48%", flexGrow: 1, backgroundColor: C.surface, borderRadius: 16, overflow: "hidden", marginBottom: 12 },
+  card: { width: "48%", backgroundColor: C.surface, borderRadius: 16, overflow: "hidden", marginBottom: 12 },
   cardPoster: { height: 190 },
   cardImg: { width: "100%", height: "100%" },
   cardFallback: { backgroundColor: C.surface2, alignItems: "center", justifyContent: "center" },
   cardBadge: { position: "absolute", top: 10, left: 10, backgroundColor: "rgba(11,15,42,0.72)", borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
   cardBadgeText: { color: "#fff", fontSize: 11 },
-  cardHeart: { position: "absolute", top: 8, right: 8, width: 36, height: 36, borderRadius: 18, backgroundColor: "rgba(11,15,42,0.72)", alignItems: "center", justifyContent: "center" },
+  cardHeart: { position: "absolute", top: 8, right: 8, width: 36, height: 36, borderRadius: 18, backgroundColor: "rgba(0,0,0,0.72)", alignItems: "center", justifyContent: "center" },
   cardTitle: { position: "absolute", left: 12, right: 12, bottom: 10, color: "#fff", fontSize: 15, fontWeight: "700", textShadowColor: "rgba(0,0,0,0.6)", textShadowRadius: 6 },
   cardBody: { padding: 12 },
   cardSub: { color: C.muted, fontSize: 13, marginBottom: 10 },

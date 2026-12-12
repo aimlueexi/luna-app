@@ -5,27 +5,32 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Animated, Image, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
+import { Animated, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
 import { displayTimeLeft, episodeRangeLabel, getEpisodePage, type VideoItem, type VideoSource } from "./data";
 import { catLabel, type LangCode } from "./i18n";
-import { PosterCard } from "./PosterCard";
+import { PosterCard, PosterImage } from "./PosterCard";
 import type { ProbeResult } from "./probe";
 import { Sheet } from "./Sheet";
 import { SourcesSheetBody } from "./SourcesSheet";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
-// 豆瓣图片防盗链：doubanio.com 域名的图片请求带 Referer，其余图片不加 header
-function doubanImageHeaders(uri: string) {
-  try {
-    const host = new URL(uri).hostname;
-    return host.includes("doubanio.com") ? { Referer: "https://movie.douban.com/" } : undefined;
-  } catch {
-    return undefined;
-  }
+// 历史副行统一口径（与 Hub/data.ts continueTimeLeftLabel 同口径，本地派生）：
+// timeLeft 已含集数，不再套 epWithSuffix；progress<=0 显刚刚开始（旧 timeLeft 不可信），
+// >=100 显已看完，其余 timeLeft 原样（-- 占位经 displayTimeLeft 归一）。
+function continueLabel(
+  t: (key: string) => string,
+  tf: (key: string, vars: Record<string, any>) => string,
+  lang: LangCode,
+  item: VideoItem,
+): string {
+  const progress = typeof item.progress === "number" && Number.isFinite(item.progress) ? item.progress : 0;
+  if (progress <= 0)
+    return (item.episodes || 1) > 1 ? tf("epJustStarted", { v0: item.currentEpisode || 1 }) : t("justStarted");
+  if (progress >= 100) return t("finishedWatching");
+  return displayTimeLeft(lang, typeof item.timeLeft === "string" ? item.timeLeft : "");
 }
-
 
 export function DetailPage({
   item,
@@ -78,7 +83,6 @@ export function DetailPage({
   const [barVisible, setBarVisible] = useState(false);
   const barVisibleRef = useRef(false);
   const scrollY = useRef(new Animated.Value(0)).current;
-  const [imgFail, setImgFail] = useState(false);
 
   // 单集（电影/短片）判定：集数 ≤1 且详情 enrich 已结束（加载中不算，避免剧集先闪成单集）
   const singleEp = (item.episodes || 1) <= 1 && !loading;
@@ -90,16 +94,14 @@ export function DetailPage({
         ? t("playNow")
         : t("playEp1");
   const doPlay = (ep: number) => {
-    const target = item;
-    onClose();
-    onPlay(target, ep);
+    // 不先关详情：取详情期间详情承接，播放器就绪后由 App 关闭（不闪首页）
+    onPlay(item, ep);
   };
 
   // 打开详情时简介收起、选集页码定位到当前集所在页、迷你栏与视差重置
   useEffect(() => {
     setDescExpanded(false);
     setSourceSheet(false);
-    setImgFail(false);
     barVisibleRef.current = false;
     setBarVisible(false);
     scrollY.setValue(0);
@@ -155,13 +157,14 @@ export function DetailPage({
       <Animated.ScrollView style={styles.flex} onScroll={onScroll} scrollEventThrottle={16} contentContainerStyle={styles.content}>
         {/* 16:9 背景图（视差） + 底部信息 */}
         <View style={styles.backdrop}>
-          {item.poster && !imgFail ? (
-            <Animated.Image
-              source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }}
-              style={[styles.backdropImg, { transform: [{ translateY: backdropTranslate }] }]}
-              onError={() => setImgFail(true)}
+          <Animated.View style={[styles.backdropImg, { transform: [{ translateY: backdropTranslate }] }]}>
+            <PosterImage
+              uri={item.poster}
+              sourceApi={item.cmsSourceApi}
+              style={styles.backdropPoster}
+              fallback={<View style={styles.backdropFallback} />}
             />
-          ) : null}
+          </Animated.View>
           <View style={styles.backdropShade} />
           <Pressable style={styles.backBtn} onPress={onClose} accessibilityLabel={t("close")}>
             <Feather name="arrow-left" size={21} color={C.textOnMedia} />
@@ -217,12 +220,12 @@ export function DetailPage({
           </View>
 
           {/* 历史进度条 */}
-          {histEntry && (histEntry.progress || 0) > 0 ? (
+          {histEntry ? (
             <View style={styles.progressRow}>
               <View style={styles.progressTrack}>
-                <View style={[styles.progressFill, { width: `${Math.min(100, histEntry.progress || 0)}%` }]} />
+                <View style={[styles.progressFill, { width: `${Math.min(100, Math.max(0, histEntry.progress || 0))}%` }]} />
               </View>
-              <Text style={styles.progressText}>{displayTimeLeft(lang, histEntry.timeLeft || "")}</Text>
+              <Text style={styles.progressText}>{continueLabel(t, tf, lang, histEntry)}</Text>
             </View>
           ) : null}
 
@@ -377,7 +380,9 @@ const makeStyles = (C: ThemeTokens, insets: { top: number }) =>
   miniPlay: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 14, paddingVertical: 8, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   miniPlayText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   backdrop: { width: "100%", aspectRatio: 16 / 9, backgroundColor: C.surface2, overflow: "hidden" },
-  backdropImg: { position: "absolute", top: -60, left: 0, right: 0, bottom: 0, resizeMode: "cover" },
+  backdropImg: { position: "absolute", top: -60, left: 0, right: 0, bottom: 0 },
+  backdropPoster: { width: "100%", height: "100%" },
+  backdropFallback: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.surface2 },
   backdropShade: { position: "absolute", left: 0, right: 0, bottom: 0, top: 0, backgroundColor: "rgba(11,15,42,0.35)" },
   backBtn: {
     position: "absolute",

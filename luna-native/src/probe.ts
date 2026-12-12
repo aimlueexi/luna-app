@@ -3,7 +3,7 @@
 // 避免「接口测速最快但流已 404」的源被推荐/自动切过去。原生端 fetch 直连。
 
 import { useCallback, useRef, useState } from "react";
-import { fetchJsonViaProxy, mapCmsVod, type VideoSource } from "./data";
+import { fetchJsonViaProxy, mapCmsVod, TIMEOUT_CMS, type VideoSource } from "./data";
 
 export type ProbeResult = {
   status: "probing" | "ok" | "notfound" | "fail" | "streamfail";
@@ -28,7 +28,8 @@ export async function checkStreamAlive(url: string, timeoutMs = 6000): Promise<b
   const deadline = Date.now() + timeoutMs;
   const fetchHead = async (u: string, range = false): Promise<any | null> => {
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const remain = Math.max(500, deadline - Date.now());
+    const remain = deadline - Date.now();
+    if (remain <= 0) return null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), remain) : null;
     try {
       const res = await fetch(u, {
@@ -84,47 +85,80 @@ export function useSourceProbes(videoSources: VideoSource[], adultFilter: boolea
   const probesRef = useRef(probes);
   probesRef.current = probes;
   const probeTitleRef = useRef<string>("");
+  // title 代次：换片后旧片的在途探测结果一律丢弃，不覆盖新片的 probes
+  const probeGenRef = useRef(0);
+  // 并发池（上限 4，跨多次 probe 调用共享）：源多时不一窝蜂打满连接
+  const activeRef = useRef(0);
+  const waitersRef = useRef<Array<() => void>>([]);
+  const acquire = useCallback((): Promise<void> => {
+    if (activeRef.current < 4) {
+      activeRef.current += 1;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => waitersRef.current.push(resolve));
+  }, []);
+  const release = useCallback(() => {
+    const next = waitersRef.current.shift();
+    if (next) next();
+    else activeRef.current = Math.max(0, activeRef.current - 1);
+  }, []);
 
   const probe = useCallback(
     (title: string, force = false) => {
       if (!title || typeof fetch !== "function") return;
       if (probeTitleRef.current !== title) {
         probeTitleRef.current = title;
+        probeGenRef.current += 1;
         setProbes({});
         force = true;
       }
+      const gen = probeGenRef.current;
+      const isCurrent = () => probeGenRef.current === gen && probeTitleRef.current === title;
+      const setProbe = (id: string, result: ProbeResult) => {
+        if (!isCurrent()) return;
+        setProbes((p) => ({ ...p, [id]: result }));
+      };
       const pool = videoSources.filter((s) => s.enabled && !((adultFilter || hideAdultSource) && s.isAdult));
       const ordered = [...pool].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
       ordered.forEach((s) => {
         if (!force && probesRef.current[s.id] && probesRef.current[s.id].status !== "probing") return;
-        setProbes((p) => ({ ...p, [s.id]: { status: "probing" } }));
-        const t0 = Date.now();
-        fetchJsonViaProxy(`${s.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(title)}`)
-          .then(async (d) => {
+        setProbe(s.id, { status: "probing" });
+        void (async () => {
+          await acquire();
+          const t0 = Date.now();
+          try {
+            if (!isCurrent()) return;
+            const d = await fetchJsonViaProxy(
+              `${s.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(title)}`,
+              "",
+              "",
+              TIMEOUT_CMS,
+            );
             const list = Array.isArray(d?.list) ? d.list : [];
             const hit = list.find((v: any) => (v.vod_name || "").trim() === title.trim());
             if (!hit) {
-              setProbes((p) => ({ ...p, [s.id]: { status: "notfound", ms: Date.now() - t0 } }));
+              setProbe(s.id, { status: "notfound", ms: Date.now() - t0 });
               return;
             }
             const firstGroup = String(hit.vod_play_url || "").split("$$$")[0] || "";
             const episodes = firstGroup ? firstGroup.split("#").filter(Boolean).length : 0;
             const streamUrl = firstEpisodeUrl(hit.vod_play_url || "");
-            const alive = streamUrl ? await checkStreamAlive(streamUrl) : false;
-            setProbes((p) => ({
-              ...p,
-              [s.id]: {
-                status: alive ? "ok" : "streamfail",
-                ms: Date.now() - t0,
-                episodes,
-                hit: mapCmsVod(hit, s.name, s.api, s.detailUrl || ""),
-              },
-            }));
-          })
-          .catch(() => setProbes((p) => ({ ...p, [s.id]: { status: "fail", ms: Date.now() - t0 } })));
+            const alive = streamUrl ? await checkStreamAlive(streamUrl, TIMEOUT_CMS) : false;
+            setProbe(s.id, {
+              status: alive ? "ok" : "streamfail",
+              ms: Date.now() - t0,
+              episodes,
+              hit: mapCmsVod(hit, s.name, s.api, s.detailUrl || ""),
+            });
+          } catch {
+            setProbe(s.id, { status: "fail", ms: Date.now() - t0 });
+          } finally {
+            release();
+          }
+        })();
       });
     },
-    [videoSources, adultFilter, hideAdultSource],
+    [videoSources, adultFilter, hideAdultSource, acquire, release],
   );
 
   return { probes, probe };

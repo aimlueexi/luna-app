@@ -8,7 +8,7 @@ jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
 );
 
-// mock CMS 最新列表：8 条，hits 递减；最新上映排除热榜前 5 后应剩第 6-8 条
+// mock CMS 最新列表：8 条，hits 递减；新基线最新上映=源数据全量，不再排除热榜前 5
 const cmsList = Array.from({ length: 8 }, (_, i) => ({
   vod_id: 101 + i,
   vod_name: `测试片${i + 1}`,
@@ -48,7 +48,7 @@ describe("Luna native app 首页（批次 1）", () => {
     getByText("去配置视频源");
   });
 
-  it("有源时最新上映渲染（排除热榜前 5），无豆瓣主推卡", async () => {
+  it("有源时最新上映渲染源数据全量（含热榜前 5），无豆瓣主推卡", async () => {
     await AsyncStorage.setItem("luna-disclaimer-accepted", "1");
     await AsyncStorage.setItem(
       "luna-video-sources",
@@ -56,8 +56,9 @@ describe("Luna native app 首页（批次 1）", () => {
     );
     const { getByText, getAllByText, queryByText } = await render(<App />);
     await waitFor(() => getByText("最新上映"));
-    await waitFor(() => getByText("测试片6"));
-    expect(queryByText("测试片1")).toBeNull();
+    await waitFor(() => getByText("测试片1"));
+    getByText("测试片6");
+    getByText("测试片8");
     // 豆瓣第 1 条只在豆瓣行出现一次（主推卡已删，2026-12-11 基线）
     await waitFor(() => expect(getAllByText("豆瓣热片一")).toHaveLength(1));
     getByText("已经到底啦");

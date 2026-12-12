@@ -133,7 +133,6 @@ export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: 
         <Text style={styles.profileTitle}>{t("profileTitle")}</Text>
         <Pressable style={styles.bellBtn} accessibilityLabel={t("notifications")} onPress={ctx.openNotifications}>
           <Feather name="bell" size={20} color={C.text2} />
-          {ctx.unreadNotice && ctx.noticeCount > 0 ? <View style={styles.bellDot} /> : null}
         </Pressable>
       </View>
       <View style={styles.overviewCard}>
@@ -685,7 +684,6 @@ const makeStyles = (C: ThemeTokens) =>
   profileHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   bellBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   bellText: { fontSize: 17 },
-  bellDot: { position: "absolute", top: 8, right: 8, width: 8, height: 8, borderRadius: 4, backgroundColor: C.red },
   overviewCard: { backgroundColor: C.surface, borderRadius: 14, padding: 16 },
   overviewBadge: { color: C.accentText, fontSize: 13 },
   overviewTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginTop: 4 },

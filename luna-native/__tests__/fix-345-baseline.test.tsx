@@ -272,7 +272,7 @@ describe("问题5：分类表补取/重试/缓存/全失败态", () => {
     await waitFor(() => u.getByText("电影甲"), { timeout: 3000 });
   });
 
-  it("5.2 补取分类表期间分类页显加载中，不显空态", async () => {
+  it("5.2 补取分类表期间已有内容不显空态/误导加载，签补齐后出现", async () => {
     let listCalls = 0;
     const gate = deferred<any>();
     fetchRule = (u) => {
@@ -287,7 +287,10 @@ describe("问题5：分类表补取/重试/缓存/全失败态", () => {
     const u = await render(<App />);
     await waitFor(() => u.getByText("首页片"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("分类"));
-    await waitFor(() => u.getByText("加载中…"), { timeout: 3000 });
+    // M3：全部内容已到、仅分类签补取中，不显空态也不显无指向的加载文案
+    await waitFor(() => u.getByText("首页片"), { timeout: 3000 });
+    expect(u.queryByText("该分类下暂无内容")).toBeNull();
+    expect(u.queryByText("加载中…")).toBeNull();
     await act(async () => { gate.resolve(jsonRes({ list: [vod(901, "首页片")], class: classes })); });
     await waitFor(() => u.getByLabelText("国产剧"), { timeout: 3000 });
   });

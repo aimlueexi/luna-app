@@ -2,20 +2,73 @@
 // 点按开详情；右上角爱心追剧/取消追剧（对齐原型 .poster-heart）；继续观看行带进度条；
 // 无海报/加载失败时渐变占位。
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Animated, Image, Pressable, StyleSheet, Text, View, type ImageStyle, type StyleProp } from "react-native";
 import { Feather } from "@expo/vector-icons";
-import type { VideoItem } from "./data";
+import { getGeneralProxyBase, imageHeaders, proxyFetchUrl, type VideoItem } from "./data";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
-// 豆瓣图片防盗链：doubanio.com 域名的图片请求带 Referer，其余图片不加 header
-function doubanImageHeaders(uri: string) {
-  try {
-    const host = new URL(uri).hostname;
-    return host.includes("doubanio.com") ? { Referer: "https://movie.douban.com/" } : undefined;
-  } catch {
-    return undefined;
+// 共享海报图（各页共用，替代各文件自带的 doubanImageHeaders + Image）：
+// attempt0 原 uri + Referer（imageHeaders 唯一实现）；失败后 attempt1 已配通用代理时
+// 走代理转发，未配时同 uri 换 Referer（源站 origin ↔ 海报 origin，无可换时去 header）；
+// 再失败 attempt2 渲染 fallback。归一：// 补 https、http 升级 https，绝不降级 http；
+// uri 变化自动重置 attempt。
+export function PosterImage({
+  uri,
+  sourceApi,
+  style,
+  fallback,
+  onLoad,
+  onFail,
+}: {
+  uri?: string | null;
+  sourceApi?: string;
+  style?: StyleProp<ImageStyle>;
+  fallback?: ReactNode;
+  onLoad?: () => void;
+  onFail?: () => void;
+}) {
+  const normalized = (uri || "").trim().replace(/^\/\//, "https://").replace(/^http:\/\//i, "https://");
+  const [state, setState] = useState<{ uri: string; attempt: number }>({ uri: normalized, attempt: 0 });
+  const attempt = state.uri === normalized ? state.attempt : 0;
+  if (!normalized || attempt >= 2) return <>{fallback ?? null}</>;
+  let sourceUri = normalized;
+  let headers = imageHeaders(normalized, sourceApi);
+  if (attempt === 1) {
+    const proxyBase = getGeneralProxyBase();
+    if (proxyBase) {
+      sourceUri = proxyFetchUrl(normalized, proxyBase);
+    } else {
+      // 换 Referer：当前是源站 origin 就换海报 origin，反之换源站 origin；两者相同/无源站时去 header
+      let posterOrigin = "";
+      let sourceOrigin = "";
+      try {
+        posterOrigin = new URL(normalized).origin + "/";
+      } catch {
+        /* uri 不合法时下方 onError 会走 fallback */
+      }
+      try {
+        sourceOrigin = sourceApi ? new URL(sourceApi).origin + "/" : "";
+      } catch {
+        sourceOrigin = "";
+      }
+      const current = headers?.Referer || "";
+      const alternate = [sourceOrigin, posterOrigin].find((o) => o && o !== current) || "";
+      headers = alternate ? { Referer: alternate } : undefined;
+    }
   }
+  return (
+    <Image
+      key={attempt}
+      source={{ uri: sourceUri, headers }}
+      style={style}
+      onLoad={onLoad}
+      onError={() => {
+        if (attempt >= 1 && onFail) onFail();
+        setState({ uri: normalized, attempt: attempt + 1 });
+      }}
+    />
+  );
 }
 
 export function PosterCard({
@@ -45,13 +98,13 @@ export function PosterCard({
 }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
-  const [imgFail, setImgFail] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
+  useEffect(() => { setImgLoaded(false); }, [item.poster]);
   const progress = typeof item.progress === "number" ? Math.min(100, Math.max(0, item.progress)) : 0;
   // 图片加载中脉冲骨架（对齐参考版 pulse skeleton）
   const pulse = useRef(new Animated.Value(0.45)).current;
   useEffect(() => {
-    if (imgLoaded || imgFail || !item.poster) return;
+    if (imgLoaded || !item.poster) return;
     const anim = Animated.loop(
       Animated.sequence([
         Animated.timing(pulse, { toValue: 0.9, duration: 650, useNativeDriver: true }),
@@ -60,21 +113,27 @@ export function PosterCard({
     );
     anim.start();
     return () => anim.stop();
-  }, [imgLoaded, imgFail, item.poster, pulse]);
+  }, [imgLoaded, item.poster, pulse]);
   // 默认副行（对齐参考版）：currentUpdate 按 "/" 截首段，空时回落类型拼接
   const defaultSub =
     (item.currentUpdate || "").split("/")[0].trim() || (Array.isArray(item.genre) ? item.genre.join(" · ") : "") || item.year || "";
   return (
     <Pressable style={fluid ? styles.cardFluid : styles.card} onPress={onPress} accessibilityLabel={item.title}>
       <View style={fluid ? styles.posterWrapFluid : styles.posterWrap}>
-        {item.poster && !imgFail ? (
+        {item.poster ? (
           <>
             {!imgLoaded ? <Animated.View style={[styles.poster, styles.posterSkeleton, { opacity: pulse }]} /> : null}
-            <Image
-              source={{ uri: item.poster, headers: doubanImageHeaders(item.poster) }}
+            <PosterImage
+              uri={item.poster}
+              sourceApi={(item as any).cmsSourceApi}
               style={styles.poster}
               onLoad={() => setImgLoaded(true)}
-              onError={() => setImgFail(true)}
+              onFail={() => setImgLoaded(true)}
+              fallback={
+                <View style={[styles.poster, styles.posterFallback]}>
+                  <Feather name="play" size={22} color={C.muted} />
+                </View>
+              }
             />
           </>
         ) : (
@@ -159,7 +218,7 @@ const makeStyles = (C: ThemeTokens) =>
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: "rgba(0,0,0,0.5)",
+    backgroundColor: "rgba(0,0,0,0.72)",
     alignItems: "center",
     justifyContent: "center",
   },

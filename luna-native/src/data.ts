@@ -174,6 +174,8 @@ export function getGeneralProxyBase(): string {
 export function getHlsProxyBase(): string {
   return currentHlsProxy;
 }
+// CMS/豆瓣/搜索单请求超时（阶段8：串行多源时另有总 deadline 约束，见 fetchSourceLatest/fetchCmsDetail）
+export const TIMEOUT_CMS = 3000;
 // 请求超时：第三方源站挂死时 8 秒 abort，避免列表无限 loading；离线时快速失败
 export async function fetchWithTimeout(url: string, init?: any, ms = 8000): Promise<any> {
   if (typeof fetch !== "function") throw new Error("fetch 不可用");
@@ -300,8 +302,57 @@ export function srtToVtt(raw: string): string {
   }
   return cues.length ? "WEBVTT\n\n" + cues.join("\n\n") + "\n" : "";
 }
+// 海报/台标地址归一与校验：// 补 https、http 升级 https；相对路径（/ 开头、含 / 的路径、
+// 或带图片扩展名的裸文件名）按 base 的 origin 补全；其余（裸词、非 http(s) scheme、
+// 带空白/尖括号的垃圾串、无 base 的相对路径）一律丢弃回 ""，避免把垃圾当图片地址渲染。
+export function validPosterUrl(raw: any, base?: string): string {
+  if (typeof raw !== "string") return "";
+  const u = raw.trim();
+  if (!u || /[\s<>"'`]/.test(u)) return "";
+  const hostOk = (host: string) => host.includes(".") && !host.startsWith(".") && !host.endsWith(".");
+  if (/^\/\//.test(u) || /^https?:\/\//i.test(u)) {
+    const abs = u.replace(/^\/\//, "https://").replace(/^http:\/\//i, "https://");
+    try {
+      const parsed = new URL(abs);
+      return parsed.protocol === "https:" && hostOk(parsed.hostname) ? abs : "";
+    } catch {
+      return "";
+    }
+  }
+  // 其它 scheme（javascript:/data:/ftp: 等）不是海报地址
+  if (/^[a-z][a-z0-9+.-]*:/i.test(u)) return "";
+  const looksLikePath = u.startsWith("/") || u.includes("/") || /\.(?:jpe?g|png|webp|gif|avif|svg)(?:[?#].*)?$/i.test(u);
+  if (!looksLikePath || !base) return "";
+  try {
+    const baseUrl = new URL(String(base).trim().replace(/^\/\//, "https://").replace(/^http:\/\//i, "https://"));
+    const resolved = new URL(u, baseUrl.origin + "/");
+    resolved.protocol = "https:";
+    return hostOk(resolved.hostname) ? resolved.toString() : "";
+  } catch {
+    return "";
+  }
+}
+// 图片请求头（唯一实现，各页共用）：豆瓣图床带 movie.douban.com Referer 防盗链；
+// 其余优先源站 origin（CMS 海报常按源站 Referer 放行），无源站时用海报自身 origin。
+export function imageHeaders(uri: string, sourceApi?: string): { Referer: string } | undefined {
+  try {
+    const u = new URL(String(uri || "").trim().replace(/^\/\//, "https://").replace(/^http:\/\//i, "https://"));
+    const host = u.hostname.toLowerCase();
+    if (host === "doubanio.com" || host.endsWith(".doubanio.com")) return { Referer: "https://movie.douban.com/" };
+    if (sourceApi) {
+      try {
+        return { Referer: new URL(String(sourceApi).trim().replace(/^\/\//, "https://")).origin + "/" };
+      } catch {
+        /* 源地址不合法时回落海报 origin */
+      }
+    }
+    return { Referer: u.origin + "/" };
+  } catch {
+    return undefined;
+  }
+}
 export function mapCmsVod(v: any, sourceName: string, sourceApi: string, sourceDetailUrl = ""): any {
-  const pic = typeof v.vod_pic === "string" ? v.vod_pic.replace(/^http:\/\//, "https://") : "";
+  const pic = validPosterUrl(v.vod_pic, sourceApi || sourceDetailUrl);
   const desc = typeof v.vod_blurb === "string" ? v.vod_blurb.replace(/<[^>]+>/g, "").trim() : "";
   // videolist 响应带 vod_play_url 时直接解析集数/地址（与详情 enrich 一致），详情打开即显示真实集数
   const eps = parseCmsPlayUrl(typeof v.vod_play_url === "string" ? v.vod_play_url : "");
@@ -337,6 +388,7 @@ export function enrichCmsVod(item: any, detail: any): any {
   const desc = typeof detail.vod_content === "string" ? detail.vod_content.replace(/<[^>]+>/g, "").trim() : item.description;
   return {
     ...item,
+    poster: validPosterUrl(detail.vod_pic, item.cmsSourceApi || item.cmsDetailUrl) || validPosterUrl(item.poster, item.cmsSourceApi || item.cmsDetailUrl) || "",
     description: desc || item.description,
     cast: typeof detail.vod_actor === "string" && detail.vod_actor ? detail.vod_actor.split(/[,，、\/|]/).map((x: string) => x.trim()).filter(Boolean).slice(0, 8) : item.cast,
     director: detail.vod_director || item.director,
@@ -372,7 +424,7 @@ export function mapImportedVideo(v: any): any | null {
   return {
     id,
     title: epFromTitle ? title.slice(0, epFromTitle.index).trim() : title,
-    poster: typeof v.poster === "string" ? v.poster.replace(/^http:\/\//, "https://") : "",
+    poster: validPosterUrl(v.poster),
     category: typeof v.typeName === "string" && v.typeName.trim() ? v.typeName.trim() : "影视",
     rating: "",
     year: v.year ? String(v.year) : "",
@@ -495,15 +547,20 @@ export async function fetchSourceLatest(
 ): Promise<SourceLatestResult> {
   const pool = videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult));
   const ordered = orderSourcesForData(pool);
+  // 总 deadline 6 秒：逐源降级不能无限串行拖长首屏；每源两请求并行、各自超时取 min(3000, 剩余)
+  const deadline = Date.now() + 6000;
   for (let idx = 0; idx < ordered.length; idx++) {
+    const remain = deadline - Date.now();
+    if (remain <= 0) break;
+    const timeoutMs = Math.min(TIMEOUT_CMS, remain);
     const src = ordered[idx];
     try {
       // 条目走 ac=videolist（多数源 ac=list 不带 vod_pic 海报字段），分类表走 ac=list（videolist 不带 class）；
       // 并行取、互不拖累：videolist 失败/空时回落 list 条目，list 失败时分类表为空
       const base = `${src.api.replace(/\/+$/, "")}/`;
       const [dv, dl] = await Promise.all([
-        fetchJsonViaProxy(`${base}?ac=videolist`, "").catch(() => null),
-        fetchJsonViaProxy(`${base}?ac=list`, "").catch(() => null),
+        fetchJsonViaProxy(`${base}?ac=videolist`, "", "", timeoutMs).catch(() => null),
+        fetchJsonViaProxy(`${base}?ac=list`, "", "", timeoutMs).catch(() => null),
       ]);
       const listV = Array.isArray(dv?.list) ? dv.list : [];
       const listL = Array.isArray(dl?.list) ? dl.list : [];
@@ -532,23 +589,28 @@ export async function fetchDouban(
   const d = await fetchJsonViaProxy(
     `${ep}?type=${displayType}&tag=${encodeURIComponent(tag || "热门")}&sort=recommend&page_limit=12&page_start=0`,
     "",
+    "",
+    TIMEOUT_CMS,
   );
   const subs = Array.isArray(d?.subjects) ? d.subjects : [];
   return subs.map((s: any) => mapDoubanSubject(s, displayType));
 }
 
-// 取 CMS 详情（集数/播放地址）：先 ac=videolist&ids=，无结果时回落 ac=detail&ids=（两种都是苹果 CMS 标准）
-export async function fetchCmsDetail(item: any): Promise<any | null> {
+// 取 CMS 详情（集数/播放地址）：先 ac=videolist&ids=，无结果时回落 ac=detail&ids=（两种都是苹果 CMS 标准）。
+// 两腿共享总预算 totalMs（默认 4 秒）：第一腿最多 TIMEOUT_CMS，第二腿用剩余预算（至少 1 秒兜底）。
+export async function fetchCmsDetail(item: any, totalMs = 4000): Promise<any | null> {
   const base = `${(item.cmsDetailUrl || item.cmsSourceApi).replace(/\/+$/, "")}/`;
   const id = encodeURIComponent(item.cmsId);
+  const t0 = Date.now();
   try {
-    const d = await fetchJsonViaProxy(`${base}?ac=videolist&ids=${id}`, "");
+    const d = await fetchJsonViaProxy(`${base}?ac=videolist&ids=${id}`, "", "", Math.min(TIMEOUT_CMS, totalMs));
     const v = Array.isArray(d?.list) && d.list[0];
     if (v) return v;
   } catch {
     /* 回落 detail */
   }
-  const d2 = await fetchJsonViaProxy(`${base}?ac=detail&ids=${id}`, "");
+  const secondMs = Math.max(1000, totalMs - (Date.now() - t0));
+  const d2 = await fetchJsonViaProxy(`${base}?ac=detail&ids=${id}`, "", "", secondMs);
   return (Array.isArray(d2?.list) && d2.list[0]) || null;
 }
 
@@ -632,7 +694,9 @@ export async function fetchLiveChannels(s: LiveSource): Promise<LiveChannel[]> {
   const res = await fetchWithTimeout(proxyFetchUrl(s.m3u, currentGeneralProxy));
   if (!res.ok) throw new Error("HTTP " + res.status);
   const parsed = parseM3u(await res.text());
-  return parsed.length > 0 ? parsed : [{ name: s.name, url: s.m3u, tvgId: "", logo: "", group: "" }];
+  // 台标常是相对路径/协议相对/http，按订阅地址补全归一，垃圾值丢弃
+  const channels = parsed.map((ch) => ({ ...ch, logo: validPosterUrl(ch.logo, s.m3u) }));
+  return channels.length > 0 ? channels : [{ name: s.name, url: s.m3u, tvgId: "", logo: "", group: "" }];
 }
 
 // QoS 统计（key: luna-qos-stats）：会话数、首帧启动耗时、缓冲次数/时长、错误数

@@ -104,7 +104,6 @@ export function Harness({
   const [qosEnabled, setQosEnabled] = useState(initial.qosEnabled ?? false);
   const [qosStats, setQosStats] = useState<QosStats>(initial.qosStats ?? QOS_ZERO);
   const [tvboxSubs, setTvboxSubs] = useState<TvboxSub[]>(initial.tvboxSubs ?? []);
-  const [unreadNotice, setUnreadNotice] = useState(initial.unreadNotice ?? true);
 
   const [toast, setToast] = useState("");
   const showToast = useCallback((msg: string) => setToast(msg), []);
@@ -229,8 +228,7 @@ export function Harness({
     t,
     tf,
     showToast,
-    openNotifications: () => setUnreadNotice(false),
-    unreadNotice,
+    openNotifications: () => {},
     noticeCount: initial.noticeCount ?? 0,
     videoSources,
     setVideoSources,

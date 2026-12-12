@@ -14,7 +14,6 @@ export function makeCtx(overrides: Partial<AppCtx> = {}): AppCtx {
     tf: (key, vars) => trf(lang, key, vars),
     showToast: jest.fn(),
     openNotifications: jest.fn(),
-    unreadNotice: false,
     noticeCount: 0,
     videoSources: [],
     setVideoSources: jest.fn(),

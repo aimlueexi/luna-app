@@ -204,6 +204,10 @@ export function PlayerPage({
   // 关闭播放器时强制回写一次进度，避免节流窗口内退出导致进度没落盘；全屏中关闭时恢复竖屏
   useEffect(() => {
     return () => {
+      // L3：卸载清全部 UI timer，不拖 jest/进程退出
+      [hideTimerRef, tapTimerRef, longPressTimerRef, seekClearRef, slowBufferTimerRef].forEach((r) => {
+        if (r.current) clearTimeout(r.current);
+      });
       ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
       const s = stateRef.current;
       if (s.isLive || !(s.duration > 0)) return;
@@ -266,12 +270,17 @@ export function PlayerPage({
     }
   };
 
-  const playPrevEpisode = () => {
-    if (stateRef.current.selectedEpisode <= 1) return;
-    setSelectedEpisode(stateRef.current.selectedEpisode - 1);
+  // 统一选集入口：上一集/选集网格与下一集同口径回调历史（清旧集进度/timeLeft）
+  const selectEpisode = (n: number) => {
+    setSelectedEpisode(n);
     setCurrentTime(0);
     setEnded(false);
     setIsPlaying(true);
+    if (!stateRef.current.isLive) onEpisodePlayed(n);
+  };
+  const playPrevEpisode = () => {
+    if (stateRef.current.selectedEpisode <= 1) return;
+    selectEpisode(stateRef.current.selectedEpisode - 1);
   };
   const playNextEpisode = (): boolean => {
     const s = stateRef.current;
@@ -1194,9 +1203,7 @@ export function PlayerPage({
               </Pressable>
             </View>
             {episodeGrid((n) => {
-              setSelectedEpisode(n);
-              setCurrentTime(0);
-              setIsPlaying(true);
+              selectEpisode(n);
             }, selectedEpisode)}
           </View>
         ) : null}
@@ -1278,9 +1285,7 @@ export function PlayerPage({
       </Sheet>
       <Sheet visible={sheet === "episodes"} title={t("episodes")} closeLabel={t("close")} onClose={() => setSheet(null)}>
         {episodeGrid((n) => {
-          setSelectedEpisode(n);
-          setCurrentTime(0);
-          setIsPlaying(true);
+          selectEpisode(n);
           setSheet(null);
         }, selectedEpisode)}
       </Sheet>

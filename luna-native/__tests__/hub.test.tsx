@@ -137,14 +137,17 @@ describe("追剧 hub（批次 4）", () => {
 });
 
 describe("追剧页布局优化（概览卡/双列卡/统一续播钮）", () => {
-  it("概览卡显示三计数，点胶囊跳对应 tab", async () => {
-    const { getByLabelText, getByText } = await renderHub();
+  it("概览卡无统计丸（与 tab 重复已删），分区计数在标题行，点 tab 切换", async () => {
+    const { getByLabelText, getByText, queryByLabelText } = await renderHub();
     getByText("片单与记录");
-    getByLabelText("1 追剧");
-    getByLabelText("1 历史");
-    getByLabelText("1 继续看");
-    await fireEvent.press(getByLabelText("1 历史"));
+    // 新基线：统计丸已删，不再有「N 追剧」组合标签；计数只在分区标题行「共 1 部」
+    expect(queryByLabelText("1 追剧")).toBeNull();
+    expect(queryByLabelText("1 历史")).toBeNull();
+    expect(queryByLabelText("1 继续看")).toBeNull();
+    getByText("共 1 部");
+    await fireEvent.press(getByLabelText("历史"));
     await waitFor(() => getByText("观看历史"));
+    getByText("共 1 部");
   });
 
   it("追剧双列卡：状态角标 + 续播/详情按钮，点爱心取消追剧", async () => {
@@ -189,11 +192,11 @@ describe("继续看单个清理", () => {
 });
 
 describe("首页继续观看大卡", () => {
-  it("大卡显示继续观看角标与继续播按钮，无爱心、无从头看", async () => {
+  it("大卡无继续观看徽标（与分区名重复已删），有继续播按钮，无爱心、无从头看", async () => {
     await AsyncStorage.setItem("luna-video-sources", JSON.stringify([{ id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true, isDefault: true }]));
     const { getAllByText, getByLabelText, queryByText, queryByLabelText } = await render(<App />);
-    // 分区标题 + 卡内角标各一处「继续观看」（2026-12-11 基线）
-    await waitFor(() => expect(getAllByText("继续观看")).toHaveLength(2), { timeout: 8000 });
+    // 新基线：卡内徽标已删，「继续观看」只剩分区标题一处
+    await waitFor(() => expect(getAllByText("继续观看")).toHaveLength(1), { timeout: 8000 });
     getByLabelText("继续播");
     expect(queryByText("从头看")).toBeNull();
     expect(queryByLabelText("取消追剧")).toBeNull();

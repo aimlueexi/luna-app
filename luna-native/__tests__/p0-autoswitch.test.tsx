@@ -359,12 +359,12 @@ describe("P0：通知抽屉", () => {
       ),
     );
 
-  it("P0-5.1 有未看完时铃铛红点显示，打开抽屉列通知且红点清除（已读）", async () => {
+  it("P0-5.1 有未看完时铃铛无假红点，打开抽屉列通知", async () => {
     await seedHistory(3);
     const utils = await renderApp();
     await waitFor(() => utils.getByLabelText("提醒"), { timeout: 8000 });
-    // 红点是铃铛内第二个子节点（图标 + 红点 View）
-    await waitFor(() => expect(utils.getByLabelText("提醒").children.length).toBe(2), { timeout: 8000 });
+    // 新基线：无真实未读通知不显红点（铃铛只有图标一个子节点），未看完不冒充未读
+    expect(utils.getByLabelText("提醒").children.length).toBe(1);
     await fireEvent.press(utils.getByLabelText("提醒"));
     await waitFor(() => utils.getByText("通知"), { timeout: 8000 });
     expect(utils.getAllByText("历史剧2").length).toBeGreaterThan(0);

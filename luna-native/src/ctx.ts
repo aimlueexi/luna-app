@@ -16,7 +16,6 @@ export type AppCtx = {
   showToast: (msg: string, kind?: "success" | "error" | "info") => void;
   // 通知铃铛（所有 Tab 页眉显示，对齐参考版）
   openNotifications: () => void;
-  unreadNotice: boolean;
   noticeCount: number;
 
   // 源
