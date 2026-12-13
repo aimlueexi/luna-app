@@ -25,7 +25,6 @@ import {
   DEFAULT_DOUBAN_ENDPOINT,
   DEFAULT_DOUBAN_MOVIE_TAGS,
   DEFAULT_DOUBAN_TV_TAGS,
-  DEFAULT_GENERAL_PROXY,
   QOS_ZERO,
   TIMEOUT_LIST,
   TIMEOUT_SEARCH,
@@ -909,8 +908,8 @@ function AppContent() {
         try {
           const p = JSON.parse(proxyV);
           setNetworkProxy({
-            // 存量若仍是 mutse 默认代理，按直连（""）处理；用户手动填的其他值保留
-            general: typeof p?.general === "string" && p.general !== DEFAULT_GENERAL_PROXY ? p.general : "",
+            // 手动保存的代理原样保留（含 mutse 地址）；坏类型回默认空值
+            general: typeof p?.general === "string" ? p.general : "",
             hls: typeof p?.hls === "string" ? p.hls : "",
             auth: p?.auth === true,
           });

@@ -3,13 +3,13 @@
 // 已定决策：广告过滤原生端不做，推荐页不设开关（adFilter/filterRules 只在数据层保留兼容）。
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DEFAULT_DOUBAN_ENDPOINT, fetchWithTimeout, hashLockPassword } from "./data";
 import { tagLabel, type LangSetting } from "./i18n";
-import { APP_VERSION } from "./storage";
+import { APP_VERSION, K_NETWORK_PROXY, safeSet } from "./storage";
 import { Sheet } from "./Sheet";
 import { getLockFail, loadLockFail, lockRemainingMs, recordLockFail, resetLockFail } from "./lockFail";
 import type { AppCtx } from "./ctx";
@@ -556,9 +556,22 @@ export function NetworkPage({ ctx }: { ctx: AppCtx }) {
     setHlsInput(networkProxy.hls);
   }, [networkProxy.general, networkProxy.hls]);
   const saveProxy = () => {
+    const norm = (v: string) => v.trim().replace(/\/+$/, "");
+    const general = norm(generalInput);
+    const hls = norm(hlsInput);
+    const valid = (v: string) => v === "" || /^https?:\/\/[^\s/]+(?::\d+)?(?:\/[^\s]*)?$/.test(v);
+    if (!valid(general) || !valid(hls)) {
+      showToast(t("proxyInvalid"), "error");
+      return;
+    }
     requireUnlock(() => {
-      setNetworkProxy({ ...networkProxy, general: generalInput.trim(), hls: hlsInput.trim() });
-      showToast(t("proxySaved"));
+      const next = { ...networkProxy, general, hls };
+      setNetworkProxy(next);
+      setGeneralInput(general);
+      setHlsInput(hls);
+      Keyboard.dismiss();
+      // 保存即落盘再提示，避免 effect 未跑完就杀进程导致重进变空
+      void safeSet(K_NETWORK_PROXY, JSON.stringify(next)).then(() => showToast(t("proxySaved"), "success"));
     });
   };
   const toggleAuth = () => {
