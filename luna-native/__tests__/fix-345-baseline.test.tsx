@@ -195,7 +195,7 @@ describe("问题4：豆瓣点按并发/loading/放宽匹配/回落复用", () =>
             if (sig) sig.addEventListener("abort", () => rej(new Error("AbortError")));
           });
         }
-        return jsonRes({ list: [vod(803, "相关片")] }); // 无命中但有相关结果
+        return jsonRes({ list: [{ ...vod(803, "相关片"), vod_actor: "豆瓣热片一" }] }); // 标题无命中、演员相关（相关性过滤保留）
       }
       if (u.includes("ac=list") || u.includes("ac=videolist")) return jsonRes({ list: [vod(901, "首页片")], class: [] });
       return jsonRes({ subjects: [] });

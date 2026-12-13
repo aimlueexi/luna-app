@@ -19,8 +19,8 @@ const vod = (id: number, name: string, year: number) => ({
   vod_hits: 100,
   vod_play_url: "https://a.com/1.m3u8",
 });
-const src1Results = [vod(401, "同名片", 2024), vod(402, "独一无二", 2023)];
-const src2Results = [vod(501, "同名片", 2024), vod(502, "另一部", 2022)];
+const src1Results = [vod(401, "同名片", 2024), vod(402, "独一片", 2023)];
+const src2Results = [vod(501, "同名片", 2024), vod(502, "另一片", 2022)];
 
 let searchMode: "ok" | "fail" | "empty" = "ok";
 const mockFetch = makeFetchMock(async (u) => {
@@ -86,8 +86,8 @@ describe("搜索页（批次 2）", () => {
     await waitFor(() => getByText("同名片"), { timeout: 4000 });
     expect(getAllByText("同名片")).toHaveLength(1);
     getByText("2 个源 · 2024");
-    getByText("独一无二");
-    getByText("另一部");
+    getByText("独一片");
+    getByText("另一片");
   });
 
   it("搜索历史落盘、重开可见、可删除", async () => {

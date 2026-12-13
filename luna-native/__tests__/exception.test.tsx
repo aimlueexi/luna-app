@@ -190,7 +190,7 @@ describe("异常场景：搜索部分源失败", () => {
         return {
           ok: true,
           status: 200,
-          json: async () => ({ list: [{ vod_id: 701, vod_name: "独一无二", vod_pic: "", type_name: "电影", vod_year: 2023, vod_hits: 100, vod_play_url: "https://b.com/1.m3u8" }] }),
+          json: async () => ({ list: [{ vod_id: 701, vod_name: "独一片", vod_pic: "", type_name: "电影", vod_year: 2023, vod_hits: 100, vod_play_url: "https://b.com/1.m3u8" }] }),
           text: async () => "",
         };
       }
@@ -200,7 +200,7 @@ describe("异常场景：搜索部分源失败", () => {
     await fireEvent.press(getByLabelText("搜索"));
     const input = getByLabelText("搜索片名、演员或热播剧...");
     await fireEvent.changeText(input, "片");
-    await waitFor(() => getByText("独一无二"), { timeout: 8000 });
+    await waitFor(() => getByText("独一片"), { timeout: 8000 });
     expect(queryByText("视频源暂时不可用")).toBeNull();
   });
 });

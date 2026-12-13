@@ -1582,10 +1582,31 @@ function AppContent() {
     return () => { showSub.remove(); hideSub.remove(); };
   }, [showSearch, closeSearch]);
 
-  // 搜索结果合并发布：按片名+年份去重、源计数、相关性排序（精确 > 前缀 > 其余）。
+  // 搜索结果合并发布：相关性过滤（部分源忽略 wd 返回最新列表，无关条目不得上屏；
+  // 相关=规范化片名/演员/导演与查询词双向包含，长查询时字段被包含亦可、字段长度须≥2）
+  // + 按片名+年份去重、
+  // 源计数、相关性排序（精确 > 前缀 > 其余）。
   // 正常搜索渐进发布与豆瓣回落复用已查结果共用同一口径
   const publishSearchSettled = useCallback((settled: PromiseSettledResult<any[]>[], q: string, seq: number) => {
     if (seq !== searchSeqRef.current) return;
+    const qKey = normalizeTitle(q);
+    // 多词查询（如「演员 片名」）逐词匹配；纯标点/纯季数查询规范化为空，不得放行全部
+    const tokens = q.split(/[\s,，、/|]+/).map((x) => normalizeTitle(x)).filter(Boolean);
+    const fieldsOf = (it: any) => [
+      normalizeTitle(it.title || ""),
+      ...(Array.isArray(it.alias) ? it.alias.map((a: any) => normalizeTitle(String(a || ""))) : []),
+      ...(Array.isArray(it.castAll) ? it.castAll : Array.isArray(it.cast) ? it.cast : []).map((a: any) => normalizeTitle(String(a || ""))),
+      normalizeTitle(it.director || ""),
+    ].filter(Boolean);
+    // 长查询双向包含：查询比字段长（带年份/后缀，如「我的有罪之人2026」）时
+    // 字段被查询包含也算相关；字段长度须≥2，单字片名不得被任意长查询误放行
+    const fieldMatch = (f: string, key: string) => f.includes(key) || (f.length >= 2 && key.includes(f));
+    const isRelevant = (it: any) => {
+      if (!qKey || tokens.length === 0) return false;
+      const fields = fieldsOf(it);
+      if (fields.some((f) => fieldMatch(f, qKey))) return true;
+      return tokens.every((tk) => fields.some((f) => fieldMatch(f, tk)));
+    };
     const seenKeys = new Set<string>();
     const seenTitles = new Set<string>();
     const seenIds = new Set<string>();
@@ -1594,32 +1615,38 @@ function AppContent() {
     let contributing = 0;
     settled.forEach((r) => {
       if (r.status !== "fulfilled" || r.value.length === 0) return;
+      const relevant = r.value.filter(isRelevant);
+      if (relevant.length === 0) return;
       contributing += 1;
-      r.value.forEach((it: any) => {
-        const t2 = (it.title || "").trim().toLowerCase();
+      relevant.forEach((raw: any) => {
+        const it = { ...raw };
+        const t2 = normalizeTitle(it.title || "");
         const y = (it.year || "").trim();
         if (!t2) return;
         const key2 = y ? `${t2}|${y}` : t2;
         srcCounts.set(key2, (srcCounts.get(key2) || 0) + 1);
-        if (y ? seenKeys.has(`${t2}|${y}`) : seenTitles.has(t2)) return;
-        seenKeys.add(`${t2}|${y}`);
+        if (y ? seenKeys.has(key2) : seenTitles.has(t2)) return;
+        seenKeys.add(key2);
         seenTitles.add(t2);
         if (seenIds.has(it.id)) it.id = `${it.id}@${it.cmsSourceName || ""}`;
         seenIds.add(it.id);
         merged.push(it);
       });
     });
-    const qNorm = q.trim().toLowerCase();
-    const relTier = (title: string) => {
-      const x = (title || "").toLowerCase();
-      return x === qNorm ? 0 : x.startsWith(qNorm) ? 1 : 2;
+    const relTier = (it: any) => {
+      const x = normalizeTitle(it.title || "");
+      if (x === qKey) return 0;
+      if (x.startsWith(qKey)) return 1;
+      if (x.includes(qKey)) return 2;
+      if (x.length >= 2 && qKey.includes(x)) return 2;
+      return 3;
     };
     merged.forEach((it: any) => {
-      const t3 = (it.title || "").trim().toLowerCase();
+      const t3 = normalizeTitle(it.title || "");
       const y3 = (it.year || "").trim();
       it.srcCount = srcCounts.get(y3 ? `${t3}|${y3}` : t3) || 1;
     });
-    merged.sort((a: any, b: any) => relTier(a.title) - relTier(b.title));
+    merged.sort((a: any, b: any) => relTier(a) - relTier(b));
     setSourceSearchResults(merged);
     setSearchSourceCount(contributing);
   }, []);
@@ -1719,14 +1746,15 @@ function AppContent() {
   // 搜索页本地结果：已在本地的数据（观看历史 + 最新上映）里按标题匹配（对齐参考版口径，不含追剧池），
   // 与源站结果按 id 去重后单独成行展示
   const searchLocalResults = (() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = normalizeTitle(searchQuery.trim());
     if (!q) return [];
     const remoteIds = new Set(sourceSearchResults.map((i) => i.id));
     const seen = new Set<string>();
     return [...watchHistory, ...sourceLatest].filter((item) => {
       if (!item || typeof item.id !== "string" || seen.has(item.id) || remoteIds.has(item.id)) return false;
       seen.add(item.id);
-      return (item.title || "").toLowerCase().includes(q);
+      const titleKey = normalizeTitle(item.title || "");
+      return titleKey.includes(q) || (titleKey.length >= 2 && q.includes(titleKey));
     });
   })();
 

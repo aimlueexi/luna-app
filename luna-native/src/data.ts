@@ -429,7 +429,10 @@ export function mapCmsVod(v: any, sourceName: string, sourceApi: string, sourceD
     currentUpdate: v.vod_remarks || "",
     description: desc,
     genre: splitNames(v.vod_class),
+    // 别名（vod_sub/vod_en）供搜索相关性匹配，源站常按别名命中
+    alias: [v.vod_sub, v.vod_en].filter((x: any) => typeof x === "string" && x.trim()).map((x: string) => x.trim()),
     cast: splitNames(v.vod_actor).slice(0, 8),
+    castAll: splitNames(v.vod_actor),
     director: v.vod_director || "",
     area: v.vod_area || "",
     lang: v.vod_lang || "",
