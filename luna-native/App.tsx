@@ -128,52 +128,10 @@ export const __setSearchDebounceMsForTest = (ms: number) => {
   searchDebounceMs = ms;
 };
 
-// 分类页固定六个（源站 class 表有时才显示，源站其他分类跟在后面）
-const PINNED_CATS = ["全部", "电影", "电视剧", "动漫", "综艺", "纪录片"];
-
-// 固定分类签的源站别名：各源站命名不一（电影片/连续剧/动漫片/综艺片…），按别名表匹配，取数时统一 trim 比较
-const CATEGORY_ALIASES: Record<string, string[]> = {
-  "电影": ["电影", "电影片"],
-  "电视剧": ["电视剧", "连续剧", "剧集"],
-  "动漫": ["动漫", "动漫片"],
-  "综艺": ["综艺", "综艺片"],
-  "纪录片": ["纪录片"],
-};
-const ALL_ALIAS_NAMES = new Set(Object.values(CATEGORY_ALIASES).flat());
-
-// 关键词兜底：别名表没覆盖的源站命名（如影片/动画/纪录）按关键词包含匹配，陷阱名（解说/预告/短剧…）不算
-const CATEGORY_KEYWORDS: Record<string, string[]> = {
-  "电影": ["电影", "影片"],
-  "电视剧": ["电视剧", "连续剧", "剧集", "剧"],
-  "动漫": ["动漫", "动画"],
-  "综艺": ["综艺"],
-  "纪录片": ["纪录"],
-};
-const CATEGORY_TRAPS = ["解说", "预告", "体育", "短剧", "伦理", "福利", "写真"];
-
-// 解析分类签要查询的源站分类：先精确/别名命中，未命中再关键词包含（先顶级分类，再任意层级）；
-// 命中后若是父分类（有子分类），父+子一并返回，取数时合并
-// （苹果 CMS 按父 type_id 查询只返回直挂父分类的片子，不含子分类，实测暴风资源父分类仅 14 条）
-function resolveCategoryClasses(cat: string, classes: any[]): any[] {
-  const list = classes || [];
-  const nameOf = (c: any) => String(c?.type_name || "").trim();
-  const isTop = (c: any) => {
-    const p = String(c?.type_pid ?? "");
-    return p === "" || p === "0";
-  };
-  const expand = (m: any) => [m, ...list.filter((c: any) => c !== m && String(c?.type_pid ?? "") === String(m.type_id))];
-  const names = CATEGORY_ALIASES[cat] || [cat];
-  const exact = list.find((c: any) => names.includes(nameOf(c)));
-  if (exact) return expand(exact);
-  const kws = CATEGORY_KEYWORDS[cat];
-  if (!kws) return [];
-  const ok = (c: any) => {
-    const n = nameOf(c);
-    return kws.some((k) => n.includes(k)) && !CATEGORY_TRAPS.some((t) => n.includes(t));
-  };
-  const matched = list.find((c: any) => isTop(c) && ok(c)) || list.find(ok);
-  return matched ? expand(matched) : [];
-}
+// 分类签（2026-12-12 Lu 确认）：「全部」+ 当前源站分类表原样，不设固定父签、
+// 不做别名/关键词/父子展开；点签只按该分类自身 type_id 查询。
+// selectedCategory 取值："全部" 或 "t:<type_id>"（重名分类靠 type_id 区分）。
+type CategoryChip = { key: string; label: string };
 
 // 豆瓣标题匹配分级：0 精确（trim 相等）> 1 规范化精确（去空格标点、去季数后缀后相等）
 // > 2 规范化包含（如外传/续集类）；-1 不匹配。包含候选只作兜底，不抢精确命中
@@ -1250,61 +1208,14 @@ function AppContent() {
     [videoSources, activeDataSourceId, adultFilter, hideAdultSource],
   );
   const fetchCategoryPage = useCallback(
-    async (src: VideoSource, cat: string, pg: number, onPartial?: (d: any) => void, isCurrent?: () => boolean): Promise<any> => {
+    async (src: VideoSource, cat: string, pg: number): Promise<any> => {
       const base = `${src.api.replace(/\/+$/, "")}/`;
-      if (cat === "全部") return fetchJsonViaProxy(`${base}?ac=videolist&pg=${pg}`, "", "", TIMEOUT_LIST); // videolist 带 vod_pic，list 多数源不带海报
-      const targets = resolveCategoryClasses(cat, cmsClassesApi === src.api ? cmsClasses : []);
-      if (targets.length === 0) return null;
-      if (targets.length === 1) {
-        return fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(targets[0].type_id)}&pg=${pg}`, "", "", TIMEOUT_LIST);
-      }
-      // 父分类展开：限流并行（3）+ 单请求 10 秒 + 先到先显（onPartial），慢子分类不堵首屏
-      const results: any[] = [];
-      let cursor = 0;
-      const mergeResults = () => {
-        const seen0 = new Set<string>();
-        const merged0: any[] = [];
-        for (const d of results) {
-          for (const v of Array.isArray(d?.list) ? d.list : []) {
-            const key = String(v?.vod_id || v?.vod_name || "");
-            if (key && seen0.has(key)) continue;
-            if (key) seen0.add(key);
-            merged0.push(v);
-          }
-        }
-        merged0.sort((a, b) => String(b?.vod_time || "").localeCompare(String(a?.vod_time || "")));
-        return merged0;
-      };
-      // 总时限 20 秒：到时返回已合并 partial，不逐个子分类挂满
-      const deadline = Date.now() + 20000;
-      const worker = async () => {
-        while (cursor < targets.length) {
-          if (isCurrent && !isCurrent()) return;
-          const remain = deadline - Date.now();
-          if (remain <= 0) return;
-          const c = targets[cursor++];
-          const d = await fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(c.type_id)}&pg=${pg}`, "", "", Math.min(TIMEOUT_LIST, remain)).catch(() => null);
-          results.push(d);
-          const partial = mergeResults();
-          if (onPartial && partial.length > 0) onPartial({ list: partial, pagecount: 1, total: partial.length });
-          if (partial.length >= 20) return;
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(3, targets.length) }, () => worker()));
-      const merged = mergeResults();
-      let pagecount = 0;
-      let total = 0;
-      for (const d of results) {
-        const pc = typeof d?.pagecount === "number" ? d.pagecount : parseInt(String(d?.pagecount), 10);
-        if (pc > pagecount) pagecount = pc;
-        const tt = typeof d?.total === "number" ? d.total : parseInt(String(d?.total), 10);
-        if (tt > 0) total += tt;
-      }
-      // 多目标全部请求失败：抛错走 fail 重试态，不冒充空分类
-      if (results.length > 0 && results.every((d) => d === null)) throw new Error("category fetch failed");
-      return { list: merged, pagecount, total };
+      if (cat === "全部") return fetchJsonViaProxy(`${base}?ac=videolist&pg=${pg}`, "", "", TIMEOUT_LIST);
+      const typeId = cat.startsWith("t:") ? cat.slice(2) : "";
+      if (!typeId) return null;
+      return fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(typeId)}&pg=${pg}`, "", "", TIMEOUT_LIST);
     },
-    [cmsClasses, cmsClassesApi],
+    [],
   );
   const categoryPageCountOf = (d: any, list: any[], pg: number) => {
     const pc = typeof d?.pagecount === "number" ? d.pagecount : parseInt(String(d?.pagecount), 10);
@@ -1364,7 +1275,7 @@ function AppContent() {
       return;
     }
     const effectiveClasses = cmsClassesApi === src.api ? cmsClasses : [];
-    if (selectedCategory !== "全部" && resolveCategoryClasses(selectedCategory, effectiveClasses).length === 0) {
+    if (selectedCategory !== "全部" && !effectiveClasses.some((c: any) => `t:${String(c.type_id)}` === selectedCategory)) {
       setCategoryItems([]);
       // 本源分类表非空但源站无此分类：空态；无本源表：补取中显加载、补取失败显重试
       if (effectiveClasses.length > 0) setCategoryState("ok");
@@ -1382,15 +1293,7 @@ function AppContent() {
     setCategoryPage(1);
     setCategoryPageCount(1);
     setCategoryFetching(true);
-    fetchCategoryPage(src, selectedCategory, 1, (partial) => {
-      if (cancelled) return;
-      const plist = Array.isArray(partial?.list) ? partial.list : [];
-      if (plist.length > 0) {
-        setCategoryItems(plist.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")));
-        setCategoryPageCount(1);
-        setCategoryState("ok");
-      }
-    }, () => !cancelled)
+    fetchCategoryPage(src, selectedCategory, 1)
       .then((d) => {
         if (cancelled) return;
         const list = Array.isArray(d?.list) ? d.list : [];
@@ -1420,7 +1323,7 @@ function AppContent() {
     const baseKey = categoryReqKeyRef.current;
     categoryLoadingMoreRef.current = true;
     setCategoryLoadingMore(true);
-    fetchCategoryPage(src, selectedCategory, nextPage, undefined, () => categoryReqKeyRef.current === baseKey)
+    fetchCategoryPage(src, selectedCategory, nextPage)
       .then((d) => {
         if (categoryReqKeyRef.current !== baseKey) return;
         const list = Array.isArray(d?.list) ? d.list : [];
@@ -1923,22 +1826,10 @@ function AppContent() {
   const renderCategory = () => {
     const catSrc = categorySource();
     const effectiveClasses = catSrc && cmsClassesApi === catSrc.api ? cmsClasses : [];
-    const classNames = [...new Set(effectiveClasses.map((c: any) => String(c.type_name || "").trim()).filter(Boolean))];
-    // 已被固定签解析命中的源站分类名（别名/关键词命中都算），后面不再重复列出
-    const consumedNames = new Set(
-      PINNED_CATS.flatMap((k) => {
-        const hit = resolveCategoryClasses(k, effectiveClasses)[0];
-        return hit ? [String(hit.type_name || "").trim()] : [];
-      }),
-    );
-    const categoryList =
-      classNames.length === 0
-        ? PINNED_CATS
-        : [
-            ...PINNED_CATS.filter((k) => k === "全部" || resolveCategoryClasses(k, effectiveClasses).length > 0),
-            ...classNames.filter((n) => !PINNED_CATS.includes(n) && !ALL_ALIAS_NAMES.has(n) && !consumedNames.has(n)),
-          ];
-
+    const categoryList: CategoryChip[] = [
+      { key: "全部", label: "全部" },
+      ...effectiveClasses.map((c: any) => ({ key: `t:${String(c.type_id)}`, label: String(c.type_name || "").trim() })),
+    ];
     return (
       <CategoryBody
         lang={lang}
@@ -1949,6 +1840,7 @@ function AppContent() {
         items={categoryItems}
         state={categoryState}
         classesLoading={classesFetchState === "loading" && !(cmsClasses.length > 0 && cmsClassesApi === categorySource()?.api)}
+        classesFailed={classesFetchState === "fail" && !(cmsClasses.length > 0 && cmsClassesApi === categorySource()?.api)}
         hasSources={!!categorySource()}
         onRetry={() => setCategoryRetryNonce((n) => n + 1)}
         onGoConfig={() => {
@@ -2714,8 +2606,7 @@ export default function App() {
 }
 
 // ---------------------------------------------------------------------------
-// 分类页（移植自 luna-prototype CategoryPage）：chips 读源站分类表（固定六个置顶，
-// 源站有时才显示，源站其他分类跟在后面；分类表未取到时回落固定六个）；
+// 分类页：chips = 「全部」+ 当前源站分类表原样（2026-12-12 Lu 确认，去固定父签）；
 // 题材/年份/地区筛选从当前列表聚合、本地 AND 组合（苹果 CMS 标准无筛选参数）；
 // 筛选空状态与分类空状态区分；卡片副行：无筛选时集数或年份，有筛选时「年份 · 地区」。
 // ---------------------------------------------------------------------------
@@ -2728,6 +2619,7 @@ function CategoryBody({
   items: cmsItems,
   state: cmsState,
   classesLoading,
+  classesFailed,
   hasSources,
   onRetry,
   onGoConfig,
@@ -2740,12 +2632,13 @@ function CategoryBody({
 }: {
   lang: LangCode;
   t: (key: string) => string;
-  categoryList: string[];
+  categoryList: CategoryChip[];
   selectedCategory: string;
   setSelectedCategory: (c: string) => void;
   items: VideoItem[];
   state: "idle" | "loading" | "ok" | "fail";
   classesLoading?: boolean;
+  classesFailed?: boolean;
   hasSources?: boolean;
   onRetry: () => void;
   onGoConfig: () => void;
@@ -2799,17 +2692,22 @@ function CategoryBody({
   const header = (
     <View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-        {categoryList.map((key) => (
+        {categoryList.map((chip) => (
           <Pressable
-            key={key}
-            style={[styles.chip, selectedCategory === key ? styles.chipActive : null]}
-            onPress={() => setSelectedCategory(key)}
-            accessibilityLabel={catLabel(lang, key)}
+            key={chip.key}
+            style={[styles.chip, selectedCategory === chip.key ? styles.chipActive : null]}
+            onPress={() => setSelectedCategory(chip.key)}
+            accessibilityLabel={chip.key === "全部" ? catLabel(lang, "全部") : chip.label}
           >
-            <Text style={[styles.chipText, selectedCategory === key ? styles.chipTextActive : null]}>{catLabel(lang, key)}</Text>
+            <Text style={[styles.chipText, selectedCategory === chip.key ? styles.chipTextActive : null]}>{chip.key === "全部" ? catLabel(lang, "全部") : chip.label}</Text>
           </Pressable>
         ))}
       </ScrollView>
+      {classesFailed && cmsState === "ok" ? (
+        <Pressable style={styles.retryBar} onPress={onRetry}>
+          <Feather name="refresh-cw" size={14} color={C.purpleBright} /><Text style={styles.retryBarText}>{t("loadFailRetry")}</Text>
+        </Pressable>
+      ) : null}
       <View style={styles.categoryHead}>
         {cmsState === "ok" && hasFilterOptions ? (
           <Pressable

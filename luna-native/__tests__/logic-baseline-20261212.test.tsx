@@ -292,7 +292,7 @@ describe("③请求时限：3 秒超时、渐进出结果、死源不占槽", ()
     expect(Date.now() - t0).toBeLessThan(12000);
   });
 
-  it("C2 分类父分类：子请求并行先到先显，不串行等慢子分类", async () => {
+  it("C2 分类签只按自身 type_id 查询，不展开子分类（2026-12-12 新基线）", async () => {
     const gate = deferred<any>();
     const classes = [
       { type_id: 20, type_name: "电影", type_pid: 0 },
@@ -300,7 +300,8 @@ describe("③请求时限：3 秒超时、渐进出结果、死源不占槽", ()
       { type_id: 22, type_name: "喜剧片", type_pid: 20 },
     ];
     fetchRule = (u) => {
-      if (u.includes("t=21")) return gate.promise; // 第一个子分类挂起
+      if (u.includes("t=21")) return gate.promise; // 子分类挂起也不得被父签请求
+      if (u.includes("t=20")) return jsonRes({ list: [vod(301, "电影甲")], pagecount: 1 });
       if (u.includes("t=22")) return jsonRes({ list: [vod(302, "喜剧甲")], pagecount: 1 });
       if (u.includes("ac=list")) return jsonRes({ list: [vod(901, "首页片")], class: classes });
       if (u.includes("ac=videolist")) return jsonRes({ list: [vod(901, "首页片")], pagecount: 1 });
@@ -310,8 +311,8 @@ describe("③请求时限：3 秒超时、渐进出结果、死源不占槽", ()
     await waitFor(() => u.getByText("首页片"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("分类"));
     await fireEvent.press(u.getByLabelText("电影"));
-    // 动作片未返回时喜剧结果已显示（串行实现在此必然超时）
-    await waitFor(() => u.getByText("喜剧甲"), { timeout: 3000 });
+    await waitFor(() => u.getByText("电影甲"), { timeout: 3000 });
+    expect(u.queryByText("喜剧甲")).toBeNull();
     await act(async () => { gate.resolve(jsonRes({ list: [], pagecount: 1 })); });
   });
 
@@ -330,7 +331,6 @@ describe("③请求时限：3 秒超时、渐进出结果、死源不占槽", ()
     await waitFor(() => u.getByText("首页片"), { timeout: 6000 });
     const t0 = Date.now();
     await fireEvent.press(u.getByLabelText("分类"));
-    await fireEvent.press(u.getByLabelText("电影"));
     await waitFor(() => u.getByText("加载失败，点击重试"), { timeout: 14000 });
     expect(Date.now() - t0).toBeLessThan(14000);
   });

@@ -309,15 +309,17 @@ describe("问题5：分类表补取/重试/缓存/全失败态", () => {
     const u = await render(<App />);
     await waitFor(() => u.getByText("首页片"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("分类"));
-    await fireEvent.press(u.getByLabelText("电影"));
-    // 分类表为空时点子分类不得静默空态，必须给失败重试入口
+    // 分类表补取失败必须给重试入口（签只有全部，不冒充固定签）
     await waitFor(() => u.getByText("加载失败，点击重试"), { timeout: 3000 });
+    expect(u.queryByLabelText("电影")).toBeNull();
     listOk = true;
     await fireEvent.press(u.getByText("加载失败，点击重试"));
+    await waitFor(() => u.getByLabelText("电影"), { timeout: 3000 });
+    await fireEvent.press(u.getByLabelText("电影"));
     await waitFor(() => u.getByText("电影甲"), { timeout: 3000 });
   });
 
-  it("5.5 父分类多目标全失败走 fail 重试态，不冒充空态", async () => {
+  it("5.5 分类请求全失败走 fail 重试态，不冒充空态", async () => {
     const parentClasses = [
       { type_id: 20, type_name: "电影", type_pid: 0 },
       { type_id: 21, type_name: "动作片", type_pid: 20 },
@@ -345,7 +347,6 @@ describe("问题5：分类表补取/重试/缓存/全失败态", () => {
     const u = await render(<App />);
     await waitFor(() => u.getByText("首页片"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("分类"));
-    await fireEvent.press(u.getByLabelText("电影"));
     await waitFor(() => u.getByText("加载失败，点击重试"), { timeout: 3000 });
     const settled = listCalls;
     await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
