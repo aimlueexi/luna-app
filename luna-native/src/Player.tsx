@@ -568,6 +568,16 @@ export function PlayerPage({
   probesRef.current = probes;
   const currentTimeRef = useRef(0);
   currentTimeRef.current = currentTime;
+  // 续播秒数：state 快照可能未落定，取播放器实时位置兜底；NaN/负数剔除，
+  // 超过时长（切集后陈旧位置）钳到时长，避免过续播
+  const resumeSeconds = () => {
+    const vals = [currentTimeRef.current, player.currentTime].filter(
+      (v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0,
+    );
+    const sec = vals.length ? Math.max(...vals) : 0;
+    const dur = player.duration;
+    return typeof dur === "number" && Number.isFinite(dur) && dur > 0 ? Math.min(sec, dur) : sec;
+  };
   const bufferingRef = useRef(false);
   bufferingRef.current = buffering;
   const autoSwitchRef = useRef<{ title: string; tried: Set<string>; count: number }>({ title: "", tried: new Set(), count: 0 });
@@ -584,7 +594,7 @@ export function PlayerPage({
     st.tried.add(best.src.api);
     st.count += 1;
     showToast(tf("autoSwitchToast", { v0: best.src.name }));
-    onSwitchSource(best.src, currentTimeRef.current);
+    onSwitchSource(best.src, resumeSeconds());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [error, probes, sheet]);
 
@@ -608,7 +618,7 @@ export function PlayerPage({
       st.tried.add(best.src.api);
       st.count += 1;
       showToast(tf("autoSwitchToast", { v0: best.src.name }));
-      onSwitchSource(best.src, currentTimeRef.current);
+      onSwitchSource(best.src, resumeSeconds());
     }, bufferSwitchMs);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -121,7 +121,9 @@ export function useSourceProbes(videoSources: VideoSource[], adultFilter: boolea
       const pool = videoSources.filter((s) => s.enabled && !((adultFilter || hideAdultSource) && s.isAdult));
       const ordered = [...pool].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
       ordered.forEach((s) => {
-        if (!force && probesRef.current[s.id] && probesRef.current[s.id].status !== "probing") return;
+        // 已有结果（含 probing 中）不重复探：报错时 probe() 再调用若重探，
+        // 会把已落定的 ok 覆盖回 probing 并以新 ms 重排，最快源判定被竞速翻转
+        if (!force && probesRef.current[s.id]) return;
         setProbe(s.id, { status: "probing" });
         void (async () => {
           await acquire();
