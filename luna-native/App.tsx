@@ -168,6 +168,16 @@ function sanitizeCmsClasses(raw: any): any[] {
     return true;
   });
 }
+// 成人分类签：成人过滤开时不展示（源站分类表常含伦理/福利等签）
+const ADULT_CLASS_KEYWORDS = ["伦理", "成人", "福利", "三级", "情色", "艳情", "午夜", "18禁", "av", "写真", "美女写真"];
+function isAdultClassName(name: string): boolean {
+  const n = String(name || "").trim().toLowerCase();
+  return ADULT_CLASS_KEYWORDS.some((k) => n.includes(k));
+}
+function visibleCmsClasses(classes: any[], adultFilter: boolean, hideAdultSource: boolean): any[] {
+  if (!adultFilter && !hideAdultSource) return classes;
+  return classes.filter((c: any) => !isAdultClassName(String(c?.type_name || "")));
+}
 const CMS_CLASSES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 type CmsClassesCacheEntry = { classes: any[]; savedAt: number };
 // 缓存条目兼容旧格式（api -> 数组，无时间戳视为过期）；过期/无效返回空表触发刷新
@@ -1207,6 +1217,14 @@ function AppContent() {
     },
     [videoSources, activeDataSourceId, adultFilter, hideAdultSource],
   );
+  const categorySourceApiRef = useRef<string | null>(null);
+  useEffect(() => {
+    const api = categorySource()?.api ?? null;
+    if (categorySourceApiRef.current !== null && api !== categorySourceApiRef.current) {
+      setSelectedCategory("全部");
+    }
+    categorySourceApiRef.current = api;
+  }, [categorySource]);
   const fetchCategoryPage = useCallback(
     async (src: VideoSource, cat: string, pg: number): Promise<any> => {
       const base = `${src.api.replace(/\/+$/, "")}/`;
@@ -1274,7 +1292,7 @@ function AppContent() {
       setCategoryState("idle");
       return;
     }
-    const effectiveClasses = cmsClassesApi === src.api ? cmsClasses : [];
+    const effectiveClasses = cmsClassesApi === src.api ? visibleCmsClasses(cmsClasses, adultFilter, hideAdultSource) : [];
     if (selectedCategory !== "全部" && !effectiveClasses.some((c: any) => `t:${String(c.type_id)}` === selectedCategory)) {
       setCategoryItems([]);
       // 本源分类表非空但源站无此分类：空态；无本源表：补取中显加载、补取失败显重试
@@ -1825,7 +1843,7 @@ function AppContent() {
 
   const renderCategory = () => {
     const catSrc = categorySource();
-    const effectiveClasses = catSrc && cmsClassesApi === catSrc.api ? cmsClasses : [];
+    const effectiveClasses = catSrc && cmsClassesApi === catSrc.api ? visibleCmsClasses(cmsClasses, adultFilter, hideAdultSource) : [];
     const categoryList: CategoryChip[] = [
       { key: "全部", label: "全部" },
       ...effectiveClasses.map((c: any) => ({ key: `t:${String(c.type_id)}`, label: String(c.type_name || "").trim() })),
@@ -2698,6 +2716,7 @@ function CategoryBody({
             style={[styles.chip, selectedCategory === chip.key ? styles.chipActive : null]}
             onPress={() => setSelectedCategory(chip.key)}
             accessibilityLabel={chip.key === "全部" ? catLabel(lang, "全部") : chip.label}
+            accessibilityState={{ selected: selectedCategory === chip.key }}
           >
             <Text style={[styles.chipText, selectedCategory === chip.key ? styles.chipTextActive : null]}>{chip.key === "全部" ? catLabel(lang, "全部") : chip.label}</Text>
           </Pressable>

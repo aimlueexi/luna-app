@@ -29,6 +29,7 @@ const classes = [
   { type_id: 13, type_name: "国产剧" },
   { type_id: 23, type_name: "国产剧" },
   { type_id: 54, type_name: "短剧" },
+  { type_id: 55, type_name: "伦理" },
 ];
 
 let requested: string[] = [];
@@ -64,7 +65,7 @@ describe("分类签按源站原样（2026-12-12）", () => {
     await waitFor(() => u.getByLabelText("短剧"));
     for (const name of ["全部", "电影", "动作片", "短剧"]) u.getByLabelText(name);
     expect(u.getAllByLabelText("国产剧")).toHaveLength(2);
-    for (const absent of ["电视剧", "动漫", "综艺", "纪录片"]) {
+    for (const absent of ["电视剧", "动漫", "综艺", "纪录片", "伦理"]) {
       expect(u.queryByLabelText(absent)).toBeNull();
     }
   });
