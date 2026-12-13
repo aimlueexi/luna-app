@@ -39,6 +39,8 @@ import {
   fetchSourceLatest,
   formatHistTime,
   getDataSource,
+  isTestSource,
+  orderSourcesForData,
   resolveWatchlistItems,
   hashLockPassword,
   mapCmsVod,
@@ -391,7 +393,14 @@ function AppContent() {
       dismissKeyboardProgrammatic();
       if (String(item.id || "").startsWith("douban-")) {
         if (doubanOpeningRef.current) return;
-        const pool = videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult));
+        const seenApi = new Set<string>();
+      const pool = videoSources.filter((x) => {
+        if (!x.enabled || ((adultFilter || hideAdultSource) && x.isAdult)) return false;
+        const k = x.api.replace(/\/+$/, "").toLowerCase();
+        if (seenApi.has(k)) return false;
+        seenApi.add(k);
+        return true;
+      });
         const ordered = sortByHealth(pool);
         if (ordered.length === 0) {
           setSearchQuery(item.title);
@@ -1218,20 +1227,48 @@ function AppContent() {
     [videoSources, activeDataSourceId, adultFilter, hideAdultSource],
   );
   const categorySourceApiRef = useRef<string | null>(null);
+  // 兜底换源时已按新源分类表算好选中签，api 变化 effect 不得再重置为「全部」
+  const categoryFallbackApiRef = useRef<string | null>(null);
   useEffect(() => {
     const api = categorySource()?.api ?? null;
     if (categorySourceApiRef.current !== null && api !== categorySourceApiRef.current) {
-      setSelectedCategory("全部");
+      if (api !== categoryFallbackApiRef.current) setSelectedCategory("全部");
+      categoryFallbackApiRef.current = null;
     }
     categorySourceApiRef.current = api;
   }, [categorySource]);
+  // 兜底池与首页同口径：启用源、成人过滤开时不含成人源；有常规源时排除测试源
+  // （与首页竞速一致，测试源只有演示数据）；当前源优先，其余默认源优先
+  const categoryPool = useCallback(
+    (first?: VideoSource | null): VideoSource[] => {
+      const seenApi = new Set<string>();
+      const pool0 = videoSources.filter((x) => {
+        if (!x.enabled || ((adultFilter || hideAdultSource) && x.isAdult)) return false;
+        const k = x.api.replace(/\/+$/, "").toLowerCase();
+        if (seenApi.has(k)) return false;
+        seenApi.add(k);
+        return true;
+      });
+      const nonTest = pool0.filter((x) => !isTestSource(x));
+      const pool = nonTest.length > 0 ? nonTest : pool0;
+      const ordered = orderSourcesForData(pool);
+      if (!first || !pool.some((x) => x.id === first.id)) return ordered;
+      return [first, ...ordered.filter((x) => x.id !== first.id)];
+    },
+    [videoSources, adultFilter, hideAdultSource],
+  );
+  // 分类表兜底 remap 用最新选中签/旧表（不进 effect deps，避免选中变化取消在途补取）
+  const selectedCategoryRef = useRef(selectedCategory);
+  selectedCategoryRef.current = selectedCategory;
+  const cmsClassesRef = useRef(cmsClasses);
+  cmsClassesRef.current = cmsClasses;
   const fetchCategoryPage = useCallback(
-    async (src: VideoSource, cat: string, pg: number): Promise<any> => {
+    async (src: VideoSource, cat: string, pg: number, timeoutMs: number = TIMEOUT_LIST, signal?: any): Promise<any> => {
       const base = `${src.api.replace(/\/+$/, "")}/`;
-      if (cat === "全部") return fetchJsonViaProxy(`${base}?ac=videolist&pg=${pg}`, "", "", TIMEOUT_LIST);
+      if (cat === "全部") return fetchJsonViaProxy(`${base}?ac=videolist&pg=${pg}`, "", "", timeoutMs, signal);
       const typeId = cat.startsWith("t:") ? cat.slice(2) : "";
       if (!typeId) return null;
-      return fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(typeId)}&pg=${pg}`, "", "", TIMEOUT_LIST);
+      return fetchJsonViaProxy(`${base}?ac=videolist&t=${encodeURIComponent(typeId)}&pg=${pg}`, "", "", timeoutMs, signal);
     },
     [],
   );
@@ -1258,26 +1295,46 @@ function AppContent() {
     classesAttemptRef.current = key;
     let cancelled = false;
     setClassesFetchState("loading");
-    fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=list`, "", "", TIMEOUT_LIST)
-      .then((d) => {
-        if (cancelled) return;
-        const cls = sanitizeCmsClasses(d?.class);
-        if (cls.length > 0) {
+    // 方案A④：分类表 ac=list 失败同样换源，首个取到表的源成为分类数据源；
+    // 整轮补取总时限 20 秒（单源仍 ≤TIMEOUT_LIST），慢源串行不无限拖
+    void (async () => {
+      const deadline = Date.now() + 20000;
+      for (const cand of categoryPool(src)) {
+        const remain = deadline - Date.now();
+        if (remain <= 0) break;
+        try {
+          const d = await fetchJsonViaProxy(`${cand.api.replace(/\/+$/, "")}/?ac=list`, "", "", Math.min(TIMEOUT_LIST, remain));
+          if (cancelled) return;
+          const cls = sanitizeCmsClasses(d?.class);
+          if (cls.length === 0) continue;
           setCmsClasses(cls);
-          setCmsClassesApi(src.api);
-          persistCmsClasses(src.api, cls);
+          setCmsClassesApi(cand.api);
+          persistCmsClasses(cand.api, cls);
           setClassesFetchState("ok");
-        } else {
-          setClassesFetchState("fail");
+          if (cand.id !== src.id) {
+            // 表兜底 remap 选中签：旧 type_id 不跨源复用，按同名签换新源 id，无同名回「全部」
+            const sel = selectedCategoryRef.current;
+            if (sel !== "全部") {
+              const oldName = String(cmsClassesRef.current.find((c: any) => `t:${String(c.type_id)}` === sel)?.type_name || "").trim();
+              const visible = visibleCmsClasses(cls, adultFilter, hideAdultSource);
+              const same = oldName ? visible.find((c: any) => String(c.type_name || "").trim() === oldName) : null;
+              setSelectedCategory(same ? `t:${String(same.type_id)}` : "全部");
+            }
+            categoryFallbackApiRef.current = cand.api;
+            setActiveDataSourceId(cand.id);
+            showToast(tf("catSrcSwitched", { v0: cand.name }));
+          }
+          return;
+        } catch {
+          if (cancelled) return;
         }
-      })
-      .catch(() => {
-        if (!cancelled) setClassesFetchState("fail");
-      });
+      }
+      if (!cancelled) setClassesFetchState("fail");
+    })();
     return () => {
       cancelled = true;
     };
-  }, [tab, cmsClasses, cmsClassesApi, categoryRetryNonce, categorySource, persistCmsClasses]);
+  }, [tab, cmsClasses, cmsClassesApi, categoryRetryNonce, categorySource, categoryPool, persistCmsClasses, showToast, tf, adultFilter, hideAdultSource]);
 
   useEffect(() => {
     if (tab !== "category") {
@@ -1311,21 +1368,70 @@ function AppContent() {
     setCategoryPage(1);
     setCategoryPageCount(1);
     setCategoryFetching(true);
-    fetchCategoryPage(src, selectedCategory, 1)
-      .then((d) => {
+    const deadline = Date.now() + 20000;
+    let sawEmpty = false;
+    void (async () => {
+      try {
+        const d = await fetchCategoryPage(src, selectedCategory, 1);
         if (cancelled) return;
         const list = Array.isArray(d?.list) ? d.list : [];
-        setCategoryItems(list.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")));
-        setCategoryPageCount(categoryPageCountOf(d, list, 1));
-        setCategoryState("ok");
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setCategoryItems([]);
-          setCategoryState("fail");
+        if (list.length > 0) {
+          setCategoryItems(list.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")));
+          setCategoryPageCount(categoryPageCountOf(d, list, 1));
+          setCategoryState("ok");
+          return;
         }
-      })
-      .finally(() => { settledReq = true; if (!cancelled) setCategoryFetching(false); });
+        sawEmpty = true; // 空列表可能是父类 id/源不支持，继续兜底而非直接空态
+      } catch {
+        if (cancelled) return;
+      }
+      // 方案A①②③：当前源失败→启用源兜底；换源同步换分类表，具体签按同名匹配新源
+      // type_id（绝不跨源复用旧 type_id），无同名签回「全部」
+      const curName = selectedCategory === "全部"
+        ? ""
+        : String(effectiveClasses.find((c: any) => `t:${String(c.type_id)}` === selectedCategory)?.type_name || "").trim();
+      for (const cand of categoryPool(src).filter((x) => x.id !== src.id)) {
+        if (Date.now() >= deadline) break;
+        try {
+          let cls: any[] = [];
+          try {
+            const ld = await fetchJsonViaProxy(`${cand.api.replace(/\/+$/, "")}/?ac=list`, "", "", Math.max(1000, Math.min(TIMEOUT_LIST, deadline - Date.now())));
+            cls = sanitizeCmsClasses(ld?.class);
+          } catch { /* 表取不到仍试内容，签行只剩「全部」 */ }
+          if (cancelled) return;
+          const visible = visibleCmsClasses(cls, adultFilter, hideAdultSource);
+          const same = curName ? visible.find((c: any) => String(c.type_name || "").trim() === curName) : null;
+          const newCat = curName && same ? `t:${String(same.type_id)}` : "全部";
+          const d = await fetchCategoryPage(cand, newCat, 1, Math.max(1000, Math.min(TIMEOUT_LIST, deadline - Date.now())));
+          if (cancelled) return;
+          const list = Array.isArray(d?.list) ? d.list : [];
+          if (list.length === 0) { sawEmpty = true; continue; }
+          // 预置请求键，换源 state 更新触发的 effect 重跑不重发同一请求
+          categoryReqKeyRef.current = `${cand.api}|${newCat}|${categoryRetryNonce}`;
+          categoryFallbackApiRef.current = cand.api;
+          setCategoryItems(list.map((v: any) => mapCmsVod(v, cand.name, cand.api, cand.detailUrl || "")));
+          setCategoryPageCount(categoryPageCountOf(d, list, 1));
+          setCategoryState("ok");
+          if (cls.length > 0) {
+            setCmsClasses(cls);
+            setCmsClassesApi(cand.api);
+            persistCmsClasses(cand.api, cls);
+            setClassesFetchState("ok");
+          }
+          setActiveDataSourceId(cand.id);
+          setSelectedCategory(newCat);
+          showToast(tf("catSrcSwitched", { v0: cand.name }));
+          return;
+        } catch {
+          if (cancelled) return;
+        }
+      }
+      // 方案A⑤：全失败才失败态+重试
+      if (!cancelled) {
+        setCategoryItems([]);
+        setCategoryState(sawEmpty ? "ok" : "fail");
+      }
+    })().finally(() => { settledReq = true; if (!cancelled) setCategoryFetching(false); });
     return () => {
       cancelled = true;
       // 未落定就被 deps 变化取消：清键允许下一轮重发，避免守卫误杀首发
