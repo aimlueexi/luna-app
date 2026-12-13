@@ -65,8 +65,10 @@ jest.mock("expo-video", () => {
 // 三源同片（vod_id 各异，与真实多源一致）：A 默认、B 探活慢、C 探活快
 const HOSTS: Record<string, { id: number; stream: string; delay: number }> = {
   "cms-a.example.com": { id: 601, stream: "https://a.com/1.m3u8", delay: 0 },
-  // B 延迟须远大于慢 runner 的调度抖动：探活 ms 用真实时钟测，60ms 差距在 CI 上可被抖动翻转（#18 P0-1.1 失败）
-  "cms-b.example.com": { id: 602, stream: "https://b.com/1.m3u8", delay: 300 },
+  // B 不用固定延迟：探活 ms 用真实时钟测，固定差距在慢 runner 上可被调度抖动翻转
+  // （#18/#22 P0-1.1 失败）。改 deferred 门控：B 的 wd 请求挂起，C 落定后才放行，
+  // B 的 ms 必然大于 C，最快源判定与机器速度无关。
+  "cms-b.example.com": { id: 602, stream: "https://b.com/1.m3u8", delay: 0 },
   "cms-c.example.com": { id: 603, stream: "https://c.com/1.m3u8", delay: 0 },
 };
 const vod = (h: { id: number; stream: string }) => ({
@@ -79,6 +81,9 @@ const vod = (h: { id: number; stream: string }) => ({
   vod_play_url: [1,2,3].map((n)=>`第${n}集$${h.stream}`).join("#"),
 });
 let liveM3u = "";
+// B 源门控：每例重置，settleProbes 在 A/C 落定后放行；afterEach 兜底放行防泄漏到下一例
+let releaseB: (() => void) | null = null;
+let bGate: Promise<void> = Promise.resolve();
 const mockFetch = makeFetchMock(async (u) => {
   const host = Object.keys(HOSTS).find((h) => u.includes(h));
   if (u.endsWith(".ts")) return { ok: true, status: 206, json: async () => ({}), text: async () => "" };
@@ -89,7 +94,8 @@ const mockFetch = makeFetchMock(async (u) => {
     return { ok: true, status: 200, json: async () => ({}), text: async () => liveM3u };
   if (host) {
     const h = HOSTS[host];
-    if (u.includes("wd=") && h.delay) await new Promise((r) => setTimeout(r, h.delay));
+    if (u.includes("wd=") && host === "cms-b.example.com") await bGate;
+    else if (u.includes("wd=") && h.delay) await new Promise((r) => setTimeout(r, h.delay));
     if (u.includes("ids=")) return { ok: true, status: 200, json: async () => ({ list: [vod(h)] }), text: async () => "" };
     return { ok: true, status: 200, json: async () => ({ list: [vod(h)], class: [{ type_id: 2, type_name: "电视剧" }], pagecount: 1 }), text: async () => "" };
   }
@@ -125,6 +131,7 @@ beforeEach(async () => {
     ]),
   );
   liveM3u = "";
+  bGate = new Promise<void>((r) => { releaseB = r; });
   installFetch(mockFetch);
   mockPlayer.currentTime = 0;
   mockPlayer.duration = 100;
@@ -145,6 +152,7 @@ beforeEach(async () => {
 // （CI 实据：afterEach hook 超时 + Cannot access .container on unmounted test renderer）
 const renderApp = async () => render(<App />);
 afterEach(() => {
+  releaseB?.();
   __setBufferSwitchMsForTest(15000);
   jest.restoreAllMocks();
 });
@@ -160,12 +168,22 @@ const openPlayer = async (utils: any) => {
 const replacedUris = () => mockPlayer.replace.mock.calls.map((c: any[]) => String(c[0]?.uri || ""));
 
 // 等三源探活全部落定再触发报错：自动切 effect 在 probes 每次变化时按「已到达的最快」切，
-// 探活未落定时切谁取决于到达顺序竞速、Toast（2.4s 过期）也可能在 waitFor 轮询前消失（CI 慢机器，#18）。
-// 落定后 best 由 ms 确定性决定，emit 报错后同步切源+Toast，断言不再靠时序。
+// 探活未落定时切谁取决于到达顺序竞速。B 源门控挂起，先等 A/C 两行 ms 落定再放行 B，
+// B 的 ms 必然大于 C；三行齐后关抽屉并条件等待抽屉消失（sheet 非空时自动切 effect 不抢，
+// 关抽屉未落定就 emit 报错会错过切换，#22）。落定后 emit 报错同步切源+Toast。
 const settleProbes = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("资源"));
+  await waitFor(() => utils.getByText("资源与测速"), { timeout: 8000 });
+  await waitFor(() => expect(utils.getAllByText(/\d+ms/).length).toBe(2), { timeout: 8000 });
+  releaseB?.();
   await waitFor(() => expect(utils.getAllByText(/\d+ms/).length).toBe(3), { timeout: 8000 });
   await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
+  await waitFor(() => expect(utils.queryByText("资源与测速")).toBeNull(), { timeout: 8000 });
+};
+// Toast 2.4s 过期：报错 emit 经 act 同步 flush 后立即断言，不用 waitFor 轮询碰运气（规范7.3）
+const emitErrorExpectToast = async (utils: any, toast: string) => {
+  await emit("statusChange", { status: "error" });
+  utils.getByText(toast);
 };
 
 describe("P0：播放失败自动切源", () => {
@@ -174,8 +192,7 @@ describe("P0：播放失败自动切源", () => {
     await openPlayer(utils);
     await settleProbes(utils);
     expect(replacedUris().some((u: string) => u.includes("a.com"))).toBe(true);
-    await emit("statusChange", { status: "error" });
-    await waitFor(() => utils.getByText("播放失败，已自动切换到源C"), { timeout: 8000 });
+    await emitErrorExpectToast(utils, "播放失败，已自动切换到源C");
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("c.com"))).toBe(true), { timeout: 8000 });
     expect(replacedUris().some((u: string) => u.includes("b.com"))).toBe(false);
   }, 20000);
@@ -184,10 +201,9 @@ describe("P0：播放失败自动切源", () => {
     const utils = await renderApp();
     await openPlayer(utils);
     await settleProbes(utils);
-    await emit("statusChange", { status: "error" });
+    await emitErrorExpectToast(utils, "播放失败，已自动切换到源C");
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("c.com"))).toBe(true), { timeout: 8000 });
-    await emit("statusChange", { status: "error" });
-    await waitFor(() => utils.getByText("播放失败，已自动切换到源B"), { timeout: 8000 });
+    await emitErrorExpectToast(utils, "播放失败，已自动切换到源B");
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("b.com"))).toBe(true), { timeout: 8000 });
   }, 20000);
 
@@ -213,12 +229,8 @@ describe("P0：15 秒缓冲超时切源", () => {
   it("P0-2.1 持续缓冲满 15 秒自动切最快源（14.9 秒不切、15 秒切）", async () => {
     const utils = await renderApp();
     await openPlayer(utils);
-    // 先打开资源抽屉触发探活并等结果落定，再关抽屉
-    await fireEvent.press(utils.getByLabelText("资源"));
-    // 等三源探活全部落定（三行都出现 ms 结果）再切假定时器：
-    // 缓冲超时回调读 probesRef 快照，探活未落定时 best 为空、永不切源（CI 慢机器竞态）
-    await waitFor(() => expect(utils.getAllByText(/\d+ms/).length).toBe(3), { timeout: 8000 });
-    await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
+    // 缓冲超时回调读 probesRef 快照，探活未落定时 best 为空、永不切源
+    await settleProbes(utils);
     // 播放到 42 秒后开始缓冲
     mockPlayer.currentTime = 42;
     await emit("timeUpdate", { currentTime: 42, bufferedPosition: 42 });
@@ -237,11 +249,7 @@ describe("P0：15 秒缓冲超时切源", () => {
   it("P0-2.3 缓冲切源后续播位置应用（已知 bug：闭包捕获初始 resumePosition）", async () => {
     const utils = await renderApp();
     await openPlayer(utils);
-    await fireEvent.press(utils.getByLabelText("资源"));
-    // 等三源探活全部落定（三行都出现 ms 结果）再切假定时器：
-    // 缓冲超时回调读 probesRef 快照，探活未落定时 best 为空、永不切源（CI 慢机器竞态）
-    await waitFor(() => expect(utils.getAllByText(/\d+ms/).length).toBe(3), { timeout: 8000 });
-    await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
+    await settleProbes(utils);
     mockPlayer.currentTime = 42;
     await emit("timeUpdate", { currentTime: 42, bufferedPosition: 42 });
     __setBufferSwitchMsForTest(300);
