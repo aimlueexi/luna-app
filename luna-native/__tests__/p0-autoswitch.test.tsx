@@ -165,6 +165,23 @@ afterEach(() => {
 // 缓冲段用假定时器确定性推进（规范7.4）：真实 300/600ms 定时器 + 固定 sleep 在慢 runner
 // 上会被调度 stall 越过（2.2 睡 120ms 实际越过 300ms 缓冲阈值先切源；2.1 Toast 2.4s
 // 过期被 waitFor 错过，负载下均已复现）。假定时器下 Toast 过期也受控，断言不靠轮询。
+// 只假 setTimeout 家族 + Date：默认假定时器连 requestAnimationFrame 一起假，
+// advance(15000) 会把海报骨架 Animated.loop 的上千帧动画在假时钟里逐帧执行，
+// 慢 runner 上近乎挂死（#24 Run tests 21 分钟未完）。rAF/setImmediate/微任务走真实时钟，
+// 推进只触发缓冲/Toast 等 setTimeout，确定性不变、帧数不爆炸。
+const useBufferFakeTimers = () =>
+  jest.useFakeTimers({
+    doNotFake: [
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+      "setImmediate",
+      "clearImmediate",
+      "queueMicrotask",
+      "nextTick",
+      "performance",
+      "hrtime",
+    ] as any,
+  });
 const flushMicrotasks = async (rounds = 30) => {
   for (let i = 0; i < rounds; i++) {
     await act(async () => {
@@ -268,7 +285,7 @@ describe("P0：15 秒缓冲超时切源", () => {
     mockPlayer.currentTime = 42;
     await emit("timeUpdate", { currentTime: 42, bufferedPosition: 42 });
     // 探活已落定才切假定时器：只驱动缓冲计时与 Toast 过期，不冻住探活链
-    jest.useFakeTimers();
+    useBufferFakeTimers();
     await emit("statusChange", { status: "loading" });
     await advance(14900);
     expect(replacedUris().some((u: string) => u.includes("c.com"))).toBe(false);
@@ -287,7 +304,7 @@ describe("P0：15 秒缓冲超时切源", () => {
     await settleProbes(utils);
     mockPlayer.currentTime = 42;
     await emit("timeUpdate", { currentTime: 42, bufferedPosition: 42 });
-    jest.useFakeTimers();
+    useBufferFakeTimers();
     await emit("statusChange", { status: "loading" });
     await advance(15000);
     await flushUntil(() => replacedUris().some((u: string) => u.includes("c.com")), "replace 到 c.com");
@@ -300,7 +317,7 @@ describe("P0：15 秒缓冲超时切源", () => {
   it("P0-2.2 缓冲在 15 秒内恢复则不切源", async () => {
     const utils = await renderApp();
     await openPlayer(utils);
-    jest.useFakeTimers();
+    useBufferFakeTimers();
     await emit("statusChange", { status: "loading" });
     await advance(12000);
     await emit("statusChange", { status: "readyToPlay" });
