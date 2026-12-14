@@ -152,6 +152,9 @@ function normalizeTitle(s: string): string {
     .replace(/第[0-9一二三四五六七八九十]+季$/, "")
     .replace(/season\d+$/, "");
 }
+function dedupeTitleKey(s: string): string {
+  return String(s || "").toLowerCase().replace(/[\s·・:：\-—_.,，。!！?？'"“”‘’()（）[\]【】]/g, "");
+}
 function doubanMatchTier(name: string, title: string): number {
   const n = String(name || "").trim();
   const t = String(title || "").trim();
@@ -276,10 +279,22 @@ function AppContent() {
     setSourceSwitching(false);
   }, []);
   // 回落搜索复用结果带时间戳+源池指纹，过期/源池变化丢弃重查
-  // 源健康记忆（内存，不落盘）：失败>=2 沉底、成功按耗时升序，只降权不跳过
+  // 源健康记忆（落盘持久化）：失败>=2 沉底、成功按耗时升序，只降权不跳过；
+  // 明确不支持搜索才跳过。落盘防抖合并，避免每请求全量写 AsyncStorage
   const sourceHealthRef = useRef(new Map<string, SourceHealth>());
+  const healthPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const persistHealth = useCallback(() => {
-    void safeSet(K_SOURCE_HEALTH, JSON.stringify(Object.fromEntries(sourceHealthRef.current)));
+    if (healthPersistTimerRef.current) clearTimeout(healthPersistTimerRef.current);
+    healthPersistTimerRef.current = setTimeout(() => {
+      healthPersistTimerRef.current = null;
+      void safeSet(K_SOURCE_HEALTH, JSON.stringify(Object.fromEntries(sourceHealthRef.current)));
+    }, 500);
+  }, []);
+  useEffect(() => () => {
+    if (healthPersistTimerRef.current) {
+      clearTimeout(healthPersistTimerRef.current);
+      void safeSet(K_SOURCE_HEALTH, JSON.stringify(Object.fromEntries(sourceHealthRef.current)));
+    }
   }, []);
   const recordHealthOk = useCallback((api: string, ms: number) => {
     const h = sourceHealthRef.current.get(api);
@@ -303,6 +318,7 @@ function AppContent() {
   const preloadedSearchRef = useRef<{ query: string; settled: PromiseSettledResult<any[]>[]; at: number; poolKey: string; unchecked?: number } | null>(null);
   const searchSettledRef = useRef<PromiseSettledResult<any[]>[]>([]);
   const searchCtrlRef = useRef<AbortController | null>(null);
+  const posterBackfillTriedRef = useRef<Set<string>>(new Set());
   // 搜索键盘：IME 返回只发 keyboardDidHide；程序主动收键盘先置抑制标记防误关搜索页
   const searchKeyboardVisibleRef = useRef(false);
   const suppressKeyboardHideRef = useRef(0);
@@ -1412,13 +1428,21 @@ function AppContent() {
       return;
     }
     // 请求键守卫：effect 因 classes 状态/源引用变化重跑时同键不重发
-    const reqKey = `${src.api}|${selectedCategory}|${categoryRetryNonce}`;
+    const reqKey = `${src.api}|${selectedCategory}|${categoryRetryNonce}|${adultFilter ? 1 : 0}${hideAdultSource ? 1 : 0}|${networkProxy.general}`;
     if (categoryReqKeyRef.current === reqKey) return;
     categoryReqKeyRef.current = reqKey;
     let cancelled = false;
     let settledReq = false;
     const cacheKey = `${src.api}|${selectedCategory}`;
-    const cached = categoryCacheRef.current[cacheKey];
+    const cachedRaw = categoryCacheRef.current[cacheKey];
+    // 缓存隔离：写入时记录成人过滤/隐藏成人源/通用代理口径，口径变化不复用旧缓存，
+    // 防关过滤时缓存的成人内容在开过滤后泄漏。无口径字段的旧缓存兼容读一次，
+    // 下次成功刷新即带口径重写。
+    const cacheMetaOk = !cachedRaw || cachedRaw.meta === undefined
+      || (cachedRaw.meta?.adultFilter === adultFilter
+        && cachedRaw.meta?.hideAdultSource === hideAdultSource
+        && cachedRaw.meta?.proxy === networkProxy.general);
+    const cached = cacheMetaOk ? cachedRaw : undefined;
     const hasFreshCache = !!(cached && Array.isArray(cached.list) && cached.list.length > 0 && typeof cached.savedAt === "number" && Date.now() - cached.savedAt <= 30 * 60 * 1000);
     if (hasFreshCache) {
       setCategoryItems(cached.list.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")));
@@ -1442,7 +1466,20 @@ function AppContent() {
         if (cancelled) return;
         const list = Array.isArray(d?.list) ? d.list : [];
         if (list.length > 0) {
-          categoryCacheRef.current[cacheKey] = { list, pagecount: categoryPageCountOf(d, list, 1), savedAt: Date.now() };
+          categoryCacheRef.current[cacheKey] = {
+            list,
+            pagecount: categoryPageCountOf(d, list, 1),
+            savedAt: Date.now(),
+            meta: { adultFilter, hideAdultSource, proxy: networkProxy.general },
+          };
+          // 容量上限：最多保留 40 条，按 savedAt 淘汰最旧，防缓存无限增长
+          const cacheEntries = Object.entries(categoryCacheRef.current);
+          if (cacheEntries.length > 40) {
+            cacheEntries
+              .sort((a: any, b: any) => (a[1]?.savedAt || 0) - (b[1]?.savedAt || 0))
+              .slice(0, cacheEntries.length - 40)
+              .forEach(([k]) => delete categoryCacheRef.current[k]);
+          }
           void safeSet(K_CATEGORY_CACHE, JSON.stringify(categoryCacheRef.current));
           setCategoryItems(list.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")));
           setCategoryPageCount(categoryPageCountOf(d, list, 1));
@@ -1475,7 +1512,7 @@ function AppContent() {
           const list = Array.isArray(d?.list) ? d.list : [];
           if (list.length === 0) { sawEmpty = true; continue; }
           // 预置请求键，换源 state 更新触发的 effect 重跑不重发同一请求
-          categoryReqKeyRef.current = `${cand.api}|${newCat}|${categoryRetryNonce}`;
+          categoryReqKeyRef.current = `${cand.api}|${newCat}|${categoryRetryNonce}|${adultFilter ? 1 : 0}${hideAdultSource ? 1 : 0}|${networkProxy.general}`;
           categoryFallbackApiRef.current = cand.api;
           setCategoryItems(list.map((v: any) => mapCmsVod(v, cand.name, cand.api, cand.detailUrl || "")));
           setCategoryPageCount(categoryPageCountOf(d, list, 1));
@@ -1506,7 +1543,7 @@ function AppContent() {
       if (!settledReq && categoryReqKeyRef.current === reqKey) categoryReqKeyRef.current = "";
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, selectedCategory, videoSources, adultFilter, hideAdultSource, cmsClasses, cmsClassesApi, categoryRetryNonce, activeDataSourceId, classesFetchState]);
+  }, [tab, selectedCategory, videoSources, adultFilter, hideAdultSource, cmsClasses, cmsClassesApi, categoryRetryNonce, activeDataSourceId, classesFetchState, networkProxy.general]);
   // 分类分页加载：取下一页追加（按 id 去重，避免源站翻页重复）
   const loadMoreCategory = useCallback(() => {
     const src = categorySource();
@@ -1841,13 +1878,20 @@ function AppContent() {
   const searchLocalResults = (() => {
     const q = normalizeTitle(searchQuery.trim());
     if (!q) return [];
-    const remoteIds = new Set(sourceSearchResults.map((i) => i.id));
     const seen = new Set<string>();
     return [...watchHistory, ...sourceLatest].filter((item) => {
-      if (!item || typeof item.id !== "string" || seen.has(item.id) || remoteIds.has(item.id)) return false;
-      seen.add(item.id);
+      if (!item || typeof item.id !== "string") return false;
       const titleKey = normalizeTitle(item.title || "");
-      return titleKey.includes(q) || (titleKey.length >= 2 && q.includes(titleKey));
+      if (!(titleKey.includes(q) || (titleKey.length >= 2 && q.includes(titleKey)))) return false;
+      const dk = dedupeTitleKey(item.title || "");
+      const y = String((item as any).year || "").trim();
+      const localKey = `${dk}|${y}`;
+      if (seen.has(localKey)) return false;
+      seen.add(localKey);
+      const remoteSame = sourceSearchResults.filter((r) => dedupeTitleKey(r.title || "") === dk);
+      if (remoteSame.length === 0) return true;
+      if (y) return !remoteSame.some((r) => String((r as any).year || "").trim() === y);
+      return remoteSame.length !== 1;
     });
   })();
 
@@ -1864,6 +1908,43 @@ function AppContent() {
     });
     return hit ? { ...item, poster: hit.poster, cmsSourceApi: (hit as any).cmsSourceApi || "" } : item;
   });
+  // 继续海报主动补图：无同名豆瓣/最新时按片名搜启用源，失败记24h标记
+  useEffect(() => {
+    if (!ready) return;
+    const targets = watchHistory.filter((it: any) => it && !it.poster && it.title && (it.progress || 0) < 100 && !posterBackfillTriedRef.current.has(it.id));
+    if (targets.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      let marks: Record<string, number> = {};
+      try { marks = JSON.parse((await getItem("luna-poster-backfill-fail")) || "{}") || {}; } catch { marks = {}; }
+      for (const item of targets) {
+        if (cancelled) return;
+        posterBackfillTriedRef.current.add(item.id);
+        if (marks[item.id] && Date.now() - marks[item.id] < 24 * 3600 * 1000) continue;
+        const dk = dedupeTitleKey(item.title || "");
+        const hitLocal = [...doubanItems, ...sourceLatest].some((x: any) => x.poster && dedupeTitleKey(x.title || "") === dk);
+        if (hitLocal) continue;
+        let found = "";
+        for (const src of videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult))) {
+          try {
+            const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(item.title)}`, "", "", TIMEOUT_SEARCH);
+            const cand = (Array.isArray(d?.list) ? d.list : []).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""))
+              .find((c: any) => c.poster && dedupeTitleKey(c.title || "") === dk && (!item.year || !c.year || String(item.year).trim() === String(c.year).trim()));
+            if (cand) { found = cand.poster; break; }
+          } catch { /* 下一源 */ }
+        }
+        if (cancelled) return;
+        if (found) {
+          setWatchHistory((prev) => prev.map((x: any) => (x.id === item.id && !x.poster ? { ...x, poster: found } : x)));
+        } else {
+          marks[item.id] = Date.now();
+          void safeSet("luna-poster-backfill-fail", JSON.stringify(marks));
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, watchHistory, videoSources]);
   // 最新上映=源数据原样展示，不按观看状态/hits 剔除（问题24）
   const latestRowItems = sourceLatest;
   const liveAllChannels = enabledLiveSources.flatMap((s) => {
@@ -2256,7 +2337,7 @@ function AppContent() {
               <View style={styles.gridWrap}>
                 {searchLocalResults.map((item) => (
                   <View key={item.id} style={styles.gridCell}>
-                    <PosterCard item={item} fluid sourceBadge={item.cmsSourceName || item.sourceName || undefined} onPress={() => openItem(item)} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
+                    <PosterCard item={item} fluid subText={tf("localBadge", { v0: item.year ? ` · ${item.year}` : "" })} onPress={() => openItem(item)} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
                   </View>
                 ))}
               </View>
@@ -2280,11 +2361,7 @@ function AppContent() {
                       <PosterCard
                         item={item}
                         fluid
-                        subText={
-                          (item as any).srcCount > 1
-                            ? tf("srcCountWithSuffix", { v0: (item as any).srcCount, v1: item.year ? ` · ${item.year}` : "" })
-                            : item.year || ""
-                        }
+                        subText={tf("srcCountWithSuffix", { v0: (item as any).srcCount || 1, v1: item.year ? ` · ${item.year}` : "" })}
                         onPress={() => openItem(item)}
                         isWatchlisted={myWatchlist.includes(item.id)}
                         onToggleWatchlist={toggleWatchlist}
