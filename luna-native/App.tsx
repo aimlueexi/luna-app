@@ -81,6 +81,7 @@ import {
   DEMO_IDS,
   K_ACCESS_LOCK,
   K_AUTO_SKIP,
+  K_CATEGORY_CACHE,
   K_CMS_CLASSES,
   K_DISCLAIMER,
   K_DOUBAN_DISPLAY_TYPE,
@@ -100,6 +101,7 @@ import {
   K_RECENT_SUBTITLE_URLS,
   K_RECOMMEND_SETTINGS,
   K_SEARCH_HISTORY,
+  K_SOURCE_HEALTH,
   K_SUBTITLE_URL,
   K_THEME_MODE,
   K_TVBOX_SUBS,
@@ -128,6 +130,13 @@ let searchDebounceMs = 500;
 export const __setSearchDebounceMsForTest = (ms: number) => {
   searchDebounceMs = ms;
 };
+let searchDeadlineMs = 15000;
+let doubanDeadlineMs = 12000;
+export const __setSearchDeadlineMsForTest = (ms: number | null) => { searchDeadlineMs = ms ?? 15000; };
+export const __setDoubanDeadlineMsForTest = (ms: number | null) => { doubanDeadlineMs = ms ?? 12000; };
+type SourceHealth = { fails: number; lastMs?: number; lastFailAt?: number; lastOkAt?: number; unsupportedSearch?: boolean };
+const healthDecayed = (h?: SourceHealth): SourceHealth | undefined =>
+  h && h.lastFailAt && Date.now() - h.lastFailAt > 24 * 3600 * 1000 ? { ...h, fails: 0, unsupportedSearch: false } : h;
 
 // 分类签（2026-12-12 Lu 确认）：「全部」+ 当前源站分类表原样，不设固定父签、
 // 不做别名/关键词/父子展开；点签只按该分类自身 type_id 查询。
@@ -268,17 +277,32 @@ function AppContent() {
   }, []);
   // 回落搜索复用结果带时间戳+源池指纹，过期/源池变化丢弃重查
   // 源健康记忆（内存，不落盘）：失败>=2 沉底、成功按耗时升序，只降权不跳过
-  const sourceHealthRef = useRef(new Map<string, { fails: number; lastMs: number }>());
+  const sourceHealthRef = useRef(new Map<string, SourceHealth>());
+  const persistHealth = useCallback(() => {
+    void safeSet(K_SOURCE_HEALTH, JSON.stringify(Object.fromEntries(sourceHealthRef.current)));
+  }, []);
+  const recordHealthOk = useCallback((api: string, ms: number) => {
+    const h = sourceHealthRef.current.get(api);
+    sourceHealthRef.current.set(api, { ...h, fails: 0, lastMs: ms, lastOkAt: Date.now(), unsupportedSearch: false });
+    persistHealth();
+  }, [persistHealth]);
+  const recordHealthFail = useCallback((api: string, unsupported = false) => {
+    const h = healthDecayed(sourceHealthRef.current.get(api));
+    sourceHealthRef.current.set(api, { ...h, fails: (h?.fails || 0) + 1, lastFailAt: Date.now(), ...(unsupported ? { unsupportedSearch: true } : {}) });
+    persistHealth();
+  }, [persistHealth]);
   const sortByHealth = useCallback((pool: VideoSource[]) => [...pool].sort((a, b) => {
     if (!!b.isDefault !== !!a.isDefault) return b.isDefault ? 1 : -1;
-    const ha = sourceHealthRef.current.get(a.api);
-    const hb = sourceHealthRef.current.get(b.api);
+    const ha = healthDecayed(sourceHealthRef.current.get(a.api));
+    const hb = healthDecayed(sourceHealthRef.current.get(b.api));
     const da = ha && ha.fails >= 2 ? 1 : 0;
     const db = hb && hb.fails >= 2 ? 1 : 0;
     if (da !== db) return da - db;
     return (ha?.lastMs ?? 1500) - (hb?.lastMs ?? 1500);
   }), []);
-  const preloadedSearchRef = useRef<{ query: string; settled: PromiseSettledResult<any[]>[]; at: number; poolKey: string } | null>(null);
+  const preloadedSearchRef = useRef<{ query: string; settled: PromiseSettledResult<any[]>[]; at: number; poolKey: string; unchecked?: number } | null>(null);
+  const searchSettledRef = useRef<PromiseSettledResult<any[]>[]>([]);
+  const searchCtrlRef = useRef<AbortController | null>(null);
   // 搜索键盘：IME 返回只发 keyboardDidHide；程序主动收键盘先置抑制标记防误关搜索页
   const searchKeyboardVisibleRef = useRef(false);
   const suppressKeyboardHideRef = useRef(0);
@@ -400,7 +424,12 @@ function AppContent() {
         seenApi.add(k);
         return true;
       });
-        const ordered = sortByHealth(pool);
+        const continueOnly = searchContinueRef.current;
+    searchContinueRef.current = false;
+    const basePool = continueOnly && searchUncheckedRef.current.length > 0 ? searchUncheckedRef.current : pool;
+    const skipped = basePool.filter((x) => healthDecayed(sourceHealthRef.current.get(x.api))?.unsupportedSearch);
+    const ordered = sortByHealth(basePool.filter((x) => !healthDecayed(sourceHealthRef.current.get(x.api))?.unsupportedSearch));
+    setSearchSkipped(skipped.length);
         if (ordered.length === 0) {
           setSearchQuery(item.title);
           setSearchAutoFocus(false);
@@ -409,7 +438,7 @@ function AppContent() {
         }
         const gen = ++doubanMatchGenRef.current;
         const isCurrent = () => gen === doubanMatchGenRef.current;
-        const poolKey = ordered.map((x) => x.api).sort().join("|");
+        const poolKey = pool.map((x) => x.api).sort().join("|");
         doubanOpeningRef.current = true;
         setDoubanOpening(true);
         (async () => {
@@ -420,7 +449,9 @@ function AppContent() {
           const contains: Array<{ hit: any; src: VideoSource; srcIdx: number; lenDiff: number }> = [];
           let done = false;
           let cursor = 0;
-          const deadline = Date.now() + Math.ceil(ordered.length / 4) * TIMEOUT_SEARCH;
+          const deadline = Date.now() + doubanDeadlineMs;
+          const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+          const deadlineTimer = ctrl ? setTimeout(() => ctrl.abort(), doubanDeadlineMs) : null;
           const finish = () => {
             if (!isCurrent()) return;
             doubanOpeningRef.current = false;
@@ -431,13 +462,17 @@ function AppContent() {
               if (Date.now() >= deadline) return;
               const srcIdx = cursor++;
               const src = ordered[srcIdx];
+              const t0 = Date.now();
               try {
                 const d = await fetchJsonViaProxy(
                   `${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(item.title)}`,
                   "",
                   "",
-                  TIMEOUT_SEARCH,
+                  Math.min(TIMEOUT_SEARCH, Math.max(1, deadline - Date.now())),
+                  ctrl?.signal,
                 );
+                if (String(d?.msg || "").includes("不支持搜索")) { recordHealthFail(src.api, true); continue; }
+                recordHealthOk(src.api, Date.now() - t0);
                 if (!isCurrent() || done) return;
                 const list = Array.isArray(d?.list) ? d.list : [];
                 settled.push({
@@ -465,16 +500,20 @@ function AppContent() {
                 }
                 if (best && !done && isCurrent()) {
                   done = true;
+                  ctrl?.abort();
                   finish();
                   openCmsDetail(mapCmsVod(best, src.name, src.api, src.detailUrl || ""));
                   return;
                 }
-              } catch (e) {
+              } catch (e: any) {
+                if (ctrl?.signal.aborted || e?.name === "AbortError") return;
+                recordHealthFail(src.api);
                 if (isCurrent() && !done) settled.push({ status: "rejected", reason: e });
               }
             }
           };
           await Promise.all(Array.from({ length: Math.min(4, ordered.length) }, () => worker()));
+          if (deadlineTimer) clearTimeout(deadlineTimer);
           if (done || !isCurrent()) return;
           finish();
           if (contains.length > 0) {
@@ -483,7 +522,7 @@ function AppContent() {
             openCmsDetail(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""));
             return;
           }
-          preloadedSearchRef.current = { query: item.title, settled, at: Date.now(), poolKey };
+          preloadedSearchRef.current = { query: item.title, settled, at: Date.now(), poolKey, unchecked: Math.max(0, ordered.length - settled.length) };
           setSearchQuery(item.title);
           setSearchAutoFocus(false);
           setShowSearch(true);
@@ -797,7 +836,7 @@ function AppContent() {
     let cancelled = false;
     (async () => {
       setStorageFailHandler(() => showToast(tr(resolveLang("system"), "storageFullToast")));
-      const [disc, langV, vs, ls, hist, wl, sh, rec, ep, dt, tags, tvTags, prefs, subUrl, hintCount, themeV, autoSkipV, recentSubs, proxyV, lockV, qosOnV, qosStatsV, liveFavs, liveRecents, imported, subs, cmsClassesCacheV] = await Promise.all([
+      const [disc, langV, vs, ls, hist, wl, sh, rec, ep, dt, tags, tvTags, prefs, subUrl, hintCount, themeV, autoSkipV, recentSubs, proxyV, lockV, qosOnV, qosStatsV, liveFavs, liveRecents, imported, subs, cmsClassesCacheV, healthV, catCacheV] = await Promise.all([
         getItem(K_DISCLAIMER),
         getItem(LANG_STORAGE_KEY),
         loadJsonArray(K_VIDEO_SOURCES),
@@ -825,6 +864,8 @@ function AppContent() {
         loadJsonArray(K_IMPORTED_ITEMS),
         loadJsonArray(K_TVBOX_SUBS),
         getItem(K_CMS_CLASSES),
+        getItem(K_SOURCE_HEALTH),
+        getItem(K_CATEGORY_CACHE),
       ]);
       if (cancelled) return;
       // 分类表按源缓存（api -> {classes, savedAt}）：只认当前源、未过期、元素有效的条目，
@@ -843,6 +884,18 @@ function AppContent() {
       } catch {
         /* 坏缓存忽略 */
       }
+      try {
+        const hp = healthV ? JSON.parse(healthV) : null;
+        if (hp && typeof hp === "object" && !Array.isArray(hp)) {
+          for (const [k, v] of Object.entries<any>(hp)) {
+            if (v && typeof v === "object") sourceHealthRef.current.set(k, { fails: Number(v.fails) || 0, lastMs: v.lastMs, lastFailAt: v.lastFailAt, lastOkAt: v.lastOkAt, unsupportedSearch: v.unsupportedSearch === true });
+          }
+        }
+      } catch { /* 坏健康数据回退空 */ }
+      try {
+        const cp = catCacheV ? JSON.parse(catCacheV) : null;
+        if (cp && typeof cp === "object" && !Array.isArray(cp)) categoryCacheRef.current = cp;
+      } catch { /* 坏缓存忽略 */ }
       setDisclaimerAccepted(disc === "1");
       if (langV === "zh-CN" || langV === "zh-TW" || langV === "en" || langV === "system") setLangSetting(langV);
       setVideoSources(sanitizeVideoSources(vs));
@@ -1214,6 +1267,7 @@ function AppContent() {
   const [categoryLoadingMore, setCategoryLoadingMore] = useState(false);
   const [categoryFetching, setCategoryFetching] = useState(false);
   const categoryReqKeyRef = useRef("");
+  const categoryCacheRef = useRef<Record<string, any>>({});
   const categoryLoadingMoreRef = useRef(false);
 
   const categorySource = useCallback(
@@ -1363,18 +1417,33 @@ function AppContent() {
     categoryReqKeyRef.current = reqKey;
     let cancelled = false;
     let settledReq = false;
-    setCategoryState("loading");
+    const cacheKey = `${src.api}|${selectedCategory}`;
+    const cached = categoryCacheRef.current[cacheKey];
+    const hasFreshCache = !!(cached && Array.isArray(cached.list) && cached.list.length > 0 && typeof cached.savedAt === "number" && Date.now() - cached.savedAt <= 30 * 60 * 1000);
+    if (hasFreshCache) {
+      setCategoryItems(cached.list.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")));
+      setCategoryPageCount(cached.pagecount || 1);
+      setCategoryState("ok");
+    } else setCategoryState("loading");
     setCategoryPage(1);
-    setCategoryPageCount(1);
+    if (!hasFreshCache) setCategoryPageCount(1);
     setCategoryFetching(true);
     const deadline = Date.now() + 20000;
     let sawEmpty = false;
     void (async () => {
       try {
-        const d = await fetchCategoryPage(src, selectedCategory, 1);
+        let d: any;
+        const t0 = Date.now();
+        try { d = await fetchCategoryPage(src, selectedCategory, 1, Math.min(TIMEOUT_LIST, Math.max(1000, deadline - Date.now() - 8000))); }
+        catch (e) {
+          if (Date.now() - t0 >= 2000 || deadline - Date.now() <= 10000) throw e;
+          d = await fetchCategoryPage(src, selectedCategory, 1, Math.min(5000, Math.max(1000, deadline - Date.now() - 8000)));
+        }
         if (cancelled) return;
         const list = Array.isArray(d?.list) ? d.list : [];
         if (list.length > 0) {
+          categoryCacheRef.current[cacheKey] = { list, pagecount: categoryPageCountOf(d, list, 1), savedAt: Date.now() };
+          void safeSet(K_CATEGORY_CACHE, JSON.stringify(categoryCacheRef.current));
           setCategoryItems(list.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")));
           setCategoryPageCount(categoryPageCountOf(d, list, 1));
           setCategoryState("ok");
@@ -1426,7 +1495,7 @@ function AppContent() {
         }
       }
       // 方案A⑤：全失败才失败态+重试
-      if (!cancelled) {
+      if (!cancelled && !hasFreshCache) {
         setCategoryItems([]);
         setCategoryState(sawEmpty ? "ok" : "fail");
       }
@@ -1472,6 +1541,10 @@ function AppContent() {
   const [sourceSearchResults, setSourceSearchResults] = useState<VideoItem[]>([]);
   const [searchSourceCount, setSearchSourceCount] = useState(0);
   const [searchAllFailed, setSearchAllFailed] = useState(false);
+  const [searchPartial, setSearchPartial] = useState(false);
+  const [searchSkipped, setSearchSkipped] = useState(0);
+  const searchUncheckedRef = useRef<VideoSource[]>([]);
+  const searchContinueRef = useRef(false);
   const [searchRetryNonce, setSearchRetryNonce] = useState(0);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchProgress, setSearchProgress] = useState({ done: 0, total: 0 });
@@ -1656,6 +1729,7 @@ function AppContent() {
     const seq = ++searchSeqRef.current;
     const q = searchQuery.trim();
     setSearchAllFailed(false);
+    setSearchPartial(false);
     if (!q || q === filledQuery) {
       setSourceSearchResults([]);
       setSearchSourceCount(0);
@@ -1676,7 +1750,8 @@ function AppContent() {
     if (preloaded && preloaded.query.trim() === q && Date.now() - preloaded.at <= 30000 && preloaded.poolKey === poolKey) {
       preloadedSearchRef.current = null;
       setSearchProgress({ done: pool.length, total: pool.length });
-      if (preloaded.settled.length > 0 && preloaded.settled.every((r) => r.status === "rejected")) {
+      if ((preloaded.unchecked || 0) > 0) setSearchPartial(true);
+      else if (preloaded.settled.length > 0 && preloaded.settled.every((r) => r.status === "rejected")) {
         setSearchAllFailed(true);
         showToast(t("searchFailed"));
       }
@@ -1685,7 +1760,12 @@ function AppContent() {
       return;
     }
     if (preloaded && preloaded.query.trim() === q) preloadedSearchRef.current = null;
-    const ordered = sortByHealth(pool);
+    const continueOnly = searchContinueRef.current;
+    searchContinueRef.current = false;
+    const basePool = continueOnly && searchUncheckedRef.current.length > 0 ? searchUncheckedRef.current : pool;
+    const skipped = basePool.filter((x) => healthDecayed(sourceHealthRef.current.get(x.api))?.unsupportedSearch);
+    const ordered = sortByHealth(basePool.filter((x) => !healthDecayed(sourceHealthRef.current.get(x.api))?.unsupportedSearch));
+    setSearchSkipped(skipped.length);
     // 防闪：防抖窗口内也算加载中，避免先闪一帧「没有找到匹配结果」再出结果
     setSearchLoading(true);
     setSearchProgress({ done: 0, total: ordered.length });
@@ -1694,11 +1774,14 @@ function AppContent() {
       setSearchProgress({ done: 0, total: ordered.length });
       // 限流并发（同时最多 4 个源）+ 渐进出结果：14 源全并行在真机上互相抢带宽、
       // 多数撞 8 秒超时（与分类父子并行同一病）；哪个源先回来先合并显示，不等全部查完
-      const settled: PromiseSettledResult<any[]>[] = [];
-      const publish = () => publishSearchSettled(settled, q, seq);
+      const settled: PromiseSettledResult<any[]>[] = continueOnly ? [...searchSettledRef.current] : [];
+      const publish = () => { searchSettledRef.current = settled; publishSearchSettled(settled, q, seq); };
       let cursor = 0;
-      // 总时限 20 秒（单源 8 秒、多批并发）：渐进出结果，慢源不被总时限砍回旧值
-      const deadline = Date.now() + Math.ceil(ordered.length / 4) * TIMEOUT_SEARCH;
+      const checkedApis = new Set<string>();
+      const deadline = Date.now() + searchDeadlineMs;
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      searchCtrlRef.current = ctrl;
+      const deadlineTimer = ctrl ? setTimeout(() => ctrl.abort(), searchDeadlineMs) : null;
       const worker = async () => {
         while (cursor < ordered.length) {
           if (seq !== searchSeqRef.current) return;
@@ -1707,13 +1790,20 @@ function AppContent() {
           const src = ordered[cursor++];
           const t0 = Date.now();
           try {
-            const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(q)}`, "", "", TIMEOUT_SEARCH);
-            sourceHealthRef.current.set(src.api, { fails: 0, lastMs: Date.now() - t0 });
-            const items = (Array.isArray(d?.list) ? d.list : []).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
-            settled.push({ status: "fulfilled", value: items });
-          } catch (e) {
-            const h = sourceHealthRef.current.get(src.api);
-            sourceHealthRef.current.set(src.api, { fails: (h?.fails || 0) + 1, lastMs: h?.lastMs ?? TIMEOUT_SEARCH });
+            const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(q)}`, "", "", Math.min(TIMEOUT_SEARCH, remain), ctrl?.signal);
+            if (String(d?.msg || "").includes("不支持搜索")) {
+              recordHealthFail(src.api, true);
+              settled.push({ status: "fulfilled", value: [] });
+            } else {
+              recordHealthOk(src.api, Date.now() - t0);
+              const items = (Array.isArray(d?.list) ? d.list : []).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
+              settled.push({ status: "fulfilled", value: items });
+            }
+            checkedApis.add(src.api);
+          } catch (e: any) {
+            if (ctrl?.signal.aborted || e?.name === "AbortError") return;
+            recordHealthFail(src.api);
+            checkedApis.add(src.api);
             settled.push({ status: "rejected", reason: e });
           }
           if (seq === searchSeqRef.current) {
@@ -1724,8 +1814,12 @@ function AppContent() {
       };
       Promise.all(Array.from({ length: Math.min(4, ordered.length) }, () => worker()))
         .then(() => {
+          if (deadlineTimer) clearTimeout(deadlineTimer);
           if (seq !== searchSeqRef.current) return;
-          if (settled.length > 0 && settled.every((r) => r.status === "rejected")) {
+          const unchecked = ordered.filter((x) => !checkedApis.has(x.api));
+          searchUncheckedRef.current = unchecked;
+          if (unchecked.length > 0) setSearchPartial(true);
+          else if (settled.length > 0 && settled.every((r) => r.status === "rejected")) {
             setSearchAllFailed(true);
             showToast(t("searchFailed"));
           }
@@ -1739,7 +1833,7 @@ function AppContent() {
           setSearchLoading(false);
         });
     }, searchDebounceMs);
-    return () => clearTimeout(searchTimer);
+    return () => { clearTimeout(searchTimer); searchCtrlRef.current?.abort(); };
   }, [searchQuery, filledQuery, videoSources, adultFilter, hideAdultSource, searchRetryNonce, showToast, t, publishSearchSettled]);
 
   // 搜索页本地结果：已在本地的数据（观看历史 + 最新上映）里按标题匹配（对齐参考版口径，不含追剧池），
@@ -2113,6 +2207,15 @@ function AppContent() {
           </View>
         ) : null}
 
+        {searchSkipped > 0 ? <Text style={styles.searchLoading}>{tf("searchSkippedUnsupported", { v0: searchSkipped })}</Text> : null}
+        {searchPartial ? (
+          <View>
+            <Text style={styles.searchLoading}>{t("searchPartial")}</Text>
+            <Pressable style={styles.secondaryBtn} onPress={() => { searchContinueRef.current = true; setSearchRetryNonce((n) => n + 1); }}>
+              <Text style={styles.secondaryBtnText}>{t("continueSearch")}</Text>
+            </Pressable>
+          </View>
+        ) : null}
         {total === 0 ? (
           searchLoading ? (
             loadingLine
