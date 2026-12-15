@@ -24,6 +24,8 @@ export const K_LIVE_FAVORITES = "luna-live-favorites";
 export const K_LIVE_RECENT = "luna-live-recent";
 export const K_LIVE_SOURCES = "luna-live-sources";
 export const K_NETWORK_PROXY = "luna-network-proxy";
+export const K_NETWORK_PROXY_BACKUP = "luna-network-proxy-backup";
+export const K_SOURCE_ROUTES = "luna-source-routes";
 export const K_QOS_ENABLED = "luna-qos-enabled";
 export const K_QOS_STATS = "luna-qos-stats";
 export const K_RECENT_SUBTITLE_URLS = "luna-recent-subtitle-urls";
@@ -53,15 +55,48 @@ export const setStorageFailHandler = (fn: (() => void) | null) => {
   storageFailHandler = fn;
 };
 
-// 安全写入：写失败统一在这里吞掉，避免 effect 里抛错白屏
-export const safeSet = async (key: string, value: string): Promise<void> => {
+// 安全写入：写失败统一在这里吞掉，避免 effect 里抛错白屏；
+// 返回成败供显式保存（如代理）给用户明确提示，不假报成功
+export const safeSet = async (key: string, value: string): Promise<boolean> => {
   try {
     await AsyncStorage.setItem(key, value);
+    return true;
   } catch {
     if (!storageFailNotified) {
       storageFailNotified = true;
       if (storageFailHandler) storageFailHandler();
     }
+    return false;
+  }
+};
+
+// 代理双键信封（第四轮 Medium）：{v:2, ts, general, hls, auth} 平铺，
+// 水合按 ts 判新旧（部分写失败时旧备份不盖新主键、新备份能救旧主键）；
+// 旧版无 v/ts 的平铺对象兼容读，ts 视为 0。ts 单调递增防同毫秒乱序。
+let lastProxyTs = 0;
+export const nextProxyTs = (): number => {
+  lastProxyTs = Math.max(Date.now(), lastProxyTs + 1);
+  return lastProxyTs;
+};
+export type StoredNetworkProxy = { general: string; hls: string; auth: boolean; ts: number };
+export const serializeNetworkProxy = (p: { general: string; hls: string; auth: boolean; ts?: number }): string =>
+  JSON.stringify({ v: 2, ts: typeof p.ts === "number" && p.ts > 0 ? p.ts : 0, general: p.general, hls: p.hls, auth: p.auth === true });
+export const parseNetworkProxy = (raw: string | null): StoredNetworkProxy | null => {
+  if (!raw) return null;
+  try {
+    const p = JSON.parse(raw);
+    if (!p || typeof p !== "object" || Array.isArray(p)) return null;
+    if (typeof p.general !== "string" && typeof p.hls !== "string") return null;
+    const ts = typeof p.ts === "number" && Number.isFinite(p.ts) && p.ts > 0 ? p.ts : 0;
+    if (ts > lastProxyTs) lastProxyTs = ts;
+    return {
+      general: typeof p.general === "string" ? p.general : "",
+      hls: typeof p.hls === "string" ? p.hls : "",
+      auth: p.auth === true,
+      ts,
+    };
+  } catch {
+    return null;
   }
 };
 
@@ -70,6 +105,17 @@ export const getItem = async (key: string): Promise<string | null> => {
     return await AsyncStorage.getItem(key);
   } catch {
     return null;
+  }
+};
+
+// 带成败的读取（审查 M8 水合守卫）：区分「没存过」(ok+null) 与
+// 「读失败」(ok=false)，读失败的键禁止默认值回写覆盖已存数据
+export type ReadResult = { value: string | null; ok: boolean };
+export const readItem = async (key: string): Promise<ReadResult> => {
+  try {
+    return { value: await AsyncStorage.getItem(key), ok: true };
+  } catch {
+    return { value: null, ok: false };
   }
 };
 
@@ -95,6 +141,24 @@ export const loadJsonArray = async (key: string): Promise<any[]> => {
   return [];
 };
 
+// 带成败的数组读取：仅存储读失败 ok=false（水合守卫拦默认回写）；
+// 坏 JSON/非数组回空且 ok=true，允许默认覆盖坏数据自愈
+export const loadJsonArrayResult = async (key: string): Promise<{ value: any[]; ok: boolean }> => {
+  let v: string | null;
+  try {
+    v = await AsyncStorage.getItem(key);
+  } catch {
+    return { value: [], ok: false };
+  }
+  if (!v) return { value: [], ok: true };
+  try {
+    const p = JSON.parse(v);
+    return { value: Array.isArray(p) ? p : [], ok: true };
+  } catch {
+    return { value: [], ok: true };
+  }
+};
+
 // 播放偏好读取：字段类型校验，坏数据回默认值
 export type PlaybackPrefs = {
   autoPlay: boolean;
@@ -104,24 +168,34 @@ export type PlaybackPrefs = {
   speed: number;
 };
 export const loadPlaybackPrefs = async (): Promise<PlaybackPrefs> => {
+  return (await loadPlaybackPrefsResult()).value;
+};
+export const loadPlaybackPrefsResult = async (): Promise<{ value: PlaybackPrefs; ok: boolean }> => {
   const dflt: PlaybackPrefs = { autoPlay: false, subtitles: true, quality: "1080P", loopSingle: false, speed: 1.0 };
+  let v: string | null;
   try {
-    const v = await AsyncStorage.getItem(K_PLAYBACK_SETTINGS);
-    if (v) {
-      const p = JSON.parse(v);
-      if (p && typeof p === "object")
-        return {
+    v = await AsyncStorage.getItem(K_PLAYBACK_SETTINGS);
+  } catch {
+    return { value: dflt, ok: false };
+  }
+  try {
+    if (!v) return { value: dflt, ok: true };
+    const p = JSON.parse(v);
+    if (p && typeof p === "object")
+      return {
+        ok: true,
+        value: {
           autoPlay: typeof p.autoPlay === "boolean" ? p.autoPlay : dflt.autoPlay,
           subtitles: typeof p.subtitles === "boolean" ? p.subtitles : dflt.subtitles,
           quality: typeof p.quality === "string" ? p.quality : dflt.quality,
           loopSingle: typeof p.loopSingle === "boolean" ? p.loopSingle : dflt.loopSingle,
           speed: typeof p.speed === "number" && p.speed > 0 ? p.speed : dflt.speed,
-        };
-    }
+        },
+      };
+    return { value: dflt, ok: true };
   } catch {
-    /* 读取失败时静默 */
+    return { value: dflt, ok: true };
   }
-  return dflt;
 };
 
 // ---------------------------------------------------------------------------

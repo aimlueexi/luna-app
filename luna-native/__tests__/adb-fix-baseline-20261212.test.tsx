@@ -202,9 +202,12 @@ describe("1 超时分级：搜索单请求 5 秒（B方案）、详情 8 秒、�
     expect(u.queryByText("重新搜索")).toBeNull();
   });
 
-  it("1b 详情单请求预算 8 秒：7.5 秒响应仍取到详情（假定时器）", async () => {
+  it("1b 详情总预算 8 秒分段：首腿占60%挂死后 detail 回落仍取到详情（假定时器）", async () => {
     fetchRule = (u, init) => {
-      if (u.includes("ids=")) return delayedRes(7500, { list: [vod(901, "详情慢源片")] }, init);
+      // 首腿 videolist 7.5 秒慢响应须在 4.8 秒（60%）被截断，
+      // 回落 detail 在剩余 3.2 秒预算内 2.5 秒响应，总耗时约 7.3 秒 <8 秒
+      if (u.includes("ac=videolist") && u.includes("ids=")) return delayedRes(7500, { list: [vod(901, "首腿慢片")] }, init);
+      if (u.includes("ac=detail") && u.includes("ids=")) return delayedRes(2500, { list: [vod(901, "详情慢源片")] }, init);
       return jsonRes({ list: [] });
     };
     jest.useFakeTimers();

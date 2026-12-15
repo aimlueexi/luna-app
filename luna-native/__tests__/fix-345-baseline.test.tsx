@@ -3,7 +3,7 @@
 //   缓冲层 testID=player-buffering 且 pointerEvents="box-none"（层不吞触摸、
 //   慢缓冲「切换资源」按钮仍可点）；慢缓冲阈值可注入 __setSlowBufferMsForTest
 //   （对齐 __setBufferSwitchMsForTest，避免真实等 8 秒）。
-// 问题4 豆瓣点按：并发上限 6、先到先得（不等慢源）、匹配中显示
+// 问题4 豆瓣点按：并发上限 4（修复二期回退，并发6压垮公开代理）、先到先得（不等慢源）、匹配中显示
 //   testID=douban-open-loading、单源超时 3 秒 abort、规范化包含匹配
 //   （季数后缀命中；精确/规范化精确优先于包含）、无命中回落搜索复用已查结果
 //   （同一源 wd 只请求一次，超时源不重查）。
@@ -139,7 +139,7 @@ describe("问题3：播放时触摸不被视频面/缓冲层吞掉", () => {
 });
 
 describe("问题4：豆瓣点按并发/loading/放宽匹配/回落复用", () => {
-  it("4.1 并发上限 6 + loading 指示 + 先到先得不等慢源", async () => {
+  it("4.1 并发上限 4 + loading 指示 + 先到先得不等慢源", async () => {
     await setSources([0, 1, 2, 3, 4, 5, 6, 7].map((i) => src(i)));
     const pending: Array<ReturnType<typeof deferred>> = [];
     let wdStarted = 0;
@@ -152,10 +152,9 @@ describe("问题4：豆瓣点按并发/loading/放宽匹配/回落复用", () =>
     const u = await render(<App />);
     await waitFor(() => u.getByText("豆瓣热片一"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("豆瓣热片一"));
-    // 并发 6：8 源时立刻发出 6 个（下限 >4 锁新基线、上限 6 防全并行 8），且有 loading 指示
-    await waitFor(() => expect(wdStarted).toBe(6), { timeout: 3000 });
-    expect(wdStarted).toBeGreaterThan(4);
-    expect(wdStarted).toBeLessThanOrEqual(6);
+    // 并发 4：8 源时立刻发出 4 个（跑满 4 锁下限、不超 4 防压代理），且有 loading 指示
+    await waitFor(() => expect(wdStarted).toBe(4), { timeout: 3000 });
+    expect(wdStarted).toBeLessThanOrEqual(4);
     u.getByTestId("douban-open-loading");
     // 第 2 个源先命中即直达详情，其余源永不返回也不阻塞
     await act(async () => { pending[1].resolve(jsonRes({ list: [vod(777, "豆瓣热片一")] })); });

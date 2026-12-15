@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Animated, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
-import { displayTimeLeft, episodeRangeLabel, getEpisodePage, type VideoItem, type VideoSource } from "./data";
+import { cleanHtmlText, displayTimeLeft, episodeRangeLabel, getEpisodePage, type VideoItem, type VideoSource } from "./data";
 import { catLabel, type LangCode } from "./i18n";
 import { PosterCard, PosterImage } from "./PosterCard";
 import type { ProbeResult } from "./probe";
@@ -35,6 +35,8 @@ function continueLabel(
 export function DetailPage({
   item,
   loading,
+  failed,
+  onRetryDetail,
   lang,
   t,
   tf,
@@ -55,6 +57,8 @@ export function DetailPage({
 }: {
   item: VideoItem;
   loading: boolean;
+  failed?: boolean;
+  onRetryDetail?: () => void;
   lang: LangCode;
   t: (key: string) => string;
   tf: (key: string, vars: Record<string, any>) => string;
@@ -134,7 +138,7 @@ export function DetailPage({
   const enabledCount = videoSources.filter((s) => s.enabled).length;
   const oks = Object.values(probes).filter((pr) => pr && pr.status === "ok");
   const ep = getEpisodePage(item.episodes || 1, episodePage, episodeDesc);
-  const description = item.description || "";
+  const description = cleanHtmlText(item.description || "");
 
   return (
     <View style={styles.layer} accessibilityLabel={t("detailTitle")}>
@@ -265,7 +269,7 @@ export function DetailPage({
           ) : null}
 
           {/* 选集：单集不显示；详情加载中先占位 */}
-          {!singleEp ? (
+          {!singleEp || failed ? (
             <View style={styles.section}>
               <View style={styles.episodesHead}>
                 <Text style={styles.sectionTitle}>{loading ? t("episodes") : tf("episodesTotal", { v0: item.episodes || 1 })}</Text>
@@ -284,6 +288,10 @@ export function DetailPage({
               </View>
               {loading ? (
                 <Text style={styles.loadingText}>{t("loadingText")}</Text>
+              ) : failed ? (
+                <Pressable onPress={onRetryDetail} accessibilityLabel={t("loadFailRetry")} style={styles.epOrderBtn}>
+                  <Text style={styles.loadingText}>{t("loadFailRetry")}</Text>
+                </Pressable>
               ) : (
                 <>
                   {ep.pages > 1 ? (

@@ -393,14 +393,16 @@ describe("异常场景：豆瓣点按直达详情 / 搜索限流", () => {
     await waitFor(() => utils.getByDisplayValue("豆瓣热片一"), { timeout: 6000 });
   });
 
-  it("11.3 搜索并发不超过 6 个源（B方案）", async () => {
+  it("11.3 搜索并发跑满 4 且不超过 4 个源（修复二期回退）", async () => {
     await setSources(
       Array.from({ length: 8 }, (_, i) => ({ id: `s${i}`, name: `源${i}`, api: `https://cms-${i}.example.com/api`, enabled: true, isDefault: i === 0 })),
     );
     let inflight = 0;
     let maxInflight = 0;
+    let wdCount = 0;
     fetchRule = async (u: string) => {
       if (u.includes("wd=")) {
+        wdCount += 1;
         inflight += 1;
         maxInflight = Math.max(maxInflight, inflight);
         await new Promise((r) => setTimeout(r, 30));
@@ -417,8 +419,9 @@ describe("异常场景：豆瓣点按直达详情 / 搜索限流", () => {
     const input = await waitFor(() => utils.getByPlaceholderText("搜索片名、演员或热播剧..."), { timeout: 6000 });
     await fireEvent.changeText(input, "并发片");
     await waitFor(() => expect(utils.getAllByText("并发片").length).toBeGreaterThan(0), { timeout: 8000 });
-    expect(maxInflight).toBeLessThanOrEqual(6);
-    expect(maxInflight).toBeGreaterThan(4);
+    // 等 8 源全部查完再断峰值：跑满 4（<4 红）且不超 4（>4 红），双向锁死
+    await waitFor(() => expect(wdCount).toBe(8), { timeout: 8000 });
+    expect(maxInflight).toBe(4);
   });
 });
 

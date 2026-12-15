@@ -207,9 +207,9 @@ export function getGeneralProxyBase(): string {
 export function getHlsProxyBase(): string {
   return currentHlsProxy;
 }
-// 超时分级（B方案 2026-12-15：搜索单请求 5 秒快速失败死源，健康熔断跳过
-// 避免误杀慢而可用源；详情 8 秒、列表 10 秒不变）
-export const TIMEOUT_SEARCH = 5000;
+// 超时分级（修复二期 2026-12-15：代理单源实测 2.4-4.4 秒，5 秒误杀整批，
+// 搜索单请求回 8 秒；详情 8 秒、列表 10 秒）
+export const TIMEOUT_SEARCH = 8000;
 export const TIMEOUT_DETAIL = 8000;
 export const TIMEOUT_LIST = 10000;
 export const TIMEOUT_CMS = TIMEOUT_DETAIL; // CMS 通用（豆瓣/测速）8 秒，不随搜索 5 秒收紧
@@ -230,49 +230,84 @@ export async function fetchWithTimeout(url: string, init?: any, ms = 8000): Prom
     ext?.removeEventListener?.("abort", onAbort);
   }
 }
-// 全局请求预算：所有经代理/直连 JSON 请求共享信号量上限 8，防搜索+分类+
-// 首页竞速叠加压垮公开代理；排队中被 abort 直接拒绝不占槽
+// 全局请求预算：所有 JSON 请求共享信号量上限 8，防搜索+分类+首页竞速
+// 叠加压垮公开代理。队列分级（修复二期）：交互请求（搜索/分类/详情/
+// 播放解析）优先于后台（海报补图/预热/首页竞速）；排队时间不计入单请求
+// 网络超时，只受调用方总封顶（signal）约束；排队中被 abort 直接拒绝不占槽。
+export type FetchPriority = "interactive" | "background";
 const FETCH_CONCURRENCY_LIMIT = 8;
 let fetchActive = 0;
-const fetchWaiters: Array<() => void> = [];
-// 槽位转移语义：release 时直接把槽位交给队首等待者（active 不减），
-// 防新请求在等待者恢复前抢槽导致超限竞态；排队时长计入 timeoutMs 预算，
-// 无 signal 的请求排队也有上限（预算耗尽抛 QueueTimeout，不占槽）
-async function acquireFetchSlot(signal: any, budgetMs: number): Promise<number> {
+type FetchWaiter = { priority: FetchPriority; enqueuedAt: number; wake: () => void };
+const fetchWaiters: FetchWaiter[] = [];
+// 队列老化（审查 M6）：后台请求排队超过该时长后提升到交互同级（按入队
+// 先后），防交互流持续插队把后台无限饿死；阈值大于典型交互突发窗口。
+const FETCH_AGING_MS = 2000;
+// 排队超时（复审 M5）：无 signal 请求也不能无限排队；排队超限抛
+// QueueTimeoutError 让调用方落失败态，槽位不被僵尸等待者占用。
+// 排队上限与网络超时独立（排队不计网络预算，见 F4）。
+const FETCH_QUEUE_TIMEOUT_MS = 10000;
+async function acquireFetchSlot(signal: any, priority: FetchPriority = "interactive"): Promise<number> {
   if (signal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
-  if (fetchActive < FETCH_CONCURRENCY_LIMIT && fetchWaiters.length === 0) { fetchActive += 1; return budgetMs; }
+  // 无等待者时直接占槽；有等待者时交互请求也不插队占空槽（防后台饿死反转），
+  // 统一入队由 release 按优先级放行
+  if (fetchActive < FETCH_CONCURRENCY_LIMIT && fetchWaiters.length === 0) { fetchActive += 1; return 0; }
   const t0 = Date.now();
   await new Promise<void>((resolve, reject) => {
-    let timer: any = null;
-    const cleanup = () => { if (timer) clearTimeout(timer); signal?.removeEventListener?.("abort", onAbort); };
-    const onAbort = () => {
+    let queueTimer: any = null;
+    const waiter: FetchWaiter = {
+      priority,
+      enqueuedAt: t0,
+      wake: () => { cleanup(); resolve(); },
+    };
+    const cleanup = () => {
+      if (queueTimer) clearTimeout(queueTimer);
+      signal?.removeEventListener?.("abort", onAbort);
+    };
+    const removeWaiter = () => {
       const i = fetchWaiters.indexOf(waiter);
       if (i >= 0) fetchWaiters.splice(i, 1);
+    };
+    const onAbort = () => {
+      removeWaiter();
       cleanup();
       reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
     };
-    const waiter = () => { cleanup(); resolve(); };
-    fetchWaiters.push(waiter);
-    signal?.addEventListener?.("abort", onAbort);
-    timer = setTimeout(() => {
-      const i = fetchWaiters.indexOf(waiter);
-      if (i >= 0) fetchWaiters.splice(i, 1);
+    queueTimer = setTimeout(() => {
+      removeWaiter();
       cleanup();
       reject(Object.assign(new Error("queue timeout"), { name: "QueueTimeoutError" }));
-    }, Math.max(1, budgetMs));
+    }, FETCH_QUEUE_TIMEOUT_MS);
+    fetchWaiters.push(waiter);
+    signal?.addEventListener?.("abort", onAbort);
   });
-  return Math.max(1, budgetMs - (Date.now() - t0));
+  return Date.now() - t0;
 }
 function releaseFetchSlot() {
-  const next = fetchWaiters.shift();
-  if (next) { next(); return; } // 槽位转移，active 不变
-  fetchActive = Math.max(0, fetchActive - 1);
+  if (fetchWaiters.length === 0) {
+    fetchActive = Math.max(0, fetchActive - 1);
+    return;
+  }
+  // 槽位转移：交互优先、后台老化（排队 >FETCH_AGING_MS）升同级，
+  // 同级严格按入队先后 FIFO（第三轮审查）：老化后台不得越过比它更早
+  // 入队的交互请求，交互也不得越过更早入队的老化后台；active 不变，
+  // 防新请求在等待者恢复前抢槽超限。
+  const now = Date.now();
+  let idx = -1;
+  let earliest = Infinity;
+  fetchWaiters.forEach((w, i) => {
+    const eligible = w.priority === "interactive" || now - w.enqueuedAt >= FETCH_AGING_MS;
+    if (eligible && w.enqueuedAt < earliest) { earliest = w.enqueuedAt; idx = i; }
+  });
+  if (idx < 0) idx = 0;
+  const [next] = fetchWaiters.splice(idx, 1);
+  next.wake();
 }
-export async function fetchJson(rawUrl: string, authToken = "", timeoutMs?: number, signal?: any): Promise<any> {
+export async function fetchJson(rawUrl: string, authToken = "", timeoutMs?: number, signal?: any, priority: FetchPriority = "interactive", onQueueWait?: (ms: number) => void): Promise<any> {
   if (typeof fetch !== "function") throw new Error("fetch 不可用");
-  const remainMs = await acquireFetchSlot(signal, timeoutMs ?? 8000);
+  const queueWaitMs = await acquireFetchSlot(signal, priority);
+  if (onQueueWait) onQueueWait(queueWaitMs);
   try {
-    return await fetchJsonInner(rawUrl, authToken, remainMs, signal);
+    return await fetchJsonInner(rawUrl, authToken, timeoutMs ?? 8000, signal);
   } finally {
     releaseFetchSlot();
   }
@@ -298,9 +333,215 @@ async function fetchJsonInner(rawUrl: string, authToken = "", timeoutMs?: number
     signal?.removeEventListener?.("abort", onAbort);
   }
 }
-// 经通用代理转发（proxyBase 为空时用 App 注入的当前通用代理；都为空则直连）
-export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToken = "", timeoutMs?: number, signal?: any): Promise<any> {
-  return fetchJson(proxyFetchUrl(rawUrl, proxyBase || currentGeneralProxy), authToken, timeoutMs, signal);
+// 直连竞速 + 路由记忆（修复二期）：填了代理时 CMS 请求先行路（有记忆
+// 走记忆路、无记忆直连）800ms 未回对冲另一路，先到者胜并取消另一路；
+// 胜出路由按源记忆 24h，两路都失败才算源失败并清记忆。竞速只占 1 槽。
+// 路由表由 App 启动时从 luna-source-routes 注入，变化经回调落盘。
+export type SourceRoute = { route: "direct" | "proxy"; at: number };
+let sourceRoutes: Record<string, SourceRoute> = {};
+let sourceRoutesPersist: ((routes: Record<string, SourceRoute>) => any) | null = null;
+// 路由落盘串行链（审查 M7）：并发 record 的异步写按序执行，旧快照
+// 不得后完成覆盖新快照
+let sourceRoutesPersistChain: Promise<any> = Promise.resolve();
+let sourceRoutesInjected = false;
+export function setSourceRoutes(routes: Record<string, SourceRoute>, persist?: (routes: Record<string, SourceRoute>) => any) {
+  const injected = routes && typeof routes === "object" ? { ...routes } : {};
+  // 首次注入合并（审查 M7）：水合前已竞速记下的较新路由不被注入旧表
+  // 覆盖；之后注入以存储为准（过期记忆须能被重新竞速）
+  if (!sourceRoutesInjected) {
+    for (const [k, v] of Object.entries(sourceRoutes)) {
+      if (!injected[k] || v.at >= injected[k].at) injected[k] = v;
+    }
+  }
+  sourceRoutesInjected = true;
+  sourceRoutes = injected;
+  sourceRoutesPersist = persist || null;
+}
+export function getSourceRoutes(): Record<string, SourceRoute> {
+  return { ...sourceRoutes };
+}
+const ROUTE_MEMORY_MS = 24 * 3600 * 1000;
+const ROUTE_RACE_DELAY_MS = 800;
+function sourceRouteKey(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    return (u.origin + u.pathname).replace(/\/+$/, "");
+  } catch {
+    return rawUrl.split("?")[0].replace(/\/+$/, "");
+  }
+}
+function recordSourceRoute(key: string, route: "direct" | "proxy" | null) {
+  if (route) sourceRoutes[key] = { route, at: Date.now() };
+  else delete sourceRoutes[key];
+  if (sourceRoutesPersist) {
+    const persist = sourceRoutesPersist;
+    const snapshot = { ...sourceRoutes };
+    sourceRoutesPersistChain = sourceRoutesPersistChain
+      .then(() => persist(snapshot))
+      .catch(() => { /* 落盘失败不阻断请求 */ });
+  }
+}
+
+// 经通用代理转发（proxyBase 为空时用 App 注入的当前通用代理；都为空则直连）。
+// CMS 请求（带 ac=）在有代理时走直连竞速；非 CMS（豆瓣等）保持原代理路径。
+export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToken = "", timeoutMs?: number, signal?: any, priority: FetchPriority = "interactive", onQueueWait?: (ms: number) => void): Promise<any> {
+  const proxy = (proxyBase || currentGeneralProxy || "").trim();
+  if (!proxy || !/[?&]ac=/.test(rawUrl)) {
+    return fetchJson(proxyFetchUrl(rawUrl, proxy), authToken, timeoutMs, signal, priority, onQueueWait);
+  }
+  const key = sourceRouteKey(rawUrl);
+  const remembered = sourceRoutes[key];
+  const fresh = remembered && Date.now() - remembered.at < ROUTE_MEMORY_MS ? remembered.route : null;
+  // 竞速只占 1 个全局槽（审查 H1）：外层 acquire 一次，双腿走 inner
+  // 不再各自占槽；搜索并发 4 源竞速不再吃满 8 槽饿死其他请求。
+  // 记忆路单发（复审 H2）：有新鲜记忆只发记忆路，失败才对冲另一路，
+  // 不再 800ms 双发压代理；记忆路预算分段（60%）给对冲路留时间。
+  // 无记忆才直连先行、800ms 未回对冲代理。
+  // 后台请求不记不清路由（复审 M4）：后台胜负不锁死/清掉交互路由。
+  const queueWaitMs = await acquireFetchSlot(signal, priority);
+  if (onQueueWait) onQueueWait(queueWaitMs);
+  try {
+    const t0 = Date.now();
+    const budget = timeoutMs ?? 8000;
+    const first: "direct" | "proxy" = fresh || "direct";
+    const second: "direct" | "proxy" = first === "proxy" ? "direct" : "proxy";
+    const runLeg = (route: "direct" | "proxy", legSignal: any, legMs: number) =>
+      fetchJsonInner(route === "proxy" ? proxyFetchUrl(rawUrl, proxy) : rawUrl, authToken, Math.max(1, legMs), legSignal);
+    return await new Promise<any>((resolve, reject) => {
+      let done = false;
+      let firstErr: any = null;
+      let secondErr: any = null;
+      let secondStarted = false;
+      const firstCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const secondCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const onOuterAbort = () => { firstCtrl?.abort(); secondCtrl?.abort(); };
+      if (signal?.aborted) onOuterAbort();
+      else signal?.addEventListener?.("abort", onOuterAbort);
+      const cleanup = () => {
+        if (raceTimer) clearTimeout(raceTimer);
+        signal?.removeEventListener?.("abort", onOuterAbort);
+      };
+      const win = (route: "direct" | "proxy", d: any) => {
+        if (done) return;
+        done = true;
+        cleanup();
+        (route === first ? secondCtrl : firstCtrl)?.abort();
+        if (!signal?.aborted && priority === "interactive") recordSourceRoute(key, route);
+        resolve(d);
+      };
+      const fail = () => {
+        if (done) return;
+        done = true;
+        cleanup();
+        // 两路都失败才算源失败；清记忆下次重新竞速（后台不清，复审 M4）
+        if (!signal?.aborted && priority === "interactive") recordSourceRoute(key, null);
+        reject(secondErr || firstErr || new Error("连接失败"));
+      };
+      const startSecond = () => {
+        if (done || secondStarted) return;
+        secondStarted = true;
+        const remain = budget - (Date.now() - t0);
+        if (remain <= 0) { if (firstErr) fail(); return; }
+        runLeg(second, secondCtrl?.signal, remain)
+          .then((d) => win(second, d))
+          .catch((e) => {
+            secondErr = e;
+            if (firstErr || signal?.aborted) fail();
+          });
+      };
+      const raceTimer = fresh
+        ? null
+        : setTimeout(startSecond, Math.min(ROUTE_RACE_DELAY_MS, Math.max(1, budget - 1)));
+      const firstBudget = fresh ? Math.max(1, Math.ceil(budget * 0.6)) : budget;
+      runLeg(first, firstCtrl?.signal, firstBudget)
+        .then((d) => win(first, d))
+        .catch((e) => {
+          firstErr = e;
+          if (done) return;
+          if (signal?.aborted) { fail(); return; }
+          // 先行路先失败不等 800ms，立即对冲另一路
+          startSecond();
+          if (secondErr) fail();
+        });
+    });
+  } finally {
+    releaseFetchSlot();
+  }
+}
+
+// 按片名搜源：ac=list 小响应优先（实测 1.9KB vs videolist 6.9KB）。
+// 回落 ac=videolist 的条件（审查 H2，第四轮收窄）：list 空、list 无
+// 标题相关条目（假阴性/源忽略 wd 返回无关列表）、相关条目全缺字段
+// （每条 vod_pic 与 vod_year 皆空）或首条字段缺失（undefined/null）。
+// 合法空值（vod_pic:"" 无海报、vod_year:0 年份未知，单字段为空）
+// 不触发整源回落，非首条个别缺字段也不回落。两段共享 timeoutMs
+// 预算，list 段最多占 60% 给回落留时间；回落结果按 vod_id/片名合并
+// 补字段，不丢 list 已有条目。
+export async function searchCmsByTitle(api: string, title: string, timeoutMs: number, signal?: any, priority: FetchPriority = "interactive", allowFallback = true): Promise<any> {
+  const base = `${api.replace(/\/+$/, "")}/`;
+  const wd = encodeURIComponent(title);
+  const t0 = Date.now();
+  let queueWaitMs = 0;
+  const listMs = Math.max(1, Math.ceil(timeoutMs * 0.6));
+  const d = await fetchJsonViaProxy(`${base}?ac=list&wd=${wd}`, "", "", listMs, signal, priority, (ms) => { queueWaitMs = ms; });
+  const list = Array.isArray(d?.list) ? d.list : [];
+  const norm = (x: any) => String(x || "").toLowerCase().replace(/[\s·・:：\-—_()（）【】\[\]]/g, "");
+  const q = norm(title);
+  const relevant = list.filter((v: any) => {
+    const name = norm(v?.vod_name);
+    if (!!name && !!q && (name.includes(q) || q.includes(name))) return true;
+    // 演员/导演命中也算相关（搜索相关性过滤口径），不误判假阴性回落
+    return !!q && (norm(v?.vod_actor).includes(q) || norm(v?.vod_director).includes(q));
+  });
+  const emptyField = (x: any) => x === undefined || x === null || x === "" || x === 0;
+  const lacksAllFields = (v: any) => emptyField(v?.vod_pic) && emptyField(v?.vod_year);
+  const firstFieldAbsent = relevant.length > 0 && (relevant[0]?.vod_pic == null || relevant[0]?.vod_year == null);
+  const missingFields = relevant.length > 0 && (relevant.every(lacksAllFields) || firstFieldAbsent);
+  // 相关 0 防双倍大响应（复审 M3）：源忽略 wd 时 list 已是整页无关
+  // 条目（total 巨大/满页），再发 videolist 只会再拉一份 91KB 级
+  // 无关列表；仅小列表相关 0（疑似假阴性）才回落。
+  const total = Number(d?.total) || 0;
+  const wdIgnored = relevant.length === 0 && list.length > 0 && (total > 50 || list.length >= 20);
+  // 空结果回落受 allowFallback 控制（搜索仅首源，防真无结果全池双倍
+  // 请求）；假阴性/缺字段回落不受限，任一源都补
+  const needsFallback = (list.length === 0 && allowFallback) || (list.length > 0 && ((relevant.length === 0 && !wdIgnored) || missingFields));
+  if (!needsFallback) return d;
+  // 回落预算不被排队吃（复审 M6）：墙钟扣除 list 段排队等待，
+  // 只按实际网络耗时扣预算
+  const remain = timeoutMs - Math.max(0, Date.now() - t0 - queueWaitMs);
+  if (remain <= 0) return d;
+  let d2: any;
+  try {
+    d2 = await fetchJsonViaProxy(`${base}?ac=videolist&wd=${wd}`, "", "", remain, signal, priority);
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    return d; // 回落失败保留 list 结果，不把已有结果变失败
+  }
+  const list2 = Array.isArray(d2?.list) ? d2.list : [];
+  if (list2.length === 0) {
+    // videolist 也无结果时保留 list 响应（含不支持搜索 msg 供健康记账）
+    return String(d?.msg || "").includes("不支持搜索") ? d : (list.length > 0 ? d : d2);
+  }
+  if (list.length === 0 || relevant.length === 0) return d2;
+  // 合并补字段：videolist 条目按 vod_id 优先、片名次之匹配 list 条目，
+  // 只补 list 缺失字段，保留 list 顺序与已有值
+  // 空键不入表（Low）：vod_id 缺失/0、片名为空的条目互相误匹配补错字段
+  const idKey = (v: any) => {
+    const id = String(v?.vod_id ?? "").trim();
+    return id && id !== "0" ? id : "";
+  };
+  const byId = new Map(list2.filter((v: any) => idKey(v)).map((v: any) => [idKey(v), v]));
+  const byName = new Map(list2.filter((v: any) => norm(v?.vod_name)).map((v: any) => [norm(v?.vod_name), v]));
+  const merged = list.map((v: any) => {
+    const full: any = (idKey(v) ? byId.get(idKey(v)) : undefined) || (norm(v?.vod_name) ? byName.get(norm(v?.vod_name)) : undefined);
+    if (!full) return v;
+    const out: any = { ...full, ...v };
+    for (const k of ["vod_pic", "vod_year", "vod_remarks", "type_name", "vod_actor", "vod_director", "vod_content", "vod_play_url"]) {
+      if (out[k] === undefined || out[k] === "" || out[k] === 0) out[k] = full[k];
+    }
+    return out;
+  });
+  return { ...d, list: merged };
 }
 // 旧记录里的剩余时间“--”占位在显示时替换为“刚刚开始”
 export const displayTimeLeft = (lang: LangCode, t: string) => (t && t.includes("--") ? tr(lang, "justStarted") : t);
@@ -455,9 +696,23 @@ export function imageHeaders(uri: string, sourceApi?: string): { Referer: string
     return undefined;
   }
 }
+// HTML 实体解码：简介常带 &nbsp; 等实体，strip 标签后必须解码再上屏
+export function decodeHtmlEntities(text: string): string {
+  return String(text || "")
+    .replace(/&nbsp;?/gi, " ")
+    .replace(/&#(\d+);?/g, (_m, n) => { try { return String.fromCodePoint(Number(n)); } catch { return ""; } })
+    .replace(/&#x([0-9a-f]+);?/gi, (_m, n) => { try { return String.fromCodePoint(parseInt(n, 16)); } catch { return ""; } })
+    .replace(/&quot;?/gi, '"')
+    .replace(/&apos;?/gi, "'")
+    .replace(/&lt;?/gi, "<")
+    .replace(/&gt;?/gi, ">")
+    .replace(/&amp;?/gi, "&");
+}
+export const cleanHtmlText = (text: string): string =>
+  decodeHtmlEntities(String(text || "").replace(/<[^>]+>/g, "")).replace(/[ \t]+/g, " ").trim();
 export function mapCmsVod(v: any, sourceName: string, sourceApi: string, sourceDetailUrl = ""): any {
   const pic = validPosterUrl(v.vod_pic, sourceApi || sourceDetailUrl);
-  const desc = typeof v.vod_blurb === "string" ? v.vod_blurb.replace(/<[^>]+>/g, "").trim() : "";
+  const desc = typeof v.vod_blurb === "string" ? cleanHtmlText(v.vod_blurb) : "";
   // videolist 响应带 vod_play_url 时直接解析集数/地址（与详情 enrich 一致），详情打开即显示真实集数
   const eps = parseCmsPlayUrl(typeof v.vod_play_url === "string" ? v.vod_play_url : "");
   const splitNames = (s: any) => (typeof s === "string" && s ? s.split(/[,，、\/|]/).map((x) => x.trim()).filter(Boolean) : []);
@@ -492,7 +747,7 @@ export function mapCmsVod(v: any, sourceName: string, sourceApi: string, sourceD
 }
 export function enrichCmsVod(item: any, detail: any): any {
   const eps = parseCmsPlayUrl(detail.vod_play_url || "");
-  const desc = typeof detail.vod_content === "string" ? detail.vod_content.replace(/<[^>]+>/g, "").trim() : item.description;
+  const desc = typeof detail.vod_content === "string" ? cleanHtmlText(detail.vod_content) : item.description;
   return {
     ...item,
     poster: validPosterUrl(detail.vod_pic, item.cmsSourceApi || item.cmsDetailUrl) || validPosterUrl(item.poster, item.cmsSourceApi || item.cmsDetailUrl) || "",
@@ -539,7 +794,7 @@ export function mapImportedVideo(v: any): any | null {
     rating: v.rating != null ? String(v.rating) : "",
     year: v.year ? String(v.year) : "",
     currentUpdate: typeof v.currentUpdate === "string" ? v.currentUpdate : typeof v.remarks === "string" ? v.remarks.trim() : "",
-    description: typeof v.description === "string" ? v.description.replace(/<[^>]+>/g, "").trim() : "",
+    description: typeof v.description === "string" ? cleanHtmlText(v.description) : "",
     genre: Array.isArray(v.genre) ? v.genre.filter((x: any) => typeof x === "string") : [],
     cast: Array.isArray(v.cast) ? v.cast.filter((x: any) => typeof x === "string").slice(0, 8) : typeof v.actor === "string" && v.actor ? v.actor.split(/[,，、]/).map((x: string) => x.trim()).filter(Boolean).slice(0, 8) : [],
     director: typeof v.director === "string" ? v.director : "",
@@ -709,8 +964,8 @@ export async function fetchSourceLatest(
         const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
         if (ctrl) ctrls.add(ctrl);
         let dv: any = null, dl: any = null, errV: any = null, errL: any = null;
-        const pV = fetchJsonViaProxy(`${base}?ac=videolist`, "", "", TIMEOUT_LIST, ctrl?.signal).then((d) => { dv = d; }).catch((e) => { errV = e; });
-        const pL = fetchJsonViaProxy(`${base}?ac=list`, "", "", TIMEOUT_LIST, ctrl?.signal).then((d) => { dl = d; }).catch((e) => { errL = e; });
+        const pV = fetchJsonViaProxy(`${base}?ac=videolist`, "", "", TIMEOUT_LIST, ctrl?.signal, "background").then((d) => { dv = d; }).catch((e) => { errV = e; });
+        const pL = fetchJsonViaProxy(`${base}?ac=list`, "", "", TIMEOUT_LIST, ctrl?.signal, "background").then((d) => { dl = d; }).catch((e) => { errL = e; });
         await pV;
         const listV0 = Array.isArray(dv?.list) ? dv.list : [];
         if (listV0.length === 0) await pL; // videolist 非空即胜出，分类表不等
@@ -761,27 +1016,40 @@ export async function fetchDouban(
     "",
     "",
     TIMEOUT_CMS,
+    undefined,
+    "background",
   );
   const subs = Array.isArray(d?.subjects) ? d.subjects : [];
   return subs.map((s: any) => mapDoubanSubject(s, displayType));
 }
 
-// 取 CMS 详情（集数/播放地址）：先 ac=videolist&ids=，无结果时回落 ac=detail&ids=（两种都是苹果 CMS 标准）。
-// 两腿共享总预算 totalMs（默认 16 秒）：第一腿最多 TIMEOUT_DETAIL(8 秒)，第二腿用剩余预算。
-export async function fetchCmsDetail(item: any, totalMs = 16000): Promise<any | null> {
+// 取 CMS 详情（集数/播放地址）：先 ac=videolist&ids=，无结果时回落 ac=detail&ids=。
+// 总封顶 totalMs（默认详情封顶 8 秒，修复二期）：两腿共享预算，deadline
+// signal 截断在途请求（含直连竞速腿），剩余不足不再发第二腿，禁止无限加载。
+export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL): Promise<any | null> {
   const base = `${(item.cmsDetailUrl || item.cmsSourceApi).replace(/\/+$/, "")}/`;
   const id = encodeURIComponent(item.cmsId);
   const t0 = Date.now();
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), totalMs) : null;
   try {
-    const d = await fetchJsonViaProxy(`${base}?ac=videolist&ids=${id}`, "", "", Math.min(TIMEOUT_DETAIL, totalMs));
-    const v = Array.isArray(d?.list) && d.list[0];
-    if (v) return v;
-  } catch {
-    /* 回落 detail */
+    try {
+      // 首腿预算分段（复审 M7）：首腿最多占总预算 60%，挂死快速失败
+      // 给 detail 回落留 40%，不再首腿吃满 8 秒无回落时间
+      const firstMs = Math.max(1, Math.ceil(totalMs * 0.6));
+      const d = await fetchJsonViaProxy(`${base}?ac=videolist&ids=${id}`, "", "", firstMs, ctrl?.signal);
+      const v = Array.isArray(d?.list) && d.list[0];
+      if (v) return v;
+    } catch {
+      /* 回落 detail（封顶已到则下方直接返回 null） */
+    }
+    const remain = totalMs - (Date.now() - t0);
+    if (remain <= 0) return null;
+    const d2 = await fetchJsonViaProxy(`${base}?ac=detail&ids=${id}`, "", "", remain, ctrl?.signal);
+    return (Array.isArray(d2?.list) && d2.list[0]) || null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  const secondMs = Math.max(1000, totalMs - (Date.now() - t0));
-  const d2 = await fetchJsonViaProxy(`${base}?ac=detail&ids=${id}`, "", "", secondMs);
-  return (Array.isArray(d2?.list) && d2.list[0]) || null;
 }
 
 // 字符串追剧 ID 补条目：CMS ID 各源命名空间独立，只查主源（默认/首个常规）防同 ID 误配；

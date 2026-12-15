@@ -5,8 +5,9 @@
 //    其余仍跳过，禁止直接 0 结果死胡同。
 // ② abort/封顶不记健康失败（fails 不递增）；代理/网络类失败与源失败的
 //    区分、分钟级退避由开发实现细节保证，本文件锁可观测行为。
-// ③ 搜索参数：并发上限 6（且能跑满 6）、单请求超时 5 秒
-//    （src/data.ts TIMEOUT_SEARCH=5000）、总封顶默认 10 秒；封顶后
+// ③ 搜索参数：并发上限 4（且能跑满 4，修复二期回退：并发6压垮公开代理）、
+//    单请求超时 8 秒（src/data.ts TIMEOUT_SEARCH=8000，5秒误杀慢源）、
+//    总封顶默认 10 秒；封顶后
 //    「继续查找」强制包含被熔断跳过的源 + 未查源。
 // ④ 分类具体签竞速：并行竞速 3 个健康源同名分类（各按本源 type_id，
 //    绝不跨源复用），最快非空胜出，空列表不胜出，第 4 源不参与；
@@ -169,15 +170,15 @@ describe("B方案：熔断跳过/半开探活", () => {
 });
 
 describe("B方案：搜索参数/继续查找", () => {
-  it("C4a 参数默认值：单请求5秒、搜索封顶10秒、豆瓣8秒、分类8秒", () => {
-    expect(TIMEOUT_SEARCH).toBe(5000);
+  it("C4a 参数默认值：单请求8秒、搜索封顶10秒、豆瓣8秒、分类8秒", () => {
+    expect(TIMEOUT_SEARCH).toBe(8000);
     const app = appHooks();
     expect(app.__getSearchDeadlineMsForTest?.()).toBe(10000);
     expect(app.__getDoubanDeadlineMsForTest?.()).toBe(8000);
     expect(app.__getCategoryDeadlineMsForTest?.()).toBe(8000);
   });
 
-  it("C4b 搜索并发跑满6且不超过6", async () => {
+  it("C4b 搜索并发跑满4且不超过4", async () => {
     await seed([src(1), src(2), src(3), src(4), src(5), src(6), src(7), src(8)]);
     const gates = new Map<number, ReturnType<typeof deferred<any>>>();
     let active = 0;
@@ -196,21 +197,24 @@ describe("B方案：搜索参数/继续查找", () => {
     };
     const u = await render(<App />);
     await openSearch(u, "并发片");
-    // 条件等待首批 6 个请求全部发出（旧并发4会在此超时红）
-    await waitFor(() => expect(wdRequests()).toHaveLength(6), { timeout: 4000 });
+    // 按源计数（ac=list 空结果会回落 videolist，单源可发 2 次 wd 请求，
+    // 请求总数不再等于源数）：首批须恰好 4 个源在查
+    const wdSources = () => new Set(wdRequests().map((x) => /s(\d+)\.example/.exec(x)?.[1])).size;
+    // 条件等待首批 4 个源全部发出（并发回退到 <4 会在此超时红，
+    // 并发 >4 则源数/峰值断言红：双向锁死新基线 4）
+    await waitFor(() => expect(wdSources()).toBe(4), { timeout: 4000 });
     await act(async () => {});
-    expect(wdRequests()).toHaveLength(6);
-    expect(maxActive).toBe(6);
-    // 逐个放行首批，剩余 2 源才进槽，总数最终 8、峰值仍 6
-    await act(async () => {
-      [...gates.values()].forEach((g) => g.resolve(jsonRes({ list: [] })));
-    });
-    await waitFor(() => expect(wdRequests()).toHaveLength(8), { timeout: 4000 });
-    await act(async () => {
-      [...gates.values()].forEach((g) => g.resolve(jsonRes({ list: [] })));
-    });
+    expect(wdSources()).toBe(4);
+    expect(maxActive).toBe(4);
+    // 逐轮放行（含 list→videolist 回落轮次），直到 8 源查完落空态
+    for (let i = 0; i < 12 && !u.queryByText("没有找到匹配结果"); i += 1) {
+      await act(async () => {
+        [...gates.values()].forEach((g) => g.resolve(jsonRes({ list: [] })));
+      });
+    }
     await waitFor(() => u.getByText("没有找到匹配结果"), { timeout: 4000 });
-    expect(maxActive).toBe(6);
+    expect(wdSources()).toBe(8);
+    expect(maxActive).toBe(4);
   });
 
   it("C4c 封顶后继续查找强制包含熔断源与未查源", async () => {

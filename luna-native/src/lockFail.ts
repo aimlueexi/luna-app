@@ -5,8 +5,11 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 export type LockFailState = { count: number; until: number };
 let cache: LockFailState = { count: 0, until: 0 };
 let loaded = false;
+let loadReadFailed = false;
 
-const persist = () => { AsyncStorage.setItem("luna-lock-fail", JSON.stringify(cache)).catch(() => {}); };
+// 读失败守卫（第三轮审查）：启动读失败时禁止回写覆盖已存锁定状态，
+// 内存计数仍生效；坏 JSON（读成功）允许覆盖自愈
+const persist = () => { if (!loadReadFailed) AsyncStorage.setItem("luna-lock-fail", JSON.stringify(cache)).catch(() => {}); };
 export const getLockFail = (): LockFailState => ({ ...cache });
 export const mergeLockFail = (o: any): LockFailState => {
   if (o && typeof o === "object") {
@@ -19,10 +22,15 @@ export const mergeLockFail = (o: any): LockFailState => {
 };
 export async function loadLockFail(): Promise<LockFailState> {
   if (loaded) return getLockFail();
+  let v: string | null = null;
   try {
-    const v = await AsyncStorage.getItem("luna-lock-fail");
-    if (v) mergeLockFail(JSON.parse(v));
-  } catch { /* 坏数据忽略 */ }
+    v = await AsyncStorage.getItem("luna-lock-fail");
+  } catch {
+    loadReadFailed = true;
+  }
+  if (v) {
+    try { mergeLockFail(JSON.parse(v)); } catch { /* 坏数据忽略，允许覆盖自愈 */ }
+  }
   loaded = true;
   return getLockFail();
 }

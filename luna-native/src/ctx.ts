@@ -5,7 +5,8 @@ import type { LangCode, LangSetting } from "./i18n";
 import type { LiveChannel, LiveSource, QosStats, VideoItem, VideoSource } from "./data";
 import type { ResolvedTheme, ThemeTokens } from "./theme";
 
-export type NetworkProxy = { general: string; hls: string; auth: boolean };
+// ts：双键（主键/备份）版本时间戳，水合时新者胜；旧版无 ts 视为 0
+export type NetworkProxy = { general: string; hls: string; auth: boolean; ts?: number };
 export type TvboxSub = { id: string; url: string; name: string; addedAt: string };
 export type AdRule = { content: string; type: string; enabled: boolean };
 

@@ -41,8 +41,9 @@ const mockFetch = makeFetchMock(async (u) => {
   const t = /(?:^|[?&])t=(\d+)(?:&|$)/.exec(u)?.[1];
 
   if (scenario === "classes-deadline") {
-    // 补取每源模拟耗 11 秒（推进 Date.now 偏移，不真实等待）：两源即超 20 秒总时限
-    if (inCategory && isList && (isA || isB)) { nowOffset += 11000; throw new Error("down"); }
+    // 补取每源模拟耗 4.3 秒（推进 Date.now 偏移，不真实等待）：一源未超 8 秒总时限、
+    // 两源累计 8.6 秒超限，后续源不再查（双向锁 8 秒基线，距边界 ≥300ms）
+    if (inCategory && isList && (isA || isB)) { nowOffset += 4300; throw new Error("down"); }
     if (isList) return jsonRes({ class: inCategory ? classesB : [] });
     if (u.includes("ac=videolist")) return jsonRes({ list: [vod(100, "甲最新")], class: [], pagecount: 1 });
   }
@@ -183,7 +184,7 @@ describe("分类兜底方案A（2026-12-12）", () => {
     await waitFor(() => u.getByText("乙全部"), { timeout: 8000 });
   });
 
-  it("分类表补取总时限20秒：两慢源耗尽后不再查后续源（异常）", async () => {
+  it("分类表补取总时限8秒：两慢源耗尽后不再查后续源（异常）", async () => {
     scenario = "classes-deadline";
     const realNow = Date.now;
     const spy = jest.spyOn(Date, "now").mockImplementation(() => realNow() + nowOffset);

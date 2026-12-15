@@ -9,7 +9,7 @@ import { GradientFill } from "./GradientFill";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DEFAULT_DOUBAN_ENDPOINT, fetchWithTimeout, hashLockPassword } from "./data";
 import { tagLabel, type LangSetting } from "./i18n";
-import { APP_VERSION, K_NETWORK_PROXY, safeSet } from "./storage";
+import { APP_VERSION, K_NETWORK_PROXY, K_NETWORK_PROXY_BACKUP, nextProxyTs, safeSet, serializeNetworkProxy } from "./storage";
 import { Sheet } from "./Sheet";
 import { getLockFail, loadLockFail, lockRemainingMs, recordLockFail, resetLockFail } from "./lockFail";
 import type { AppCtx } from "./ctx";
@@ -565,13 +565,18 @@ export function NetworkPage({ ctx }: { ctx: AppCtx }) {
       return;
     }
     requireUnlock(() => {
-      const next = { ...networkProxy, general, hls };
+      const next = { ...networkProxy, general, hls, ts: nextProxyTs() };
       setNetworkProxy(next);
       setGeneralInput(general);
       setHlsInput(hls);
       Keyboard.dismiss();
-      // 保存即落盘再提示，避免 effect 未跑完就杀进程导致重进变空
-      void safeSet(K_NETWORK_PROXY, JSON.stringify(next)).then(() => showToast(t("proxySaved"), "success"));
+      // 保存即落盘再提示，避免 effect 未跑完就杀进程导致重进变空；
+      // 双键任一写失败明确提示，不假报已保存（第四轮 Medium）
+      const raw = serializeNetworkProxy(next);
+      void Promise.all([safeSet(K_NETWORK_PROXY, raw), safeSet(K_NETWORK_PROXY_BACKUP, raw)]).then(([okMain, okBackup]) => {
+        if (okMain && okBackup) showToast(t("proxySaved"), "success");
+        else showToast(t("proxySaveFailed"), "error");
+      });
     });
   };
   const toggleAuth = () => {

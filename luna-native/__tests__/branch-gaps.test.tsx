@@ -65,8 +65,8 @@ describe("storage 异常分支", () => {
       freshAS.setItem = jest.fn(async () => { throw new Error("disk full"); });
       try {
         fresh.setStorageFailHandler(handler);
-        await expect(fresh.safeSet("k1", "v")).resolves.toBeUndefined();
-        await expect(fresh.safeSet("k2", "v")).resolves.toBeUndefined();
+        await expect(fresh.safeSet("k1", "v")).resolves.toBe(false);
+        await expect(fresh.safeSet("k2", "v")).resolves.toBe(false);
       } finally {
         freshAS.setItem = origSetItem;
       }
@@ -82,12 +82,12 @@ describe("storage 异常分支", () => {
       const origSetItem = freshAS.setItem;
       freshAS.setItem = jest.fn(async () => { throw new Error("io"); });
       try {
-        await expect(fresh.safeSet("k", "v")).resolves.toBeUndefined();
+        await expect(fresh.safeSet("k", "v")).resolves.toBe(false);
       } finally {
         freshAS.setItem = origSetItem;
       }
     });
-    await safeSet("luna-test-key", "hello");
+    await expect(safeSet("luna-test-key", "hello")).resolves.toBe(true);
     await expect(getItem("luna-test-key")).resolves.toBe("hello");
     await expect(getItem("luna-missing-key")).resolves.toBeNull();
   });

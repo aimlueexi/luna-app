@@ -135,6 +135,8 @@ export function useSourceProbes(videoSources: VideoSource[], adultFilter: boolea
               "",
               "",
               TIMEOUT_CMS,
+              undefined,
+              "background",
             );
             const list = Array.isArray(d?.list) ? d.list : [];
             const hit = list.find((v: any) => (v.vod_name || "").trim() === title.trim());

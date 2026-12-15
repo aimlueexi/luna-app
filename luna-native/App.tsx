@@ -2,7 +2,7 @@
 // 逻辑移植自 luna-prototype（源自 Luna TV v171）：导航保持状态切换，存储用
 // AsyncStorage，fetch 原生直连。追剧/设置在后续批次。
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
   ActivityIndicator,
   BackHandler,
@@ -44,7 +44,9 @@ import {
   hashLockPassword,
   mapCmsVod,
   parseQosStats,
+  searchCmsByTitle,
   setProxyBases,
+  setSourceRoutes,
   type LiveChannel,
   type LiveSource,
   type QosStats,
@@ -95,6 +97,7 @@ import {
   K_LIVE_SOURCES,
   K_LATEST_CACHE,
   K_NETWORK_PROXY,
+  K_NETWORK_PROXY_BACKUP,
   K_PLAYBACK_SETTINGS,
   K_QOS_ENABLED,
   K_QOS_STATS,
@@ -102,6 +105,7 @@ import {
   K_RECOMMEND_SETTINGS,
   K_SEARCH_HISTORY,
   K_SOURCE_HEALTH,
+  K_SOURCE_ROUTES,
   K_SUBTITLE_URL,
   K_THEME_MODE,
   K_TVBOX_SUBS,
@@ -110,8 +114,12 @@ import {
   K_WATCHLIST,
   LANG_STORAGE_KEY,
   getItem,
-  loadJsonArray,
-  loadPlaybackPrefs,
+  loadJsonArrayResult,
+  loadPlaybackPrefsResult,
+  nextProxyTs,
+  parseNetworkProxy,
+  readItem,
+  serializeNetworkProxy,
   removeItem,
   safeSet,
   sanitizeLiveSources,
@@ -133,12 +141,15 @@ export const __setSearchDebounceMsForTest = (ms: number) => {
 let searchDeadlineMs = 10000;
 let doubanDeadlineMs = 8000;
 let categoryDeadlineMs = 8000;
+let detailDeadlineMs = 8000;
 export const __setSearchDeadlineMsForTest = (ms: number | null) => { searchDeadlineMs = ms ?? 10000; };
 export const __setDoubanDeadlineMsForTest = (ms: number | null) => { doubanDeadlineMs = ms ?? 8000; };
 export const __setCategoryDeadlineMsForTest = (ms: number | null) => { categoryDeadlineMs = ms ?? 8000; };
+export const __setDetailDeadlineMsForTest = (ms: number | null) => { detailDeadlineMs = ms ?? 8000; };
 export const __getSearchDeadlineMsForTest = () => searchDeadlineMs;
 export const __getDoubanDeadlineMsForTest = () => doubanDeadlineMs;
 export const __getCategoryDeadlineMsForTest = () => categoryDeadlineMs;
+export const __getDetailDeadlineMsForTest = () => detailDeadlineMs;
 type SourceHealth = { fails: number; lastMs?: number; lastFailAt?: number; lastOkAt?: number; unsupportedSearch?: boolean };
 const healthDecayed = (h?: SourceHealth): SourceHealth | undefined =>
   h && h.lastFailAt && Date.now() - h.lastFailAt > 24 * 3600 * 1000 ? { ...h, fails: 0, unsupportedSearch: false } : h;
@@ -271,6 +282,7 @@ function AppContent() {
   // 详情/播放器层状态
   const [activeDetailItem, setActiveDetailItem] = useState<VideoItem | null>(null);
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
+  const [detailFailedId, setDetailFailedId] = useState<string | null>(null);
   const [activePlayerItem, setActivePlayerItem] = useState<VideoItem | null>(null);
   // 豆瓣卡点按匹配中指示 + 防重复点按；回落搜索时复用已查结果（每源 wd 只请求一次）
   const [doubanOpening, setDoubanOpening] = useState(false);
@@ -291,6 +303,30 @@ function AppContent() {
     setSourceSwitching(false);
   }, []);
   // 回落搜索复用结果带时间戳+源池指纹，过期/源池变化丢弃重查
+  const hydrationFailedKeysRef = useRef<Set<string>>(new Set());
+  // 显式修改标记（第三轮审查）：读失败键只有用户显式操作（ctx setter/
+  // 明确的用户动作/恢复出厂）才解除守卫；自动变化（进度、海报补图、
+  // 直播频道状态、QoS 统计、健康/路由/缓存写入等）值再变也不得解除，
+  // 否则默认值+自动小改会覆盖读失败的已存数据。
+  const hydrationExplicitKeysRef = useRef<Set<string>>(new Set());
+  const markPersistExplicit = useCallback((...keys: string[]) => {
+    keys.forEach((k) => hydrationExplicitKeysRef.current.add(k));
+  }, []);
+  const persistGuard = useCallback((key: string, _rawValue?: string): boolean => {
+    if (!hydrationFailedKeysRef.current.has(key)) return true;
+    if (!hydrationExplicitKeysRef.current.has(key)) return false;
+    hydrationFailedKeysRef.current.delete(key);
+    hydrationExplicitKeysRef.current.delete(key);
+    return true;
+  }, []);
+  const guardedSafeSet = useCallback((key: string, rawValue: string) => {
+    if (persistGuard(key, rawValue)) void safeSet(key, rawValue);
+  }, [persistGuard]);
+  // ctx setter 包装：经共享上下文的修改视为用户显式操作并解除对应键守卫；
+  // App 内部自动 setX 不走包装，继续受守卫拦截
+  const explicitSetter = useCallback(<T,>(key: string, setter: Dispatch<SetStateAction<T>>) =>
+    (v: SetStateAction<T>) => { markPersistExplicit(key); setter(v); },
+  [markPersistExplicit]);
   // 源健康记忆（落盘持久化）：失败>=2 熔断跳过（冷却+半开探活）、成功清零；
   // 明确不支持搜索恒跳过。落盘防抖合并，避免每请求全量写 AsyncStorage
   const sourceHealthRef = useRef(new Map<string, SourceHealth>());
@@ -299,15 +335,15 @@ function AppContent() {
     if (healthPersistTimerRef.current) clearTimeout(healthPersistTimerRef.current);
     healthPersistTimerRef.current = setTimeout(() => {
       healthPersistTimerRef.current = null;
-      void safeSet(K_SOURCE_HEALTH, JSON.stringify(Object.fromEntries(sourceHealthRef.current)));
+      guardedSafeSet(K_SOURCE_HEALTH, JSON.stringify(Object.fromEntries(sourceHealthRef.current)));
     }, 500);
-  }, []);
+  }, [guardedSafeSet]);
   useEffect(() => () => {
     if (healthPersistTimerRef.current) {
       clearTimeout(healthPersistTimerRef.current);
-      void safeSet(K_SOURCE_HEALTH, JSON.stringify(Object.fromEntries(sourceHealthRef.current)));
+      guardedSafeSet(K_SOURCE_HEALTH, JSON.stringify(Object.fromEntries(sourceHealthRef.current)));
     }
-  }, []);
+  }, [guardedSafeSet]);
   const recordHealthOk = useCallback((api: string, ms: number) => {
     const h = sourceHealthRef.current.get(api);
     sourceHealthRef.current.set(api, { ...h, fails: 0, lastMs: ms > 0 ? ms : h?.lastMs, lastOkAt: Date.now(), unsupportedSearch: false });
@@ -390,6 +426,19 @@ function AppContent() {
   const [doubanMovieTags, setDoubanMovieTags] = useState<string[]>(DEFAULT_DOUBAN_MOVIE_TAGS);
   const [doubanTvTags, setDoubanTvTags] = useState<string[]>(DEFAULT_DOUBAN_TV_TAGS);
   const [networkProxy, setNetworkProxy] = useState<NetworkProxy>({ general: "", hls: "", auth: false });
+  // 代理水合守卫（修复二期）：主键/备份任一成功读出才允许回写；读失败/坏数据
+  // 且无备份时禁止空值覆盖已存代理，用户显式保存（dirty）才落盘并同步备份键
+  const proxyHydratedRef = useRef(false);
+  const proxyDirtyRef = useRef(false);
+  // 全设置水合守卫（审查 M8/复审 H1）：启动读失败/坏数据的键持续
+  // 禁止回写（防默认值覆盖已存数据），不能只拦首次——后续自动状态
+  // 变化同样会覆盖。以 ready 后首次落盘值为基线：值未变一直拦，
+  // 值被修改（用户显式操作）后才解除守卫并放行此后回写。
+  const setNetworkProxyUser = useCallback((v: NetworkProxy) => {
+    proxyDirtyRef.current = true;
+    // 用户显式变更盖新时间戳，双键水合时新者胜（含显式清空盖旧备份）
+    setNetworkProxy({ ...v, ts: nextProxyTs() });
+  }, []);
   const [lockHash, setLockHash] = useState<string | null>(null);
   const [qosEnabled, setQosEnabled] = useState(false);
   const [qosStats, setQosStats] = useState<QosStats>(QOS_ZERO);
@@ -402,7 +451,7 @@ function AppContent() {
   const [profilePage, setProfilePage] = useState<ProfilePageId | null>(null);
   const [notifyDrawerOpen, setNotifyDrawerOpen] = useState(false);
   const [noticeReadIds, setNoticeReadIds] = useState<string[]>([]);
-  useEffect(() => { loadJsonArray("luna-notice-read").then((v) => setNoticeReadIds(v.filter((x: any) => typeof x === "string").slice(-50))).catch(() => {}); }, []);
+  // 通知已读随启动水合统一加载（守卫跟踪读失败，见 loadEntries）
   const [searchAutoFocus, setSearchAutoFocus] = useState(false);
   const lockVerifyRef = useRef<(() => void) | null>(null);
   const [lockVerifyOpen, setLockVerifyOpen] = useState(false);
@@ -495,9 +544,9 @@ function AppContent() {
         doubanOpeningRef.current = true;
         setDoubanOpening(true);
         (async () => {
-          // 并发 6 先到先得：精确/规范化精确命中立即直达详情，不等慢源；
+          // 并发 4 先到先得：精确/规范化精确命中立即直达详情，不等慢源；
           // 包含候选收集后按源优先级+标题长度差排序（年份不一致排除），全部查完才用。
-          // 单源超时 5 秒；代次被导航作废后迟到结果全部丢弃。
+          // 单源超时 8 秒 ac=list 小响应；代次被导航作废后迟到结果全部丢弃。
           const settled: PromiseSettledResult<any[]>[] = [];
           const pendingFails: string[] = [];
           let roundOk = 0;
@@ -519,13 +568,7 @@ function AppContent() {
               const src = ordered[srcIdx];
               const t0 = Date.now();
               try {
-                const d = await fetchJsonViaProxy(
-                  `${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(item.title)}`,
-                  "",
-                  "",
-                  Math.min(TIMEOUT_SEARCH, Math.max(1, deadline - Date.now())),
-                  ctrl?.signal,
-                );
+                const d = await searchCmsByTitle(src.api, item.title, Math.min(TIMEOUT_SEARCH, Math.max(1, deadline - Date.now())), ctrl?.signal);
                 if (String(d?.msg || "").includes("不支持搜索")) { recordHealthFail(src.api, true); continue; }
                 recordHealthOk(src.api, Date.now() - t0);
                 roundOk += 1;
@@ -568,7 +611,7 @@ function AppContent() {
               }
             }
           };
-          await Promise.all(Array.from({ length: Math.min(6, ordered.length) }, () => worker()));
+          await Promise.all(Array.from({ length: Math.min(4, ordered.length) }, () => worker()));
           // 全轮无一成功多为代理/网络故障，不批量熔断；有成功才落失败账
           if (roundOk > 0) pendingFails.forEach((api) => recordHealthFail(api));
           if (deadlineTimer) clearTimeout(deadlineTimer);
@@ -600,16 +643,22 @@ function AppContent() {
     invalidateSourceSwitch();
     dismissKeyboardProgrammatic();
     setActiveDetailItem(item);
+    setDetailFailedId(null);
     if (!item.cmsId || !item.cmsSourceApi || typeof fetch !== "function") return;
     setDetailLoadingId(item.id);
-    fetchCmsDetail(item)
+    // 详情总封顶 detailDeadlineMs（默认 8 秒）：超时落失败态+重试，不无限加载
+    fetchCmsDetail(item, detailDeadlineMs)
       .then((v) => {
         setDetailLoadingId((prev) => (prev === item.id ? null : prev));
-        if (!v) return;
+        if (!v) {
+          setDetailFailedId(item.id);
+          return;
+        }
         setActiveDetailItem((prev) => (prev && prev.id === item.id ? enrichCmsVod(prev, v) : prev));
       })
       .catch(() => {
         setDetailLoadingId((prev) => (prev === item.id ? null : prev));
+        setDetailFailedId(item.id);
       });
   }, [invalidateDoubanMatch, invalidateSourceSwitch]);
 
@@ -630,7 +679,7 @@ function AppContent() {
       }
       const gen = ++sourceSwitchGenRef.current;
       setSourceSwitching(true);
-      fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`, "", "", TIMEOUT_SEARCH)
+      searchCmsByTitle(src.api, cur.title, TIMEOUT_SEARCH)
         .then((d) => {
           if (gen !== sourceSwitchGenRef.current) return;
           setSourceSwitching(false);
@@ -669,6 +718,7 @@ function AppContent() {
       if (qosEnabled) setQosStats((prev) => ({ ...prev, sessions: prev.sessions + 1 }));
       // 直播不写入观看历史
       if (!item || String(item.id || "").startsWith("live-") || item.category === "直播") return;
+      markPersistExplicit(K_WATCH_HISTORY);
       setWatchHistory((prev) => {
         const exists = prev.find((i) => i.id === item.id);
         const now = Date.now();
@@ -710,7 +760,7 @@ function AppContent() {
       }
       const gen = ++sourceSwitchGenRef.current;
       setSourceSwitching(true);
-      fetchCmsDetail(item)
+      fetchCmsDetail(item, detailDeadlineMs)
         .then((v) => {
           if (gen !== sourceSwitchGenRef.current) return;
           setSourceSwitching(false);
@@ -772,6 +822,7 @@ function AppContent() {
   );
   // 直播最近记录（按 m3u 去重，封顶 14 条）
   const recordLiveRecent = useCallback((ch: LiveChannel) => {
+    markPersistExplicit(K_LIVE_RECENT);
     setLiveRecent((prev) => [{ name: ch.name, m3u: ch.url, logo: ch.logo || "", group: ch.group || "" }, ...prev.filter((x: any) => x.m3u !== ch.url)].slice(0, 14));
   }, []);
   // 直播频道点按：记最近 + 开播放器（首页直播行与源管理页共用）
@@ -799,7 +850,7 @@ function AppContent() {
       }
       const gen = ++sourceSwitchGenRef.current;
       setSourceSwitching(true);
-      fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(cur.title)}`, "", "", TIMEOUT_SEARCH)
+      searchCmsByTitle(src.api, cur.title, TIMEOUT_SEARCH)
         .then((d) => {
           if (gen !== sourceSwitchGenRef.current) return;
           const list = Array.isArray(d?.list) ? d.list : [];
@@ -824,6 +875,7 @@ function AppContent() {
   // 保证只点爱心、从未播放的追剧导出时也有全量条目，不再只剩字符串 ID。
   const toggleWatchlist = useCallback(
     (id: string, item?: VideoItem) => {
+      markPersistExplicit(K_WATCHLIST, K_IMPORTED_ITEMS);
       const idx = myWatchlist.indexOf(id);
       const adding = idx < 0;
       if (adding && item && item.id === id) {
@@ -837,7 +889,7 @@ function AppContent() {
       if (adding) showToast(t("addedWatchlist"));
       else showToast(t("removedWatchlist"), "info", { label: t("undoAction"), onPress: () => setMyWatchlist((prev) => restoreAt(prev, id, idx, (x) => x)) });
     },
-    [showToast, t, myWatchlist],
+    [showToast, t, myWatchlist, markPersistExplicit],
   );
 
   // 播放器历史回调：进度（Player 内已节流）/ 播完标记 / 换集
@@ -894,37 +946,48 @@ function AppContent() {
     let cancelled = false;
     (async () => {
       setStorageFailHandler(() => showToast(tr(resolveLang("system"), "storageFullToast")));
-      const [disc, langV, vs, ls, hist, wl, sh, rec, ep, dt, tags, tvTags, prefs, subUrl, hintCount, themeV, autoSkipV, recentSubs, proxyV, lockV, qosOnV, qosStatsV, liveFavs, liveRecents, imported, subs, cmsClassesCacheV, healthV, catCacheV] = await Promise.all([
-        getItem(K_DISCLAIMER),
-        getItem(LANG_STORAGE_KEY),
-        loadJsonArray(K_VIDEO_SOURCES),
-        loadJsonArray(K_LIVE_SOURCES),
-        loadJsonArray(K_WATCH_HISTORY),
-        loadJsonArray(K_WATCHLIST),
-        loadJsonArray(K_SEARCH_HISTORY),
-        getItem(K_RECOMMEND_SETTINGS),
-        getItem(K_DOUBAN_ENDPOINT),
-        getItem(K_DOUBAN_DISPLAY_TYPE),
-        loadJsonArray(K_DOUBAN_MOVIE_TAGS),
-        loadJsonArray(K_DOUBAN_TV_TAGS),
-        loadPlaybackPrefs(),
-        getItem(K_SUBTITLE_URL),
-        getItem(K_GESTURE_HINT_COUNT),
-        getItem(K_THEME_MODE),
-        getItem(K_AUTO_SKIP),
-        loadJsonArray(K_RECENT_SUBTITLE_URLS),
-        getItem(K_NETWORK_PROXY),
-        getItem(K_ACCESS_LOCK),
-        getItem(K_QOS_ENABLED),
-        getItem(K_QOS_STATS),
-        loadJsonArray(K_LIVE_FAVORITES),
-        loadJsonArray(K_LIVE_RECENT),
-        loadJsonArray(K_IMPORTED_ITEMS),
-        loadJsonArray(K_TVBOX_SUBS),
-        getItem(K_CMS_CLASSES),
-        getItem(K_SOURCE_HEALTH),
-        getItem(K_CATEGORY_CACHE),
-      ]);
+      const loadEntries: Array<[string, Promise<{ value: any; ok: boolean }>]> = [
+        [K_DISCLAIMER, readItem(K_DISCLAIMER)],
+        [LANG_STORAGE_KEY, readItem(LANG_STORAGE_KEY)],
+        [K_VIDEO_SOURCES, loadJsonArrayResult(K_VIDEO_SOURCES)],
+        [K_LIVE_SOURCES, loadJsonArrayResult(K_LIVE_SOURCES)],
+        [K_WATCH_HISTORY, loadJsonArrayResult(K_WATCH_HISTORY)],
+        [K_WATCHLIST, loadJsonArrayResult(K_WATCHLIST)],
+        [K_SEARCH_HISTORY, loadJsonArrayResult(K_SEARCH_HISTORY)],
+        [K_RECOMMEND_SETTINGS, readItem(K_RECOMMEND_SETTINGS)],
+        [K_DOUBAN_ENDPOINT, readItem(K_DOUBAN_ENDPOINT)],
+        [K_DOUBAN_DISPLAY_TYPE, readItem(K_DOUBAN_DISPLAY_TYPE)],
+        [K_DOUBAN_MOVIE_TAGS, loadJsonArrayResult(K_DOUBAN_MOVIE_TAGS)],
+        [K_DOUBAN_TV_TAGS, loadJsonArrayResult(K_DOUBAN_TV_TAGS)],
+        [K_PLAYBACK_SETTINGS, loadPlaybackPrefsResult()],
+        [K_SUBTITLE_URL, readItem(K_SUBTITLE_URL)],
+        [K_GESTURE_HINT_COUNT, readItem(K_GESTURE_HINT_COUNT)],
+        [K_THEME_MODE, readItem(K_THEME_MODE)],
+        [K_AUTO_SKIP, readItem(K_AUTO_SKIP)],
+        [K_RECENT_SUBTITLE_URLS, loadJsonArrayResult(K_RECENT_SUBTITLE_URLS)],
+        [K_NETWORK_PROXY, readItem(K_NETWORK_PROXY)],
+        [K_NETWORK_PROXY_BACKUP, readItem(K_NETWORK_PROXY_BACKUP)],
+        [K_SOURCE_ROUTES, readItem(K_SOURCE_ROUTES)],
+        [K_ACCESS_LOCK, readItem(K_ACCESS_LOCK)],
+        [K_QOS_ENABLED, readItem(K_QOS_ENABLED)],
+        [K_QOS_STATS, readItem(K_QOS_STATS)],
+        [K_LIVE_FAVORITES, loadJsonArrayResult(K_LIVE_FAVORITES)],
+        [K_LIVE_RECENT, loadJsonArrayResult(K_LIVE_RECENT)],
+        [K_IMPORTED_ITEMS, loadJsonArrayResult(K_IMPORTED_ITEMS)],
+        [K_TVBOX_SUBS, loadJsonArrayResult(K_TVBOX_SUBS)],
+        [K_CMS_CLASSES, readItem(K_CMS_CLASSES)],
+        [K_SOURCE_HEALTH, readItem(K_SOURCE_HEALTH)],
+        [K_CATEGORY_CACHE, readItem(K_CATEGORY_CACHE)],
+        [K_LATEST_CACHE, readItem(K_LATEST_CACHE)],
+        ["luna-poster-backfill-fail", readItem("luna-poster-backfill-fail")],
+        ["luna-notice-read", loadJsonArrayResult("luna-notice-read")],
+      ];
+      const loadResults = await Promise.all(loadEntries.map(([, pr]) => pr));
+      loadEntries.forEach(([key], i) => {
+        if (!loadResults[i].ok) hydrationFailedKeysRef.current.add(key);
+      });
+      const [disc, langV, vs, ls, hist, wl, sh, rec, ep, dt, tags, tvTags, prefs, subUrl, hintCount, themeV, autoSkipV, recentSubs, proxyV, proxyBackupV, routesV, lockV, qosOnV, qosStatsV, liveFavs, liveRecents, imported, subs, cmsClassesCacheV, healthV, catCacheV, , , noticeReadV] =
+        loadResults.map((r) => r.value);
       if (cancelled) return;
       // 分类表按源缓存（api -> {classes, savedAt}）：只认当前源、未过期、元素有效的条目，
       // 其余（别源/过期/坏元素）丢弃，分类页补取刷新
@@ -1015,18 +1078,40 @@ function AppContent() {
       if (themeV === "system" || themeV === "light" || themeV === "dark") setThemeMode(themeV);
       if (autoSkipV !== null) setAutoSkip(autoSkipV !== "0");
       setRecentSubtitleUrls(recentSubs.filter((x: any) => typeof x === "string").slice(0, 8));
-      if (proxyV) {
-        try {
-          const p = JSON.parse(proxyV);
-          setNetworkProxy({
-            // 手动保存的代理原样保留（含 mutse 地址）；坏类型回默认空值
-            general: typeof p?.general === "string" ? p.general : "",
-            hls: typeof p?.hls === "string" ? p.hls : "",
-            auth: p?.auth === true,
-          });
-        } catch {
-          /* 坏数据用默认 */
+      // 代理水合：主键优先，主键坏/读失败读备份键恢复；任一成功才标记水合，
+      // 都失败不回写（防空值覆盖已存代理，覆盖升级丢失根因）
+      // 双键判新旧（第四轮 Medium）：信封 ts 大者胜——部分写失败时
+      // 新备份救旧主键、旧备份不盖新主键（含用户显式清空的新空值）；
+      // ts 相同（旧版无 ts）非空胜，空主键不挡备份恢复（审查 H4）
+      const primaryProxy = parseNetworkProxy(proxyV);
+      const backupProxy = parseNetworkProxy(proxyBackupV);
+      const isEmptyProxy = (p: NetworkProxy | null) => !p || (!p.general && !p.hls);
+      const hydratedProxy = primaryProxy && backupProxy
+        ? primaryProxy.ts !== backupProxy.ts
+          ? (primaryProxy.ts > backupProxy.ts ? primaryProxy : backupProxy)
+          : !isEmptyProxy(primaryProxy) ? primaryProxy : backupProxy
+        : primaryProxy || backupProxy;
+      // 备份/主键任一读失败且水合结果为空（第三轮 High）：空值可能只是
+      // 读失败假象，禁止标记水合后把空代理同步写回双键覆盖真备份；
+      // 只有用户显式保存（proxyDirty）才落盘。非空结果可正常同步修复。
+      const proxyReadFailed = !loadResults[18].ok || !loadResults[19].ok;
+      if (hydratedProxy && !(isEmptyProxy(hydratedProxy) && proxyReadFailed)) {
+        proxyHydratedRef.current = true;
+        setNetworkProxy(hydratedProxy);
+        setProxyBases(hydratedProxy.general, hydratedProxy.hls);
+      }
+      // 直连竞速路由记忆注入数据层，变化落盘 luna-source-routes
+      try {
+        const rp = routesV ? JSON.parse(routesV) : null;
+        const cleanRoutes: Record<string, { route: "direct" | "proxy"; at: number }> = {};
+        if (rp && typeof rp === "object" && !Array.isArray(rp)) {
+          for (const [k, v] of Object.entries<any>(rp)) {
+            if (v && (v.route === "direct" || v.route === "proxy") && typeof v.at === "number") cleanRoutes[k] = { route: v.route, at: v.at };
+          }
         }
+        setSourceRoutes(cleanRoutes, (routes) => { if (persistGuard(K_SOURCE_ROUTES)) void safeSet(K_SOURCE_ROUTES, JSON.stringify(routes)); });
+      } catch {
+        setSourceRoutes({}, (routes) => { if (persistGuard(K_SOURCE_ROUTES)) void safeSet(K_SOURCE_ROUTES, JSON.stringify(routes)); });
       }
       if (lockV) setLockHash(lockV);
       setQosEnabled(qosOnV === "1");
@@ -1035,6 +1120,7 @@ function AppContent() {
       setLiveRecent(liveRecents.filter((x: any) => x && typeof x.m3u === "string").slice(0, 14));
       setImportedItems(imported.filter((x: any) => x && typeof x.id === "string").slice(-200));
       setTvboxSubs(subs.filter((x: any) => x && typeof x.url === "string" && x.url));
+      setNoticeReadIds((Array.isArray(noticeReadV) ? noticeReadV : []).filter((x: any) => typeof x === "string").slice(-50));
       setReady(true);
     })();
     return () => {
@@ -1043,89 +1129,118 @@ function AppContent() {
   }, [showToast]);
 
   const acceptDisclaimer = useCallback(() => {
+    markPersistExplicit(K_DISCLAIMER);
     setDisclaimerAccepted(true);
-    void safeSet(K_DISCLAIMER, "1");
-  }, []);
+    guardedSafeSet(K_DISCLAIMER, "1");
+  }, [markPersistExplicit, guardedSafeSet]);
 
   // 历史持久化：CMS 条目落盘时剥掉 episodeUrls/episodeNames（地址可能失效，重播时按 cmsId 重新取详情回填）
   useEffect(() => {
     if (!ready) return;
-    void safeSet(
-      K_WATCH_HISTORY,
-      JSON.stringify(
-        watchHistory.map((it: any) => {
-          if (!it || !it.cmsSourceApi) return it;
-          const { episodeUrls, episodeNames, ...rest } = it;
-          return rest;
-        }),
-      ),
+    const raw = JSON.stringify(
+      watchHistory.map((it: any) => {
+        if (!it || !it.cmsSourceApi) return it;
+        const { episodeUrls, episodeNames, ...rest } = it;
+        return rest;
+      }),
     );
+    if (!persistGuard(K_WATCH_HISTORY, raw)) return;
+    void safeSet(K_WATCH_HISTORY, raw);
   }, [ready, watchHistory]);
   // 追剧 id 列表持久化
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_WATCHLIST, JSON.stringify(myWatchlist));
+    const raw = JSON.stringify(myWatchlist);
+    if (!persistGuard(K_WATCHLIST, raw)) return;
+    void safeSet(K_WATCHLIST, raw);
   }, [ready, myWatchlist]);
   // 播放偏好持久化
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_PLAYBACK_SETTINGS, JSON.stringify({ autoPlay, subtitles: subtitlesOn, quality, loopSingle, speed }));
+    const raw = JSON.stringify({ autoPlay, subtitles: subtitlesOn, quality, loopSingle, speed });
+    if (!persistGuard(K_PLAYBACK_SETTINGS, raw)) return;
+    void safeSet(K_PLAYBACK_SETTINGS, raw);
   }, [ready, autoPlay, subtitlesOn, quality, loopSingle, speed]);
   // 批次 4 持久化（键名与原型一致）
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_VIDEO_SOURCES, JSON.stringify(videoSources));
+    const raw = JSON.stringify(videoSources);
+    if (!persistGuard(K_VIDEO_SOURCES, raw)) return;
+    void safeSet(K_VIDEO_SOURCES, raw);
   }, [ready, videoSources]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_LIVE_SOURCES, JSON.stringify(liveSources));
+    const raw = JSON.stringify(liveSources);
+    if (!persistGuard(K_LIVE_SOURCES, raw)) return;
+    void safeSet(K_LIVE_SOURCES, raw);
   }, [ready, liveSources]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(LANG_STORAGE_KEY, langSetting);
+    const raw = langSetting;
+    if (!persistGuard(LANG_STORAGE_KEY, raw)) return;
+    void safeSet(LANG_STORAGE_KEY, raw);
   }, [ready, langSetting]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_SUBTITLE_URL, subtitleUrl);
+    const raw = subtitleUrl;
+    if (!persistGuard(K_SUBTITLE_URL, raw)) return;
+    void safeSet(K_SUBTITLE_URL, raw);
   }, [ready, subtitleUrl]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_RECENT_SUBTITLE_URLS, JSON.stringify(recentSubtitleUrls));
+    const raw = JSON.stringify(recentSubtitleUrls);
+    if (!persistGuard(K_RECENT_SUBTITLE_URLS, raw)) return;
+    void safeSet(K_RECENT_SUBTITLE_URLS, raw);
   }, [ready, recentSubtitleUrls]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_THEME_MODE, themeMode);
+    const raw = themeMode;
+    if (!persistGuard(K_THEME_MODE, raw)) return;
+    void safeSet(K_THEME_MODE, raw);
   }, [ready, themeMode]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_AUTO_SKIP, autoSkip ? "1" : "0");
+    const raw = autoSkip ? "1" : "0";
+    if (!persistGuard(K_AUTO_SKIP, raw)) return;
+    void safeSet(K_AUTO_SKIP, raw);
   }, [ready, autoSkip]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_DOUBAN_ENDPOINT, doubanEndpoint);
+    const raw = doubanEndpoint;
+    if (!persistGuard(K_DOUBAN_ENDPOINT, raw)) return;
+    void safeSet(K_DOUBAN_ENDPOINT, raw);
   }, [ready, doubanEndpoint]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_DOUBAN_DISPLAY_TYPE, doubanDisplayType);
+    const raw = doubanDisplayType;
+    if (!persistGuard(K_DOUBAN_DISPLAY_TYPE, raw)) return;
+    void safeSet(K_DOUBAN_DISPLAY_TYPE, raw);
   }, [ready, doubanDisplayType]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_DOUBAN_MOVIE_TAGS, JSON.stringify(doubanMovieTags));
+    const raw = JSON.stringify(doubanMovieTags);
+    if (!persistGuard(K_DOUBAN_MOVIE_TAGS, raw)) return;
+    void safeSet(K_DOUBAN_MOVIE_TAGS, raw);
   }, [ready, doubanMovieTags]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_DOUBAN_TV_TAGS, JSON.stringify(doubanTvTags));
+    const raw = JSON.stringify(doubanTvTags);
+    if (!persistGuard(K_DOUBAN_TV_TAGS, raw)) return;
+    void safeSet(K_DOUBAN_TV_TAGS, raw);
   }, [ready, doubanTvTags]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(
-      K_RECOMMEND_SETTINGS,
-      JSON.stringify({ doubanHotEnabled: recommendOn, recommendOn, adultFilterEnabled: adultFilter, adultFilter, hideAdultSource, adFilter, adFilterEnabled: adFilter, filterRules, adRules: filterRules }),
-    );
+    const raw = JSON.stringify({ doubanHotEnabled: recommendOn, recommendOn, adultFilterEnabled: adultFilter, adultFilter, hideAdultSource, adFilter, adFilterEnabled: adFilter, filterRules, adRules: filterRules });
+    if (!persistGuard(K_RECOMMEND_SETTINGS, raw)) return;
+    void safeSet(K_RECOMMEND_SETTINGS, raw);
   }, [ready, recommendOn, adultFilter, hideAdultSource, adFilter, filterRules]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_NETWORK_PROXY, JSON.stringify(networkProxy));
+    // 水合前禁止回写；用户显式保存后主键+备份同步写
+    if (!proxyHydratedRef.current && !proxyDirtyRef.current) return;
+    const raw = serializeNetworkProxy(networkProxy);
+    void safeSet(K_NETWORK_PROXY, raw);
+    void safeSet(K_NETWORK_PROXY_BACKUP, raw);
   }, [ready, networkProxy]);
   // 代理基址注入数据层：通用代理转发 CMS/豆瓣/直播/EPG/字幕，HLS 代理转发播放清单
   useEffect(() => {
@@ -1133,32 +1248,45 @@ function AppContent() {
   }, [networkProxy]);
   useEffect(() => {
     if (!ready) return;
+    if (!persistGuard(K_ACCESS_LOCK, lockHash || "")) return;
     if (lockHash) void safeSet(K_ACCESS_LOCK, lockHash);
     else void removeItem(K_ACCESS_LOCK);
   }, [ready, lockHash]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_QOS_ENABLED, qosEnabled ? "1" : "0");
+    const raw = qosEnabled ? "1" : "0";
+    if (!persistGuard(K_QOS_ENABLED, raw)) return;
+    void safeSet(K_QOS_ENABLED, raw);
   }, [ready, qosEnabled]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_QOS_STATS, JSON.stringify(qosStats));
+    const raw = JSON.stringify(qosStats);
+    if (!persistGuard(K_QOS_STATS, raw)) return;
+    void safeSet(K_QOS_STATS, raw);
   }, [ready, qosStats]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_LIVE_FAVORITES, JSON.stringify(liveFavorites));
+    const raw = JSON.stringify(liveFavorites);
+    if (!persistGuard(K_LIVE_FAVORITES, raw)) return;
+    void safeSet(K_LIVE_FAVORITES, raw);
   }, [ready, liveFavorites]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_LIVE_RECENT, JSON.stringify(liveRecent));
+    const raw = JSON.stringify(liveRecent);
+    if (!persistGuard(K_LIVE_RECENT, raw)) return;
+    void safeSet(K_LIVE_RECENT, raw);
   }, [ready, liveRecent]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_IMPORTED_ITEMS, JSON.stringify(importedItems));
+    const raw = JSON.stringify(importedItems);
+    if (!persistGuard(K_IMPORTED_ITEMS, raw)) return;
+    void safeSet(K_IMPORTED_ITEMS, raw);
   }, [ready, importedItems]);
   useEffect(() => {
     if (!ready) return;
-    void safeSet(K_TVBOX_SUBS, JSON.stringify(tvboxSubs));
+    const raw = JSON.stringify(tvboxSubs);
+    if (!persistGuard(K_TVBOX_SUBS, raw)) return;
+    void safeSet(K_TVBOX_SUBS, raw);
   }, [ready, tvboxSubs]);
   // 豆瓣当前标签不在当前类型标签表里时回落到第一个
   useEffect(() => {
@@ -1182,8 +1310,8 @@ function AppContent() {
     const valid = sanitizeCmsClasses(classes);
     if (!api || valid.length === 0) return;
     cmsClassesCacheRef.current = { [api]: { classes: valid, savedAt: Date.now() } };
-    void safeSet(K_CMS_CLASSES, JSON.stringify(cmsClassesCacheRef.current));
-  }, []);
+    guardedSafeSet(K_CMS_CLASSES, JSON.stringify(cmsClassesCacheRef.current));
+  }, [guardedSafeSet]);
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
@@ -1216,7 +1344,7 @@ function AppContent() {
           setSourceLatest(r.items);
           latestCacheRef.current = r.items;
           setLatestFailures([]);
-          void safeSet(K_LATEST_CACHE, JSON.stringify({ items: r.items, savedAt: Date.now(), poolKey }));
+          guardedSafeSet(K_LATEST_CACHE, JSON.stringify({ items: r.items, savedAt: Date.now(), poolKey }));
         } else {
           setLatestFailures(r.failures || []);
           if (latestCacheRef.current.length > 0) setSourceLatest(latestCacheRef.current);
@@ -1336,8 +1464,8 @@ function AppContent() {
         .slice(0, entries.length - 40)
         .forEach(([k]) => delete categoryCacheRef.current[k]);
     }
-    void safeSet(K_CATEGORY_CACHE, JSON.stringify(categoryCacheRef.current));
-  }, []);
+    guardedSafeSet(K_CATEGORY_CACHE, JSON.stringify(categoryCacheRef.current));
+  }, [guardedSafeSet]);
   const categoryLoadingMoreRef = useRef(false);
 
   const categorySource = useCallback(
@@ -1411,22 +1539,35 @@ function AppContent() {
       return;
     }
     const src = categorySource();
-    if (!src) return;
-    if (cmsClasses.length > 0 && cmsClassesApi === src.api) return;
+    if (!src) {
+      classesAttemptRef.current = "";
+      setClassesFetchState("idle");
+      return;
+    }
+    if (cmsClasses.length > 0 && cmsClassesApi === src.api) {
+      classesAttemptRef.current = "";
+      setClassesFetchState("ok");
+      return;
+    }
     const key = `${src.api}|${categoryRetryNonce}`;
     if (classesAttemptRef.current === key) return;
     classesAttemptRef.current = key;
     let cancelled = false;
+    // deadline signal：整轮补取与分类内容统一 categoryDeadlineMs 封顶
+    // （默认 8 秒）真 abort 在途请求，超时落失败态+重试；离页/换签 cleanup
+    // 同样 abort，不再靠 cancelled 标记让请求占槽跑完
+    const classesCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const classesDeadlineTimer = classesCtrl ? setTimeout(() => classesCtrl.abort(), categoryDeadlineMs) : null;
     setClassesFetchState("loading");
     // 方案A④：分类表 ac=list 失败同样换源，首个取到表的源成为分类数据源；
-    // 整轮补取总时限 20 秒（单源仍 ≤TIMEOUT_LIST），慢源串行不无限拖
+    // 整轮补取总时限 categoryDeadlineMs（单源仍 ≤TIMEOUT_LIST），慢源串行不无限拖
     void (async () => {
-      const deadline = Date.now() + 20000;
+      const deadline = Date.now() + categoryDeadlineMs;
       for (const cand of categoryPool(src)) {
         const remain = deadline - Date.now();
         if (remain <= 0) break;
         try {
-          const d = await fetchJsonViaProxy(`${cand.api.replace(/\/+$/, "")}/?ac=list`, "", "", Math.min(TIMEOUT_LIST, remain));
+          const d = await fetchJsonViaProxy(`${cand.api.replace(/\/+$/, "")}/?ac=list`, "", "", Math.min(TIMEOUT_LIST, remain), classesCtrl?.signal);
           if (cancelled) return;
           const cls = sanitizeCmsClasses(d?.class);
           if (cls.length === 0) continue;
@@ -1447,15 +1588,23 @@ function AppContent() {
             setActiveDataSourceId(cand.id);
             showToast(tf("catSrcSwitched", { v0: cand.name }));
           }
+          if (classesDeadlineTimer) clearTimeout(classesDeadlineTimer);
           return;
         } catch {
           if (cancelled) return;
         }
       }
+      if (classesDeadlineTimer) clearTimeout(classesDeadlineTimer);
       if (!cancelled) setClassesFetchState("fail");
     })();
     return () => {
       cancelled = true;
+      if (classesDeadlineTimer) clearTimeout(classesDeadlineTimer);
+      classesCtrl?.abort();
+      // 补取被 deps 变化/离页取消后必须清 attempt 键：否则同 key 重进 effect
+      // 被守卫挡住、classesFetchState 永久停在 loading。成功后 cleanup 同样
+      // 清键无害——重跑会因分类表已就绪走 ok 早退，不会重复补取。
+      if (classesAttemptRef.current === key) classesAttemptRef.current = "";
     };
   }, [tab, cmsClasses, cmsClassesApi, categoryRetryNonce, categorySource, categoryPool, persistCmsClasses, showToast, tf, adultFilter, hideAdultSource]);
 
@@ -1506,9 +1655,16 @@ function AppContent() {
     setCategoryPage(1);
     if (!hasFreshCache) setCategoryPageCount(1);
     setCategoryFetching(true);
-    const deadline = Date.now() + 20000;
+    // 分类封顶统一 categoryDeadlineMs（默认 8 秒，含「全部」）：deadline
+    // signal 截断所有腿，超时落失败态+重试，禁止 20 秒串行无限加载
+    const deadline = Date.now() + categoryDeadlineMs;
     let sawEmpty = false;
-    let raceCtrl: AbortController | null = null;
+    // 「全部」假空态防护与具体签竞速同步：任一源失败/超时/未查完即失败态，
+    // 只有池内全部源都确切返回空列表才允许空态
+    let sawAllFail = false;
+    let allEmptyCount = 0;
+    let raceCtrl: AbortController | null = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const deadlineTimer = raceCtrl ? setTimeout(() => raceCtrl?.abort(), categoryDeadlineMs) : null;
     void (async () => {
       // B方案分类竞速：具体签并行竞速 3 个健康源同名分类（各按本源 type_id，
       // 绝不跨源复用），最快非空胜出、空不胜出、输家 abort 且迟到不覆盖；
@@ -1517,10 +1673,9 @@ function AppContent() {
         const curName = String(effectiveClasses.find((c: any) => `t:${String(c.type_id)}` === selectedCategory)?.type_name || "").trim();
         const racePool = categoryPool(src).filter((x) => x.id === src.id || !isCircuitOpen(sourceHealthRef.current.get(x.api)));
         const candidates = [src, ...sortByHealth(racePool.filter((x) => x.id !== src.id))].slice(0, 3);
-        const raceDeadline = Date.now() + categoryDeadlineMs;
-        raceCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const raceDeadline = deadline;
         const ctrl = raceCtrl;
-        const timer = ctrl ? setTimeout(() => ctrl.abort(), categoryDeadlineMs) : null;
+        const timer = deadlineTimer;
         let won = false;
         let sawRaceEmpty = false;
         let sawRaceFail = false;
@@ -1615,10 +1770,11 @@ function AppContent() {
       try {
         let d: any;
         const t0 = Date.now();
-        try { d = await fetchCategoryPage(src, selectedCategory, 1, Math.min(TIMEOUT_LIST, Math.max(1000, deadline - Date.now() - 8000))); }
+        try { d = await fetchCategoryPage(src, selectedCategory, 1, Math.min(TIMEOUT_LIST, Math.max(1, deadline - Date.now())), raceCtrl?.signal); }
         catch (e) {
-          if (Date.now() - t0 >= 2000 || deadline - Date.now() <= 10000) throw e;
-          d = await fetchCategoryPage(src, selectedCategory, 1, Math.min(5000, Math.max(1000, deadline - Date.now() - 8000)));
+          // 快速失败才同源重试一次，且不越封顶；封顶 abort 直接落失败态
+          if (Date.now() - t0 >= 2000 || deadline - Date.now() <= 0 || raceCtrl?.signal.aborted) throw e;
+          d = await fetchCategoryPage(src, selectedCategory, 1, Math.min(TIMEOUT_LIST, Math.max(1, deadline - Date.now())), raceCtrl?.signal);
         }
         if (cancelled) return;
         const list = Array.isArray(d?.list) ? d.list : [];
@@ -1631,30 +1787,35 @@ function AppContent() {
           return;
         }
         sawEmpty = true; // 空列表可能是父类 id/源不支持，继续兜底而非直接空态
+        allEmptyCount += 1;
       } catch {
         if (cancelled) return;
+        sawAllFail = true;
       }
       // 方案A①②③：当前源失败→启用源兜底；换源同步换分类表，具体签按同名匹配新源
       // type_id（绝不跨源复用旧 type_id），无同名签回「全部」
       const curName = selectedCategory === "全部"
         ? ""
         : String(effectiveClasses.find((c: any) => `t:${String(c.type_id)}` === selectedCategory)?.type_name || "").trim();
-      for (const cand of categoryPool(src).filter((x) => x.id !== src.id)) {
+      const allFallbackPool = categoryPool(src).filter((x) => x.id !== src.id);
+      for (const cand of allFallbackPool) {
         if (Date.now() >= deadline) break;
         try {
           let cls: any[] = [];
           try {
-            const ld = await fetchJsonViaProxy(`${cand.api.replace(/\/+$/, "")}/?ac=list`, "", "", Math.max(1000, Math.min(TIMEOUT_LIST, deadline - Date.now())));
+            if (deadline - Date.now() <= 0) break;
+            const ld = await fetchJsonViaProxy(`${cand.api.replace(/\/+$/, "")}/?ac=list`, "", "", Math.min(TIMEOUT_LIST, Math.max(1, deadline - Date.now())), raceCtrl?.signal);
             cls = sanitizeCmsClasses(ld?.class);
           } catch { /* 表取不到仍试内容，签行只剩「全部」 */ }
           if (cancelled) return;
           const visible = visibleCmsClasses(cls, adultFilter, hideAdultSource);
           const same = curName ? visible.find((c: any) => String(c.type_name || "").trim() === curName) : null;
           const newCat = curName && same ? `t:${String(same.type_id)}` : "全部";
-          const d = await fetchCategoryPage(cand, newCat, 1, Math.max(1000, Math.min(TIMEOUT_LIST, deadline - Date.now())));
+          if (deadline - Date.now() <= 0) break;
+          const d = await fetchCategoryPage(cand, newCat, 1, Math.min(TIMEOUT_LIST, Math.max(1, deadline - Date.now())), raceCtrl?.signal);
           if (cancelled) return;
           const list = Array.isArray(d?.list) ? d.list : [];
-          if (list.length === 0) { sawEmpty = true; continue; }
+          if (list.length === 0) { sawEmpty = true; allEmptyCount += 1; continue; }
           recordHealthOk(cand.api, 0);
           // 预置请求键，换源 state 更新触发的 effect 重跑不重发同一请求
           categoryReqKeyRef.current = `${cand.api}|${newCat}|${categoryRetryNonce}|${adultFilter ? 1 : 0}${hideAdultSource ? 1 : 0}|${networkProxy.general}`;
@@ -1674,14 +1835,16 @@ function AppContent() {
           return;
         } catch {
           if (cancelled) return;
+          sawAllFail = true;
         }
       }
-      // 方案A⑤：全失败才失败态+重试
+      // 方案A⑤：全失败才失败态+重试；假空态防护——有失败/超时/池内源未查完
+      // （deadline 截断）时不得用某个源的空列表冒充真空态
       if (!cancelled && !hasFreshCache) {
         setCategoryItems([]);
-        setCategoryState(sawEmpty ? "ok" : "fail");
+        setCategoryState(sawEmpty && !sawAllFail && allEmptyCount >= allFallbackPool.length + 1 ? "ok" : "fail");
       }
-    })().finally(() => { settledReq = true; if (!cancelled) setCategoryFetching(false); });
+    })().finally(() => { settledReq = true; if (deadlineTimer) clearTimeout(deadlineTimer); if (!cancelled) setCategoryFetching(false); });
     return () => {
       cancelled = true;
       raceCtrl?.abort();
@@ -1698,7 +1861,11 @@ function AppContent() {
     const baseKey = categoryReqKeyRef.current;
     categoryLoadingMoreRef.current = true;
     setCategoryLoadingMore(true);
-    fetchCategoryPage(src, selectedCategory, nextPage)
+    // 分页同样受 categoryDeadlineMs 封顶（默认 8 秒）：deadline signal 真
+    // abort 在途请求，不再用 TIMEOUT_LIST 10 秒裸等
+    const moreCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const moreDeadlineTimer = moreCtrl ? setTimeout(() => moreCtrl.abort(), categoryDeadlineMs) : null;
+    fetchCategoryPage(src, selectedCategory, nextPage, Math.min(TIMEOUT_LIST, categoryDeadlineMs), moreCtrl?.signal)
       .then((d) => {
         if (categoryReqKeyRef.current !== baseKey) return;
         const list = Array.isArray(d?.list) ? d.list : [];
@@ -1711,9 +1878,14 @@ function AppContent() {
         setCategoryPageCount(categoryPageCountOf(d, list, nextPage));
       })
       .catch(() => {
-        showToast(t("loadFailedRetryLater"));
+        // 已切签/换源的迟到失败不弹提示，避免误报当前页
+        if (categoryReqKeyRef.current === baseKey) showToast(t("loadFailedRetryLater"));
       })
-      .finally(() => { categoryLoadingMoreRef.current = false; setCategoryLoadingMore(false); });
+      .finally(() => {
+        if (moreDeadlineTimer) clearTimeout(moreDeadlineTimer);
+        categoryLoadingMoreRef.current = false;
+        setCategoryLoadingMore(false);
+      });
   }, [categorySource, categoryLoadingMore, categoryFetching, categoryPage, categoryPageCount, fetchCategoryPage, selectedCategory, showToast, t]);
 
   // ---- 搜索（批次 2） ----
@@ -1737,31 +1909,34 @@ function AppContent() {
   const [filledQuery, setFilledQuery] = useState<string | null>(null);
 
   const recordSearch = useCallback((q: string) => {
+    markPersistExplicit(K_SEARCH_HISTORY);
     const query = q.trim();
     if (!query) return;
     setSearchHistory((prev) => {
       // 同关键词不重复：移到最前并更新 searchedAt（秒）；最多保留 50 条
       const next = [{ keyword: query, searchedAt: Math.floor(Date.now() / 1000) }, ...prev.filter((x) => x.keyword.trim().toLowerCase() !== query.toLowerCase())].slice(0, 50);
-      void safeSet(K_SEARCH_HISTORY, JSON.stringify(next));
+      guardedSafeSet(K_SEARCH_HISTORY, JSON.stringify(next));
       return next;
     });
-  }, []);
+  }, [markPersistExplicit, guardedSafeSet]);
   const deleteSearchHistoryItem = useCallback((keyword: string) => {
+    markPersistExplicit(K_SEARCH_HISTORY);
     const idx = searchHistory.findIndex((x) => x.keyword === keyword);
     const removed = searchHistory[idx];
     setSearchHistory((prev) => {
       const next = prev.filter((x) => x.keyword !== keyword);
-      void safeSet(K_SEARCH_HISTORY, JSON.stringify(next));
+      guardedSafeSet(K_SEARCH_HISTORY, JSON.stringify(next));
       return next;
     });
-    if (removed) showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => setSearchHistory((prev) => { const next = restoreAt(prev, removed, idx, (x) => x.keyword.trim().toLowerCase()); void safeSet(K_SEARCH_HISTORY, JSON.stringify(next)); return next; }) });
-  }, [searchHistory, showToast, t]);
+    if (removed) showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => setSearchHistory((prev) => { const next = restoreAt(prev, removed, idx, (x) => x.keyword.trim().toLowerCase()); guardedSafeSet(K_SEARCH_HISTORY, JSON.stringify(next)); return next; }) });
+  }, [searchHistory, showToast, t, markPersistExplicit, guardedSafeSet]);
   const clearSearchHistory = useCallback(() => {
+    markPersistExplicit(K_SEARCH_HISTORY);
     const backup = searchHistory;
     setSearchHistory([]);
-    void safeSet(K_SEARCH_HISTORY, "[]");
-    if (backup.length > 0) showToast(t("searchHistCleared"), "info", { label: t("undoAction"), onPress: () => setSearchHistory((prev) => { const seen = new Set(prev.map((x) => x.keyword.trim().toLowerCase())); const next = [...backup.filter((x) => !seen.has(x.keyword.trim().toLowerCase())), ...prev].slice(0, 50); void safeSet(K_SEARCH_HISTORY, JSON.stringify(next)); return next; }) });
-  }, [searchHistory, showToast, t]);
+    guardedSafeSet(K_SEARCH_HISTORY, "[]");
+    if (backup.length > 0) showToast(t("searchHistCleared"), "info", { label: t("undoAction"), onPress: () => setSearchHistory((prev) => { const seen = new Set(prev.map((x) => x.keyword.trim().toLowerCase())); const next = [...backup.filter((x) => !seen.has(x.keyword.trim().toLowerCase())), ...prev].slice(0, 50); guardedSafeSet(K_SEARCH_HISTORY, JSON.stringify(next)); return next; }) });
+  }, [searchHistory, showToast, t, markPersistExplicit, guardedSafeSet]);
 
   const openSearch = useCallback(() => {
     invalidateDoubanMatch();
@@ -1906,7 +2081,7 @@ function AppContent() {
     setSearchSourceCount(contributing);
   }, []);
 
-  // 源站搜索：输入后防抖 500ms，向所有启用源并行发 ac=videolist&wd=，按片名+年份去重合并；
+  // 源站搜索：输入后防抖 500ms，向所有启用源并行发 ac=list&wd=，按片名+年份去重合并；
   // 相关性排序：标题精确匹配 > 前缀匹配 > 其余；竞态守卫：旧请求结果不覆盖新查询（searchSeqRef）。
   useEffect(() => {
     const seq = ++searchSeqRef.current;
@@ -1961,8 +2136,10 @@ function AppContent() {
     const searchTimer = setTimeout(() => {
       setSearchLoading(true);
       setSearchProgress({ done: 0, total: ordered.length });
-      // 限流并发（同时最多 6 个源）+ 渐进出结果：14 源全并行在真机上互相抢带宽；
-      // 哪个源先回来先合并显示，不等全部查完
+      // 限流并发（同时最多 4 个源，修复二期回退）+ 渐进出结果；
+      // 哪个源先回来先合并显示，不等全部查完。ac=list 小响应，首源
+      // list 空回落 videolist（防全池双倍请求），全源假阴性/缺字段
+      // 都回落补字段（审查 H2），两段共享预算
       const settled: PromiseSettledResult<any[]>[] = continueOnly ? [...searchSettledRef.current] : [];
       const publish = () => { searchSettledRef.current = settled; publishSearchSettled(settled, q, seq); };
       let cursor = 0;
@@ -1978,10 +2155,11 @@ function AppContent() {
           if (seq !== searchSeqRef.current) return;
           const remain = deadline - Date.now();
           if (remain <= 0) return;
-          const src = ordered[cursor++];
+          const srcIdx = cursor++;
+          const src = ordered[srcIdx];
           const t0 = Date.now();
           try {
-            const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(q)}`, "", "", Math.min(TIMEOUT_SEARCH, remain), ctrl?.signal);
+            const d = await searchCmsByTitle(src.api, q, Math.min(TIMEOUT_SEARCH, remain), ctrl?.signal, "interactive", srcIdx === 0);
             if (String(d?.msg || "").includes("不支持搜索")) {
               recordHealthFail(src.api, true);
               settled.push({ status: "fulfilled", value: [] });
@@ -2004,7 +2182,7 @@ function AppContent() {
           }
         }
       };
-      Promise.all(Array.from({ length: Math.min(6, ordered.length) }, () => worker()))
+      Promise.all(Array.from({ length: Math.min(4, ordered.length) }, () => worker()))
         .then(() => {
           if (deadlineTimer) clearTimeout(deadlineTimer);
           // 全轮无成功多为代理/网络故障，不批量熔断；有成功才落失败账
@@ -2084,7 +2262,7 @@ function AppContent() {
         let found = "";
         for (const src of videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult))) {
           try {
-            const d = await fetchJsonViaProxy(`${src.api.replace(/\/+$/, "")}/?ac=videolist&wd=${encodeURIComponent(item.title)}`, "", "", TIMEOUT_SEARCH);
+            const d = await searchCmsByTitle(src.api, item.title, TIMEOUT_SEARCH, undefined, "background");
             const cand = (Array.isArray(d?.list) ? d.list : []).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""))
               .find((c: any) => c.poster && dedupeTitleKey(c.title || "") === dk && (!item.year || !c.year || String(item.year).trim() === String(c.year).trim()));
             if (cand) { found = cand.poster; break; }
@@ -2095,7 +2273,7 @@ function AppContent() {
           setWatchHistory((prev) => prev.map((x: any) => (x.id === item.id && !x.poster ? { ...x, poster: found } : x)));
         } else {
           marks[item.id] = Date.now();
-          void safeSet("luna-poster-backfill-fail", JSON.stringify(marks));
+          guardedSafeSet("luna-poster-backfill-fail", JSON.stringify(marks));
         }
       }
     })();
@@ -2547,74 +2725,74 @@ function AppContent() {
     },
     noticeCount: (unfinishedWatching[2] ? 1 : 0) + (unfinishedWatching[0] ? 1 : 0),
     videoSources,
-    setVideoSources,
+    setVideoSources: explicitSetter(K_VIDEO_SOURCES, setVideoSources),
     liveSources,
-    setLiveSources,
+    setLiveSources: explicitSetter(K_LIVE_SOURCES, setLiveSources),
     liveChannels,
     setLiveChannels,
     watchHistory,
-    setWatchHistory,
+    setWatchHistory: explicitSetter(K_WATCH_HISTORY, setWatchHistory),
     myWatchlist,
-    setMyWatchlist,
+    setMyWatchlist: explicitSetter(K_WATCHLIST, setMyWatchlist),
     importedItems,
-    setImportedItems,
+    setImportedItems: explicitSetter(K_IMPORTED_ITEMS, setImportedItems),
     searchHistory,
-    setSearchHistory,
+    setSearchHistory: explicitSetter(K_SEARCH_HISTORY, setSearchHistory),
     liveFavorites,
-    setLiveFavorites,
+    setLiveFavorites: explicitSetter(K_LIVE_FAVORITES, setLiveFavorites),
     liveRecent,
-    setLiveRecent,
+    setLiveRecent: explicitSetter(K_LIVE_RECENT, setLiveRecent),
     autoPlay,
-    setAutoPlay,
+    setAutoPlay: explicitSetter(K_PLAYBACK_SETTINGS, setAutoPlay),
     loopSingle,
-    setLoopSingle,
+    setLoopSingle: explicitSetter(K_PLAYBACK_SETTINGS, setLoopSingle),
     quality,
-    setQuality,
+    setQuality: explicitSetter(K_PLAYBACK_SETTINGS, setQuality),
     speed,
-    setSpeed,
+    setSpeed: explicitSetter(K_PLAYBACK_SETTINGS, setSpeed),
     subtitlesOn,
-    setSubtitlesOn,
+    setSubtitlesOn: explicitSetter(K_PLAYBACK_SETTINGS, setSubtitlesOn),
     subtitleUrl,
-    setSubtitleUrl,
+    setSubtitleUrl: explicitSetter(K_SUBTITLE_URL, setSubtitleUrl),
     recentSubtitleUrls,
-    setRecentSubtitleUrls,
+    setRecentSubtitleUrls: explicitSetter(K_RECENT_SUBTITLE_URLS, setRecentSubtitleUrls),
     themeMode,
-    setThemeMode,
+    setThemeMode: explicitSetter(K_THEME_MODE, setThemeMode),
     resolvedTheme,
     theme,
     autoSkip,
-    setAutoSkip,
+    setAutoSkip: explicitSetter(K_AUTO_SKIP, setAutoSkip),
     recommendOn,
-    setRecommendOn,
+    setRecommendOn: explicitSetter(K_RECOMMEND_SETTINGS, setRecommendOn),
     adultFilter,
-    setAdultFilter,
+    setAdultFilter: explicitSetter(K_RECOMMEND_SETTINGS, setAdultFilter),
     hideAdultSource,
-    setHideAdultSource,
+    setHideAdultSource: explicitSetter(K_RECOMMEND_SETTINGS, setHideAdultSource),
     adFilter,
-    setAdFilter,
+    setAdFilter: explicitSetter(K_RECOMMEND_SETTINGS, setAdFilter),
     filterRules,
-    setFilterRules,
+    setFilterRules: explicitSetter(K_RECOMMEND_SETTINGS, setFilterRules),
     doubanEndpoint,
-    setDoubanEndpoint,
+    setDoubanEndpoint: explicitSetter(K_DOUBAN_ENDPOINT, setDoubanEndpoint),
     doubanDisplayType,
-    setDoubanDisplayType,
+    setDoubanDisplayType: explicitSetter(K_DOUBAN_DISPLAY_TYPE, setDoubanDisplayType),
     doubanMovieTags,
-    setDoubanMovieTags,
+    setDoubanMovieTags: explicitSetter(K_DOUBAN_MOVIE_TAGS, setDoubanMovieTags),
     doubanTvTags,
-    setDoubanTvTags,
+    setDoubanTvTags: explicitSetter(K_DOUBAN_TV_TAGS, setDoubanTvTags),
     networkProxy,
-    setNetworkProxy,
+    setNetworkProxy: setNetworkProxyUser,
     lockHash,
-    setLockHash,
+    setLockHash: explicitSetter(K_ACCESS_LOCK, setLockHash),
     requireUnlock,
     qosEnabled,
-    setQosEnabled,
+    setQosEnabled: explicitSetter(K_QOS_ENABLED, setQosEnabled),
     qosStats,
-    setQosStats,
+    setQosStats: explicitSetter(K_QOS_STATS, setQosStats),
     tvboxSubs,
-    setTvboxSubs,
+    setTvboxSubs: explicitSetter(K_TVBOX_SUBS, setTvboxSubs),
     langSetting,
-    setLangSetting,
+    setLangSetting: explicitSetter(LANG_STORAGE_KEY, setLangSetting),
     openCmsDetail,
     playItemWithDetail,
     playLiveChannel,
@@ -2634,9 +2812,10 @@ function AppContent() {
     noticeList.push({ item: h, title: t("homeContinue"), body: displayTimeLeft(lang, h.timeLeft || ""), key: noticeKey(h) });
   }
   const markNoticeRead = (keys: string[]) => {
+    markPersistExplicit("luna-notice-read");
     const ids = [...new Set([...noticeReadIds, ...keys])].slice(-50);
     setNoticeReadIds(ids);
-    void safeSet("luna-notice-read", JSON.stringify(ids));
+    guardedSafeSet("luna-notice-read", JSON.stringify(ids));
   };
 
   // 追剧候选池：历史 + 导入影片 + 最新 + 搜索 + 分类 + 豆瓣（按 id 去重）
@@ -2675,6 +2854,9 @@ function AppContent() {
 
   // 恢复出厂：内存状态全部回默认（存储清理由 DataPage 先行执行，声明回到未接受）
   const handleFactoryReset = useCallback(() => {
+    // 恢复出厂是显式清除：解除全部水合守卫，默认空值允许落盘
+    hydrationFailedKeysRef.current.clear();
+    hydrationExplicitKeysRef.current.clear();
     setVideoSources([]);
     setLiveSources([]);
     setLiveChannels({});
@@ -2704,7 +2886,8 @@ function AppContent() {
     setDoubanMovieTags(DEFAULT_DOUBAN_MOVIE_TAGS);
     setDoubanTvTags(DEFAULT_DOUBAN_TV_TAGS);
     setDoubanTag(DEFAULT_DOUBAN_MOVIE_TAGS[0]);
-    setNetworkProxy({ general: "", hls: "", auth: false });
+    proxyDirtyRef.current = true;
+    setNetworkProxy({ general: "", hls: "", auth: false, ts: nextProxyTs() });
     setLockHash(null);
     setQosEnabled(false);
     setQosStats(QOS_ZERO);
@@ -2712,6 +2895,7 @@ function AppContent() {
     setLiveRecent([]);
     setTvboxSubs([]);
     setDisclaimerAccepted(false);
+    setNoticeReadIds([]);
     setProfilePage(null);
     setActiveDetailItem(null);
     setActivePlayerItem(null);
@@ -2913,6 +3097,8 @@ function AppContent() {
         <DetailPage
           item={activeDetailItem}
           loading={detailLoadingId === activeDetailItem.id}
+          failed={detailFailedId === activeDetailItem.id}
+          onRetryDetail={() => openCmsDetail(activeDetailItem)}
           lang={lang}
           t={t}
           tf={tf}
@@ -2947,8 +3133,8 @@ function AppContent() {
           t={t}
           tf={tf}
           prefs={{ autoPlay, loopSingle, quality, speed, subtitles: subtitlesOn, subtitleUrl }}
-          setQuality={setQuality}
-          setSpeed={setSpeed}
+          setQuality={explicitSetter(K_PLAYBACK_SETTINGS, setQuality)}
+          setSpeed={explicitSetter(K_PLAYBACK_SETTINGS, setSpeed)}
           videoSources={videoSources}
           adultFilter={adultFilter}
           hideAdultSource={hideAdultSource}
@@ -2975,7 +3161,7 @@ function AppContent() {
           onGestureHintShown={() => {
             setGestureHintCount((c) => {
               const next = c + 1;
-              void safeSet(K_GESTURE_HINT_COUNT, String(next));
+              guardedSafeSet(K_GESTURE_HINT_COUNT, String(next));
               return next;
             });
           }}
