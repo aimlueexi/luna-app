@@ -10,7 +10,12 @@
       "bundleIdentifier": "com.luna.streaming"
     },
     "android": {
-      "package": "com.luna.streaming"
+      "package": "com.luna.streaming",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-foreground.png",
+        "monochromeImage": "./assets/adaptive-monochrome.png",
+        "backgroundColor": "#0B0F2A"
+      }
     },
     "plugins": [
       "expo-video",
@@ -21,6 +26,7 @@
         "projectId": "83212f47-41cc-41c0-aae1-40c3b911ca44"
       }
     },
-    "owner": "aimlueexis-team"
+    "owner": "aimlueexis-team",
+    "icon": "./assets/luna-app-icon.png"
   }
 }
