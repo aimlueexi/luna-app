@@ -183,10 +183,10 @@ afterEach(async () => {
   await act(async () => { cleanup(); });
 });
 
-describe("1 超时分级：搜索/详情 8 秒、列表 10 秒，慢源仍成功", () => {
-  it("1a 搜索慢源 5 秒响应仍出结果（旧 3 秒 abort 全失败）", async () => {
+describe("1 超时分级：搜索单请求 5 秒（B方案）、详情 8 秒、列表 10 秒，慢源仍成功", () => {
+  it("1a 搜索慢源 4.6 秒响应仍出结果（B方案单请求超时 5 秒内）", async () => {
     fetchRule = (u, init) => {
-      if (u.includes("wd=")) return delayedRes(5000, { list: [vod(11, "长征慢源片")] }, init);
+      if (u.includes("wd=")) return delayedRes(4600, { list: [vod(11, "长征慢源片")] }, init);
       return homeRule([vod(901, "首页片")])(u);
     };
     const u = await render(<App />);

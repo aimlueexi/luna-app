@@ -130,13 +130,25 @@ let searchDebounceMs = 500;
 export const __setSearchDebounceMsForTest = (ms: number) => {
   searchDebounceMs = ms;
 };
-let searchDeadlineMs = 15000;
-let doubanDeadlineMs = 12000;
-export const __setSearchDeadlineMsForTest = (ms: number | null) => { searchDeadlineMs = ms ?? 15000; };
-export const __setDoubanDeadlineMsForTest = (ms: number | null) => { doubanDeadlineMs = ms ?? 12000; };
+let searchDeadlineMs = 10000;
+let doubanDeadlineMs = 8000;
+let categoryDeadlineMs = 8000;
+export const __setSearchDeadlineMsForTest = (ms: number | null) => { searchDeadlineMs = ms ?? 10000; };
+export const __setDoubanDeadlineMsForTest = (ms: number | null) => { doubanDeadlineMs = ms ?? 8000; };
+export const __setCategoryDeadlineMsForTest = (ms: number | null) => { categoryDeadlineMs = ms ?? 8000; };
+export const __getSearchDeadlineMsForTest = () => searchDeadlineMs;
+export const __getDoubanDeadlineMsForTest = () => doubanDeadlineMs;
+export const __getCategoryDeadlineMsForTest = () => categoryDeadlineMs;
 type SourceHealth = { fails: number; lastMs?: number; lastFailAt?: number; lastOkAt?: number; unsupportedSearch?: boolean };
 const healthDecayed = (h?: SourceHealth): SourceHealth | undefined =>
   h && h.lastFailAt && Date.now() - h.lastFailAt > 24 * 3600 * 1000 ? { ...h, fails: 0, unsupportedSearch: false } : h;
+// 熔断（B方案）：连续失败>=2 且在冷却期内跳过不发请求；冷却分钟级指数退避
+// （2 分钟起、每次翻倍、上限 30 分钟），到期半开探活，成功清零、失败续熔断
+const circuitCooldownMs = (fails: number) => Math.min(30 * 60 * 1000, 2 * 60 * 1000 * Math.pow(2, Math.max(0, fails - 2)));
+const isCircuitOpen = (h?: SourceHealth): boolean => {
+  const d = healthDecayed(h);
+  return !!(d && d.fails >= 2 && d.lastFailAt && Date.now() - d.lastFailAt < circuitCooldownMs(d.fails));
+};
 
 // 分类签（2026-12-12 Lu 确认）：「全部」+ 当前源站分类表原样，不设固定父签、
 // 不做别名/关键词/父子展开；点签只按该分类自身 type_id 查询。
@@ -279,8 +291,8 @@ function AppContent() {
     setSourceSwitching(false);
   }, []);
   // 回落搜索复用结果带时间戳+源池指纹，过期/源池变化丢弃重查
-  // 源健康记忆（落盘持久化）：失败>=2 沉底、成功按耗时升序，只降权不跳过；
-  // 明确不支持搜索才跳过。落盘防抖合并，避免每请求全量写 AsyncStorage
+  // 源健康记忆（落盘持久化）：失败>=2 熔断跳过（冷却+半开探活）、成功清零；
+  // 明确不支持搜索恒跳过。落盘防抖合并，避免每请求全量写 AsyncStorage
   const sourceHealthRef = useRef(new Map<string, SourceHealth>());
   const healthPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const persistHealth = useCallback(() => {
@@ -298,9 +310,19 @@ function AppContent() {
   }, []);
   const recordHealthOk = useCallback((api: string, ms: number) => {
     const h = sourceHealthRef.current.get(api);
-    sourceHealthRef.current.set(api, { ...h, fails: 0, lastMs: ms, lastOkAt: Date.now(), unsupportedSearch: false });
+    sourceHealthRef.current.set(api, { ...h, fails: 0, lastMs: ms > 0 ? ms : h?.lastMs, lastOkAt: Date.now(), unsupportedSearch: false });
     persistHealth();
   }, [persistHealth]);
+  // 代理/网络层失败不计熔断：连接失败、代理 502/503/504、排队超时多为
+  // 公开代理或本机网络抖动，批量误杀会清空源池；源自身 HTTP 4xx/非 JSON 才计
+  const isProxyNetworkError = useCallback((e: any): boolean => {
+    if (!e) return false;
+    if (e.name === "QueueTimeoutError") return true;
+    const msg = String(e.message || e);
+    if (/network|failed to fetch|connection|econn|enotfound|etimedout/i.test(msg)) return true;
+    const m = msg.match(/HTTP\s*(\d+)/);
+    return !!m && [502, 503, 504].includes(Number(m[1]));
+  }, []);
   const recordHealthFail = useCallback((api: string, unsupported = false) => {
     const h = healthDecayed(sourceHealthRef.current.get(api));
     sourceHealthRef.current.set(api, { ...h, fails: (h?.fails || 0) + 1, lastFailAt: Date.now(), ...(unsupported ? { unsupportedSearch: true } : {}) });
@@ -315,7 +337,27 @@ function AppContent() {
     if (da !== db) return da - db;
     return (ha?.lastMs ?? 1500) - (hb?.lastMs ?? 1500);
   }), []);
-  const preloadedSearchRef = useRef<{ query: string; settled: PromiseSettledResult<any[]>[]; at: number; poolKey: string; unchecked?: number } | null>(null);
+  // 源池分区：不支持搜索恒跳过；熔断源跳过（force 时强制包含，如继续查找）；
+  // 全池熔断时半开探活默认源 1 个，禁止 0 结果死胡同
+  const partitionSearchPool = useCallback((pool: VideoSource[], forceCircuit = false) => {
+    const unsupported = pool.filter((x) => healthDecayed(sourceHealthRef.current.get(x.api))?.unsupportedSearch);
+    const rest = pool.filter((x) => !unsupported.includes(x));
+    const circuitSkipped = forceCircuit ? [] : rest.filter((x) => isCircuitOpen(sourceHealthRef.current.get(x.api)));
+    let ordered = sortByHealth(rest.filter((x) => !circuitSkipped.includes(x)));
+    let skippedCircuit = circuitSkipped;
+    if (ordered.length === 0 && circuitSkipped.length > 0) {
+      const probe = circuitSkipped.find((x) => x.isDefault) || sortByHealth(circuitSkipped)[0];
+      ordered = [probe];
+      skippedCircuit = circuitSkipped.filter((x) => x !== probe);
+    }
+    if (forceCircuit) {
+      // 继续查找：被熔断源排最前，确保进并发槽不被慢源挤出封顶
+      const circuitFirst = rest.filter((x) => isCircuitOpen(sourceHealthRef.current.get(x.api)));
+      ordered = [...circuitFirst, ...ordered.filter((x) => !circuitFirst.includes(x))];
+    }
+    return { ordered, skipped: [...unsupported, ...skippedCircuit], skippedCircuit, skippedUnsupported: unsupported };
+  }, [sortByHealth]);
+  const preloadedSearchRef = useRef<{ query: string; settled: PromiseSettledResult<any[]>[]; at: number; poolKey: string; unchecked?: number; uncheckedSources?: VideoSource[] } | null>(null);
   const searchSettledRef = useRef<PromiseSettledResult<any[]>[]>([]);
   const searchCtrlRef = useRef<AbortController | null>(null);
   const posterBackfillTriedRef = useRef<Set<string>>(new Set());
@@ -440,12 +482,7 @@ function AppContent() {
         seenApi.add(k);
         return true;
       });
-        const continueOnly = searchContinueRef.current;
-    searchContinueRef.current = false;
-    const basePool = continueOnly && searchUncheckedRef.current.length > 0 ? searchUncheckedRef.current : pool;
-    const skipped = basePool.filter((x) => healthDecayed(sourceHealthRef.current.get(x.api))?.unsupportedSearch);
-    const ordered = sortByHealth(basePool.filter((x) => !healthDecayed(sourceHealthRef.current.get(x.api))?.unsupportedSearch));
-    setSearchSkipped(skipped.length);
+        const { ordered, skipped, skippedCircuit } = partitionSearchPool(pool);
         if (ordered.length === 0) {
           setSearchQuery(item.title);
           setSearchAutoFocus(false);
@@ -458,10 +495,12 @@ function AppContent() {
         doubanOpeningRef.current = true;
         setDoubanOpening(true);
         (async () => {
-          // 并发 4 先到先得：精确/规范化精确命中立即直达详情，不等慢源；
+          // 并发 6 先到先得：精确/规范化精确命中立即直达详情，不等慢源；
           // 包含候选收集后按源优先级+标题长度差排序（年份不一致排除），全部查完才用。
-          // 单源超时 8 秒；代次被导航作废后迟到结果全部丢弃。
+          // 单源超时 5 秒；代次被导航作废后迟到结果全部丢弃。
           const settled: PromiseSettledResult<any[]>[] = [];
+          const pendingFails: string[] = [];
+          let roundOk = 0;
           const contains: Array<{ hit: any; src: VideoSource; srcIdx: number; lenDiff: number }> = [];
           let done = false;
           let cursor = 0;
@@ -489,6 +528,7 @@ function AppContent() {
                 );
                 if (String(d?.msg || "").includes("不支持搜索")) { recordHealthFail(src.api, true); continue; }
                 recordHealthOk(src.api, Date.now() - t0);
+                roundOk += 1;
                 if (!isCurrent() || done) return;
                 const list = Array.isArray(d?.list) ? d.list : [];
                 settled.push({
@@ -523,12 +563,14 @@ function AppContent() {
                 }
               } catch (e: any) {
                 if (ctrl?.signal.aborted || e?.name === "AbortError") return;
-                recordHealthFail(src.api);
+                if (!isProxyNetworkError(e)) pendingFails.push(src.api);
                 if (isCurrent() && !done) settled.push({ status: "rejected", reason: e });
               }
             }
           };
-          await Promise.all(Array.from({ length: Math.min(4, ordered.length) }, () => worker()));
+          await Promise.all(Array.from({ length: Math.min(6, ordered.length) }, () => worker()));
+          // 全轮无一成功多为代理/网络故障，不批量熔断；有成功才落失败账
+          if (roundOk > 0) pendingFails.forEach((api) => recordHealthFail(api));
           if (deadlineTimer) clearTimeout(deadlineTimer);
           if (done || !isCurrent()) return;
           finish();
@@ -538,7 +580,7 @@ function AppContent() {
             openCmsDetail(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""));
             return;
           }
-          preloadedSearchRef.current = { query: item.title, settled, at: Date.now(), poolKey, unchecked: Math.max(0, ordered.length - settled.length) };
+          preloadedSearchRef.current = { query: item.title, settled, at: Date.now(), poolKey, unchecked: Math.max(0, ordered.length - settled.length) + skipped.length, uncheckedSources: skippedCircuit };
           setSearchQuery(item.title);
           setSearchAutoFocus(false);
           setShowSearch(true);
@@ -549,7 +591,7 @@ function AppContent() {
       openCmsDetail(item);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [videoSources, adultFilter, hideAdultSource, invalidateDoubanMatch],
+    [videoSources, adultFilter, hideAdultSource, invalidateDoubanMatch, partitionSearchPool],
   );
 
   // CMS 影片：先开详情页，再异步取详情（集数/播放地址）回填；无 cmsSourceApi 的历史/导入条目直接用本地数据开详情
@@ -1170,6 +1212,7 @@ function AppContent() {
         if (cancelled) return;
         freshResolved = true;
         if (r.items.length > 0) {
+          if (r.source) recordHealthOk(r.source.api, 0);
           setSourceLatest(r.items);
           latestCacheRef.current = r.items;
           setLatestFailures([]);
@@ -1196,7 +1239,7 @@ function AppContent() {
     return () => {
       cancelled = true;
     };
-  }, [ready, videoSources, adultFilter, hideAdultSource, showToast, tf, latestRetryNonce, persistCmsClasses]);
+  }, [ready, videoSources, adultFilter, hideAdultSource, showToast, tf, latestRetryNonce, persistCmsClasses, recordHealthOk]);
 
   // 相关推荐：同源最新里排除当前项，同类优先，前 6（详情与播放器共用逻辑）
   const relatedFor = useCallback(
@@ -1284,6 +1327,17 @@ function AppContent() {
   const [categoryFetching, setCategoryFetching] = useState(false);
   const categoryReqKeyRef = useRef("");
   const categoryCacheRef = useRef<Record<string, any>>({});
+  // 分类缓存统一写入：40 条上限按 savedAt 淘汰最旧（竞速/全部/兜底共用，防无限增长）
+  const writeCategoryCache = useCallback((key: string, list: any[], pagecount: number, meta: any) => {
+    categoryCacheRef.current[key] = { list, pagecount, savedAt: Date.now(), meta };
+    const entries = Object.entries(categoryCacheRef.current);
+    if (entries.length > 40) {
+      entries.sort((a: any, b: any) => (a[1]?.savedAt || 0) - (b[1]?.savedAt || 0))
+        .slice(0, entries.length - 40)
+        .forEach(([k]) => delete categoryCacheRef.current[k]);
+    }
+    void safeSet(K_CATEGORY_CACHE, JSON.stringify(categoryCacheRef.current));
+  }, []);
   const categoryLoadingMoreRef = useRef(false);
 
   const categorySource = useCallback(
@@ -1454,7 +1508,110 @@ function AppContent() {
     setCategoryFetching(true);
     const deadline = Date.now() + 20000;
     let sawEmpty = false;
+    let raceCtrl: AbortController | null = null;
     void (async () => {
+      // B方案分类竞速：具体签并行竞速 3 个健康源同名分类（各按本源 type_id，
+      // 绝不跨源复用），最快非空胜出、空不胜出、输家 abort 且迟到不覆盖；
+      // 总封顶 categoryDeadlineMs（默认 8 秒）出失败态+重试
+      if (selectedCategory !== "全部") {
+        const curName = String(effectiveClasses.find((c: any) => `t:${String(c.type_id)}` === selectedCategory)?.type_name || "").trim();
+        const racePool = categoryPool(src).filter((x) => x.id === src.id || !isCircuitOpen(sourceHealthRef.current.get(x.api)));
+        const candidates = [src, ...sortByHealth(racePool.filter((x) => x.id !== src.id))].slice(0, 3);
+        const raceDeadline = Date.now() + categoryDeadlineMs;
+        raceCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const ctrl = raceCtrl;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), categoryDeadlineMs) : null;
+        let won = false;
+        let sawRaceEmpty = false;
+        let sawRaceFail = false;
+        let emptyCount = 0;
+        const noSameName: Array<{ cand: VideoSource; cls: any[] }> = [];
+        const attempt = async (cand: VideoSource): Promise<void> => {
+          try {
+            let typeId = cand.id === src.id ? selectedCategory.slice(2) : "";
+            let cls: any[] = [];
+            if (!typeId) {
+              const remain0 = raceDeadline - Date.now();
+              if (remain0 <= 0) return;
+              const ld = await fetchJsonViaProxy(`${cand.api.replace(/\/+$/, "")}/?ac=list`, "", "", Math.min(TIMEOUT_LIST, remain0), ctrl?.signal);
+              cls = sanitizeCmsClasses(ld?.class);
+              const visible = visibleCmsClasses(cls, adultFilter, hideAdultSource);
+              const same = curName ? visible.find((c: any) => String(c.type_name || "").trim() === curName) : null;
+              if (!same) { sawRaceEmpty = true; noSameName.push({ cand, cls }); return; }
+              typeId = String(same.type_id);
+            }
+            if (won || cancelled) return;
+            const remain = raceDeadline - Date.now();
+            if (remain <= 0) return;
+            const d = await fetchCategoryPage(cand, `t:${typeId}`, 1, Math.min(TIMEOUT_LIST, remain), ctrl?.signal);
+            if (won || cancelled) return;
+            const list = Array.isArray(d?.list) ? d.list : [];
+            if (list.length === 0) { sawRaceEmpty = true; emptyCount += 1; return; }
+            won = true;
+            ctrl?.abort();
+            const winKey = `${cand.api}|t:${typeId}`;
+            writeCategoryCache(winKey, list, categoryPageCountOf(d, list, 1), { adultFilter, hideAdultSource, proxy: networkProxy.general });
+            recordHealthOk(cand.api, 0);
+            categoryReqKeyRef.current = `${cand.api}|t:${typeId}|${categoryRetryNonce}|${adultFilter ? 1 : 0}${hideAdultSource ? 1 : 0}|${networkProxy.general}`;
+            if (cand.id !== src.id) categoryFallbackApiRef.current = cand.api;
+            setCategoryItems(list.map((v: any) => mapCmsVod(v, cand.name, cand.api, cand.detailUrl || "")));
+            setCategoryPageCount(categoryPageCountOf(d, list, 1));
+            setCategoryState("ok");
+            if (cls.length > 0) {
+              setCmsClasses(cls);
+              setCmsClassesApi(cand.api);
+              persistCmsClasses(cand.api, cls);
+              setClassesFetchState("ok");
+            }
+            if (cand.id !== src.id) {
+              setActiveDataSourceId(cand.id);
+              setSelectedCategory(`t:${typeId}`);
+              showToast(tf("catSrcSwitched", { v0: cand.name }));
+            }
+          } catch (e: any) {
+            // abort/封顶/单源失败不记健康失败，竞速继续等其余源；
+            // 非 abort 失败标记，防全失败被空列表冒充假空态
+            if (!ctrl?.signal.aborted && e?.name !== "AbortError") sawRaceFail = true;
+          }
+        };
+        await Promise.all(candidates.map((cand) => attempt(cand)));
+        // 竞速无胜出且有源无同名签：回落该源「全部」并换其分类表（方案A③）
+        if (!won && !cancelled) {
+          for (const { cand, cls } of noSameName) {
+            const remain = raceDeadline - Date.now();
+            if (remain <= 0) break;
+            try {
+              const d = await fetchCategoryPage(cand, "全部", 1, Math.min(TIMEOUT_LIST, remain), ctrl?.signal);
+              if (cancelled) break;
+              const list = Array.isArray(d?.list) ? d.list : [];
+              if (list.length === 0) continue;
+              won = true;
+              categoryReqKeyRef.current = `${cand.api}|全部|${categoryRetryNonce}|${adultFilter ? 1 : 0}${hideAdultSource ? 1 : 0}|${networkProxy.general}`;
+              categoryFallbackApiRef.current = cand.api;
+              setCategoryItems(list.map((v: any) => mapCmsVod(v, cand.name, cand.api, cand.detailUrl || "")));
+              setCategoryPageCount(categoryPageCountOf(d, list, 1));
+              setCategoryState("ok");
+              if (cls.length > 0) {
+                setCmsClasses(cls);
+                setCmsClassesApi(cand.api);
+                persistCmsClasses(cand.api, cls);
+                setClassesFetchState("ok");
+              }
+              setActiveDataSourceId(cand.id);
+              setSelectedCategory("全部");
+              showToast(tf("catSrcSwitched", { v0: cand.name }));
+              break;
+            } catch { /* 下一无同名源 */ }
+          }
+        }
+        if (timer) clearTimeout(timer);
+        if (!won && !cancelled && !hasFreshCache) {
+          setCategoryItems([]);
+          // 假空态防护：有任一源失败/超时即失败态；全部源确切空/无同名才空态
+          setCategoryState(sawRaceEmpty && !sawRaceFail && noSameName.length + emptyCount >= candidates.length ? "ok" : "fail");
+        }
+        return;
+      }
       try {
         let d: any;
         const t0 = Date.now();
@@ -1466,21 +1623,8 @@ function AppContent() {
         if (cancelled) return;
         const list = Array.isArray(d?.list) ? d.list : [];
         if (list.length > 0) {
-          categoryCacheRef.current[cacheKey] = {
-            list,
-            pagecount: categoryPageCountOf(d, list, 1),
-            savedAt: Date.now(),
-            meta: { adultFilter, hideAdultSource, proxy: networkProxy.general },
-          };
-          // 容量上限：最多保留 40 条，按 savedAt 淘汰最旧，防缓存无限增长
-          const cacheEntries = Object.entries(categoryCacheRef.current);
-          if (cacheEntries.length > 40) {
-            cacheEntries
-              .sort((a: any, b: any) => (a[1]?.savedAt || 0) - (b[1]?.savedAt || 0))
-              .slice(0, cacheEntries.length - 40)
-              .forEach(([k]) => delete categoryCacheRef.current[k]);
-          }
-          void safeSet(K_CATEGORY_CACHE, JSON.stringify(categoryCacheRef.current));
+          writeCategoryCache(cacheKey, list, categoryPageCountOf(d, list, 1), { adultFilter, hideAdultSource, proxy: networkProxy.general });
+          recordHealthOk(src.api, 0);
           setCategoryItems(list.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")));
           setCategoryPageCount(categoryPageCountOf(d, list, 1));
           setCategoryState("ok");
@@ -1511,6 +1655,7 @@ function AppContent() {
           if (cancelled) return;
           const list = Array.isArray(d?.list) ? d.list : [];
           if (list.length === 0) { sawEmpty = true; continue; }
+          recordHealthOk(cand.api, 0);
           // 预置请求键，换源 state 更新触发的 effect 重跑不重发同一请求
           categoryReqKeyRef.current = `${cand.api}|${newCat}|${categoryRetryNonce}|${adultFilter ? 1 : 0}${hideAdultSource ? 1 : 0}|${networkProxy.general}`;
           categoryFallbackApiRef.current = cand.api;
@@ -1539,6 +1684,7 @@ function AppContent() {
     })().finally(() => { settledReq = true; if (!cancelled) setCategoryFetching(false); });
     return () => {
       cancelled = true;
+      raceCtrl?.abort();
       // 未落定就被 deps 变化取消：清键允许下一轮重发，避免守卫误杀首发
       if (!settledReq && categoryReqKeyRef.current === reqKey) categoryReqKeyRef.current = "";
     };
@@ -1579,7 +1725,7 @@ function AppContent() {
   const [searchSourceCount, setSearchSourceCount] = useState(0);
   const [searchAllFailed, setSearchAllFailed] = useState(false);
   const [searchPartial, setSearchPartial] = useState(false);
-  const [searchSkipped, setSearchSkipped] = useState(0);
+  const [searchSkipped, setSearchSkipped] = useState({ circuit: 0, unsupported: 0 });
   const searchUncheckedRef = useRef<VideoSource[]>([]);
   const searchContinueRef = useRef(false);
   const [searchRetryNonce, setSearchRetryNonce] = useState(0);
@@ -1787,6 +1933,7 @@ function AppContent() {
     if (preloaded && preloaded.query.trim() === q && Date.now() - preloaded.at <= 30000 && preloaded.poolKey === poolKey) {
       preloadedSearchRef.current = null;
       setSearchProgress({ done: pool.length, total: pool.length });
+      searchUncheckedRef.current = preloaded.uncheckedSources || [];
       if ((preloaded.unchecked || 0) > 0) setSearchPartial(true);
       else if (preloaded.settled.length > 0 && preloaded.settled.every((r) => r.status === "rejected")) {
         setSearchAllFailed(true);
@@ -1799,21 +1946,28 @@ function AppContent() {
     if (preloaded && preloaded.query.trim() === q) preloadedSearchRef.current = null;
     const continueOnly = searchContinueRef.current;
     searchContinueRef.current = false;
-    const basePool = continueOnly && searchUncheckedRef.current.length > 0 ? searchUncheckedRef.current : pool;
-    const skipped = basePool.filter((x) => healthDecayed(sourceHealthRef.current.get(x.api))?.unsupportedSearch);
-    const ordered = sortByHealth(basePool.filter((x) => !healthDecayed(sourceHealthRef.current.get(x.api))?.unsupportedSearch));
-    setSearchSkipped(skipped.length);
+    // 继续查找只查跳过/未查源；无存量时不重查全池（防豆瓣回落整池重跑）
+    const basePool = continueOnly ? searchUncheckedRef.current : pool;
+    if (continueOnly && basePool.length === 0) {
+      setSearchPartial(false);
+      setSearchLoading(false);
+      return;
+    }
+    const { ordered, skippedCircuit, skippedUnsupported } = partitionSearchPool(basePool, continueOnly);
+    setSearchSkipped({ circuit: skippedCircuit.length, unsupported: skippedUnsupported.length });
     // 防闪：防抖窗口内也算加载中，避免先闪一帧「没有找到匹配结果」再出结果
     setSearchLoading(true);
     setSearchProgress({ done: 0, total: ordered.length });
     const searchTimer = setTimeout(() => {
       setSearchLoading(true);
       setSearchProgress({ done: 0, total: ordered.length });
-      // 限流并发（同时最多 4 个源）+ 渐进出结果：14 源全并行在真机上互相抢带宽、
-      // 多数撞 8 秒超时（与分类父子并行同一病）；哪个源先回来先合并显示，不等全部查完
+      // 限流并发（同时最多 6 个源）+ 渐进出结果：14 源全并行在真机上互相抢带宽；
+      // 哪个源先回来先合并显示，不等全部查完
       const settled: PromiseSettledResult<any[]>[] = continueOnly ? [...searchSettledRef.current] : [];
       const publish = () => { searchSettledRef.current = settled; publishSearchSettled(settled, q, seq); };
       let cursor = 0;
+      const pendingFails: string[] = [];
+      let roundOk = 0;
       const checkedApis = new Set<string>();
       const deadline = Date.now() + searchDeadlineMs;
       const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
@@ -1833,13 +1987,14 @@ function AppContent() {
               settled.push({ status: "fulfilled", value: [] });
             } else {
               recordHealthOk(src.api, Date.now() - t0);
+              roundOk += 1;
               const items = (Array.isArray(d?.list) ? d.list : []).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
               settled.push({ status: "fulfilled", value: items });
             }
             checkedApis.add(src.api);
           } catch (e: any) {
             if (ctrl?.signal.aborted || e?.name === "AbortError") return;
-            recordHealthFail(src.api);
+            if (!isProxyNetworkError(e)) pendingFails.push(src.api);
             checkedApis.add(src.api);
             settled.push({ status: "rejected", reason: e });
           }
@@ -1849,13 +2004,15 @@ function AppContent() {
           }
         }
       };
-      Promise.all(Array.from({ length: Math.min(4, ordered.length) }, () => worker()))
+      Promise.all(Array.from({ length: Math.min(6, ordered.length) }, () => worker()))
         .then(() => {
           if (deadlineTimer) clearTimeout(deadlineTimer);
+          // 全轮无成功多为代理/网络故障，不批量熔断；有成功才落失败账
+          if (roundOk > 0) pendingFails.forEach((api) => recordHealthFail(api));
           if (seq !== searchSeqRef.current) return;
           const unchecked = ordered.filter((x) => !checkedApis.has(x.api));
-          searchUncheckedRef.current = unchecked;
-          if (unchecked.length > 0) setSearchPartial(true);
+          searchUncheckedRef.current = [...unchecked, ...skippedCircuit];
+          if (unchecked.length > 0 || skippedCircuit.length > 0) setSearchPartial(true);
           else if (settled.length > 0 && settled.every((r) => r.status === "rejected")) {
             setSearchAllFailed(true);
             showToast(t("searchFailed"));
@@ -1871,7 +2028,7 @@ function AppContent() {
         });
     }, searchDebounceMs);
     return () => { clearTimeout(searchTimer); searchCtrlRef.current?.abort(); };
-  }, [searchQuery, filledQuery, videoSources, adultFilter, hideAdultSource, searchRetryNonce, showToast, t, publishSearchSettled]);
+  }, [searchQuery, filledQuery, videoSources, adultFilter, hideAdultSource, searchRetryNonce, showToast, t, publishSearchSettled, partitionSearchPool]);
 
   // 搜索页本地结果：已在本地的数据（观看历史 + 最新上映）里按标题匹配（对齐参考版口径，不含追剧池），
   // 与源站结果按 id 去重后单独成行展示
@@ -2288,7 +2445,8 @@ function AppContent() {
           </View>
         ) : null}
 
-        {searchSkipped > 0 ? <Text style={styles.searchLoading}>{tf("searchSkippedUnsupported", { v0: searchSkipped })}</Text> : null}
+        {searchSkipped.circuit > 0 ? <Text style={styles.searchLoading}>{tf("searchSkippedCircuit", { v0: searchSkipped.circuit })}</Text> : null}
+        {searchSkipped.unsupported > 0 ? <Text style={styles.searchLoading}>{tf("searchSkippedUnsupported", { v0: searchSkipped.unsupported })}</Text> : null}
         {searchPartial ? (
           <View>
             <Text style={styles.searchLoading}>{t("searchPartial")}</Text>
@@ -2298,8 +2456,8 @@ function AppContent() {
           </View>
         ) : null}
         {total === 0 ? (
-          searchLoading ? (
-            loadingLine
+          searchLoading || searchPartial ? (
+            searchLoading ? loadingLine : null
           ) : (
             <View style={styles.searchEmpty}>
               <View style={styles.searchEmptyMark}>

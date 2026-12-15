@@ -312,7 +312,7 @@ describe("异常场景：分类签按源站原样（2026-12-12 新基线：只�
   ];
   const mk = (id: number, name: string) => ({ ...listItem, vod_id: id, vod_name: name });
 
-  it("10.1 点电影片只请求 t=20，不展开子分类", async () => {
+  it("10.1 点电影片竞速源各只请求自身 t=20，不展开子分类（B方案竞速≤3源）", async () => {
     const requested: string[] = [];
     fetchRule = (u) => {
       if (u.includes("ac=videolist") && u.includes("t=")) {
@@ -332,8 +332,12 @@ describe("异常场景：分类签按源站原样（2026-12-12 新基线：只�
     await waitFor(() => utils.getByLabelText("电影片"));
     await fireEvent.press(utils.getByLabelText("电影片"));
     await waitFor(() => utils.getByText("父类片0"), { timeout: 6000 });
-    expect(requested).toHaveLength(1);
-    expect(requested[0]).toContain("t=20");
+    expect(requested.length).toBeGreaterThanOrEqual(1);
+    expect(requested.length).toBeLessThanOrEqual(3);
+    for (const r of requested) {
+      expect(r).toContain("t=20");
+      expect(r).not.toMatch(/t=(21|22|28)(&|$)/);
+    }
     expect(utils.getAllByText("父类片0")).toHaveLength(1);
   });
 
@@ -389,7 +393,7 @@ describe("异常场景：豆瓣点按直达详情 / 搜索限流", () => {
     await waitFor(() => utils.getByDisplayValue("豆瓣热片一"), { timeout: 6000 });
   });
 
-  it("11.3 搜索并发不超过 4 个源", async () => {
+  it("11.3 搜索并发不超过 6 个源（B方案）", async () => {
     await setSources(
       Array.from({ length: 8 }, (_, i) => ({ id: `s${i}`, name: `源${i}`, api: `https://cms-${i}.example.com/api`, enabled: true, isDefault: i === 0 })),
     );
@@ -413,8 +417,8 @@ describe("异常场景：豆瓣点按直达详情 / 搜索限流", () => {
     const input = await waitFor(() => utils.getByPlaceholderText("搜索片名、演员或热播剧..."), { timeout: 6000 });
     await fireEvent.changeText(input, "并发片");
     await waitFor(() => expect(utils.getAllByText("并发片").length).toBeGreaterThan(0), { timeout: 8000 });
-    expect(maxInflight).toBeLessThanOrEqual(4);
-    expect(maxInflight).toBeGreaterThan(1);
+    expect(maxInflight).toBeLessThanOrEqual(6);
+    expect(maxInflight).toBeGreaterThan(4);
   });
 });
 

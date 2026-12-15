@@ -207,13 +207,13 @@ export function getGeneralProxyBase(): string {
 export function getHlsProxyBase(): string {
   return currentHlsProxy;
 }
-// 超时分级（真机实测：暴风单请求约 3 秒、真机网络+大响应解析更慢，3 秒误杀整链）：
-// 搜索/详情单请求 8 秒，列表（最新/分类）单请求 10 秒；总 deadline 不得砍回旧值。
-export const TIMEOUT_SEARCH = 8000;
+// 超时分级（B方案 2026-12-15：搜索单请求 5 秒快速失败死源，健康熔断跳过
+// 避免误杀慢而可用源；详情 8 秒、列表 10 秒不变）
+export const TIMEOUT_SEARCH = 5000;
 export const TIMEOUT_DETAIL = 8000;
 export const TIMEOUT_LIST = 10000;
-export const TIMEOUT_CMS = TIMEOUT_SEARCH;
-// 请求超时：第三方源站挂死时 8 秒 abort，避免列表无限 loading；离线时快速失败
+export const TIMEOUT_CMS = TIMEOUT_DETAIL; // CMS 通用（豆瓣/测速）8 秒，不随搜索 5 秒收紧
+// 请求超时：第三方源站挂死时按 ms abort，避免列表无限 loading；离线时快速失败
 export async function fetchWithTimeout(url: string, init?: any, ms = 8000): Promise<any> {
   if (typeof fetch !== "function") throw new Error("fetch 不可用");
   if (typeof AbortController === "undefined") return fetch(url, init);
@@ -230,8 +230,54 @@ export async function fetchWithTimeout(url: string, init?: any, ms = 8000): Prom
     ext?.removeEventListener?.("abort", onAbort);
   }
 }
+// 全局请求预算：所有经代理/直连 JSON 请求共享信号量上限 8，防搜索+分类+
+// 首页竞速叠加压垮公开代理；排队中被 abort 直接拒绝不占槽
+const FETCH_CONCURRENCY_LIMIT = 8;
+let fetchActive = 0;
+const fetchWaiters: Array<() => void> = [];
+// 槽位转移语义：release 时直接把槽位交给队首等待者（active 不减），
+// 防新请求在等待者恢复前抢槽导致超限竞态；排队时长计入 timeoutMs 预算，
+// 无 signal 的请求排队也有上限（预算耗尽抛 QueueTimeout，不占槽）
+async function acquireFetchSlot(signal: any, budgetMs: number): Promise<number> {
+  if (signal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+  if (fetchActive < FETCH_CONCURRENCY_LIMIT && fetchWaiters.length === 0) { fetchActive += 1; return budgetMs; }
+  const t0 = Date.now();
+  await new Promise<void>((resolve, reject) => {
+    let timer: any = null;
+    const cleanup = () => { if (timer) clearTimeout(timer); signal?.removeEventListener?.("abort", onAbort); };
+    const onAbort = () => {
+      const i = fetchWaiters.indexOf(waiter);
+      if (i >= 0) fetchWaiters.splice(i, 1);
+      cleanup();
+      reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+    };
+    const waiter = () => { cleanup(); resolve(); };
+    fetchWaiters.push(waiter);
+    signal?.addEventListener?.("abort", onAbort);
+    timer = setTimeout(() => {
+      const i = fetchWaiters.indexOf(waiter);
+      if (i >= 0) fetchWaiters.splice(i, 1);
+      cleanup();
+      reject(Object.assign(new Error("queue timeout"), { name: "QueueTimeoutError" }));
+    }, Math.max(1, budgetMs));
+  });
+  return Math.max(1, budgetMs - (Date.now() - t0));
+}
+function releaseFetchSlot() {
+  const next = fetchWaiters.shift();
+  if (next) { next(); return; } // 槽位转移，active 不变
+  fetchActive = Math.max(0, fetchActive - 1);
+}
 export async function fetchJson(rawUrl: string, authToken = "", timeoutMs?: number, signal?: any): Promise<any> {
   if (typeof fetch !== "function") throw new Error("fetch 不可用");
+  const remainMs = await acquireFetchSlot(signal, timeoutMs ?? 8000);
+  try {
+    return await fetchJsonInner(rawUrl, authToken, remainMs, signal);
+  } finally {
+    releaseFetchSlot();
+  }
+}
+async function fetchJsonInner(rawUrl: string, authToken = "", timeoutMs?: number, signal?: any): Promise<any> {
   const ms = timeoutMs ?? 8000;
   if (typeof AbortController === "undefined") {
     const res0 = await fetch(rawUrl, authToken ? { headers: { Authorization: "Bearer " + authToken } } : undefined);
