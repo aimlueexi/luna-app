@@ -10,6 +10,7 @@ import { displayTimeLeft, hasWatchlistUpdate, restoreAt, watchlistUpdateEpisode,
 import { PosterImage } from "./PosterCard";
 import type { AppCtx } from "./ctx";
 import type { ThemeTokens } from "./theme";
+import { logFeedback, logFeedbackThrottled } from "./feedbackLog";
 
 type HubTab = "watchlist" | "continue" | "history";
 
@@ -79,7 +80,7 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
     item: VideoItem,
     opts: { subtitle: string; progress: number | null; onRowClick: () => void; showPlay: boolean; highlight?: boolean; resumeEp?: number; onDelete?: () => void; playLabel?: string; finished?: boolean },
   ) => (
-    <Pressable key={item.id} style={styles.row} accessibilityLabel={item.title} onPress={opts.onRowClick}>
+    <Pressable key={item.id} style={styles.row} accessibilityLabel={item.title} onPress={() => { logFeedback(`操作 追剧 ${hubTab === "history" ? "历史" : hubTab === "continue" ? "继续看" : "追剧"} 行点按打开: ${item.title}`); opts.onRowClick(); }}>
       <View style={styles.thumb}>
         <PosterImage
           uri={item.poster}
@@ -116,6 +117,7 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
           accessibilityLabel={t("deleteRecord")}
           onPress={(e) => {
             e.stopPropagation();
+            logFeedback(`操作 追剧 ${hubTab === "history" ? "历史" : "继续看"} 删除记录: ${item.title}`);
             opts.onDelete?.();
           }}
         >
@@ -128,6 +130,7 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
           accessibilityLabel={opts.playLabel || t("resumeBtn")}
           onPress={(e) => {
             e.stopPropagation();
+            logFeedback(`操作 追剧 ${hubTab === "history" ? "历史" : "继续看"} ${opts.playLabel || t("resumeBtn")}续播重播: ${item.title} 第${opts.resumeEp || 1}集`);
             playItemWithDetail(item, opts.resumeEp || 1);
           }}
         >
@@ -145,7 +148,7 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
       <Text style={styles.emptyTitle}>{title}</Text>
       <Text style={styles.emptyDesc}>{desc}</Text>
       {showGoHome ? (
-        <Pressable style={styles.primaryBtn} onPress={goHome}><GradientFill />
+        <Pressable style={styles.primaryBtn} onPress={() => { logFeedback("操作 追剧 空态 去首页回首页点击"); goHome(); }}><GradientFill />
           <Text style={styles.primaryBtnText}>{t("goHome")}</Text>
         </Pressable>
       ) : null}
@@ -178,6 +181,7 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
             accessibilityState={{ selected: hubTab === tb.id }}
             accessibilityLabel={tb.label}
             onPress={() => {
+              logFeedback(`操作 追剧 tab切换: ${tb.label} ${tb.id}`);
               setHubTab(tb.id);
             }}
           >
@@ -190,7 +194,7 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
         <Text style={styles.sectionCount}>{tf("secCount", { v0: sectionCount })}</Text>
       </View>
 
-      <ScrollView style={styles.flex} contentContainerStyle={styles.listContent}>
+      <ScrollView style={styles.flex} contentContainerStyle={styles.listContent} scrollEventThrottle={16} onScroll={(e) => logFeedbackThrottled("hub", `操作 追剧 滚动: ${hubTab} y=${Math.round(e.nativeEvent.contentOffset.y)}`)}>
         {hubTab === "watchlist" ? (
           sortedWatchlistItems.length === 0 ? (
             emptyView("bookmark", t("watchlistEmpty"), t("watchlistEmptyHint"), true)
@@ -202,7 +206,7 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
                   const updEp = updEpOf(item);
                   const hasUpdate = hasWatchlistUpdate(item.id, watchHistory, freshPool);
                   const playable = !!((item as any).cmsSourceApi || item.videoUrl);
-                  const openDetail = () => (playable ? openCmsDetail(item) : showToast(t("unknownTitle")));
+                  const openDetail = () => { logFeedback(`操作 追剧 卡点按打开详情: ${item.title}`); return playable ? openCmsDetail(item) : showToast(t("unknownTitle")); };
                   return (
                     <View key={item.id} style={styles.card}>
                       <Pressable style={styles.cardPoster} accessibilityLabel={item.title} onPress={openDetail}>
@@ -225,9 +229,10 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
                           accessibilityLabel={t("unfollow")}
                           onPress={(e) => {
                             e.stopPropagation();
+                            logFeedback(`操作 追剧 取消追剧移除: ${item.title}`);
                             const idx = myWatchlist.indexOf(item.id);
                             setMyWatchlist((prev) => prev.filter((id) => id !== item.id));
-                            showToast(tf("unfollowedToast", { v0: 1 }), "info", { label: t("undoAction"), onPress: () => setMyWatchlist((prev) => restoreAt(prev, item.id, idx, (x) => x)) });
+                            showToast(tf("unfollowedToast", { v0: 1 }), "info", { label: t("undoAction"), onPress: () => { logFeedback(`操作 追剧 撤销取消追剧 undo: ${item.title}`); setMyWatchlist((prev) => restoreAt(prev, item.id, idx, (x) => x)); } });
                           }}
                         >
                           <Feather name="heart" size={16} color={C.red} fill={C.red} />
@@ -250,7 +255,7 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
                             style={[styles.cardPlay, !playable ? styles.btnDisabled : null]}
                             disabled={!playable}
                             accessibilityLabel={t("resumeBtn")}
-                            onPress={() => playItemWithDetail(item, hist?.currentEpisode || 1)}
+                            onPress={() => { logFeedback(`操作 追剧 卡续播继续播: ${item.title} 第${hist?.currentEpisode || 1}集`); playItemWithDetail(item, hist?.currentEpisode || 1); }}
                           >
                             <GradientFill />
                             <Feather name="play" size={14} color={C.onPurple} />
@@ -281,7 +286,7 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
                 onDelete: () => {
                   const idx = watchHistory.findIndex((x) => x.id === item.id);
                   setWatchHistory((prev) => prev.filter((x) => x.id !== item.id));
-                  showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => setWatchHistory((prev) => restoreAt(prev, item, idx, (x) => x.id)) });
+                  showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => { logFeedback(`操作 追剧 撤销删除记录 undo: ${item.title}`); setWatchHistory((prev) => restoreAt(prev, item, idx, (x) => x.id)); } });
                 },
               }),
             )
@@ -298,11 +303,12 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
                     style={styles.clearBtn}
                     accessibilityLabel={t("clearHistory")}
                     onPress={() => {
-                      if (!confirmClear) { setConfirmClear(true); showToast(t("clearHistoryConfirm")); return; }
+                      if (!confirmClear) { logFeedback("操作 追剧 历史 清空历史 点击待确认"); setConfirmClear(true); showToast(t("clearHistoryConfirm")); return; }
+                      logFeedback(`操作 追剧 历史 清空历史 确认: ${watchHistory.length}条`);
                       const backup = watchHistory;
                       setWatchHistory([]);
                       setConfirmClear(false);
-                      showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => setWatchHistory((prev) => { const seen = new Set(prev.map((x) => x.id)); return [...backup.filter((x) => !seen.has(x.id)), ...prev]; }) });
+                      showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => { logFeedback("操作 追剧 历史 撤销清空历史 undo"); setWatchHistory((prev) => { const seen = new Set(prev.map((x) => x.id)); return [...backup.filter((x) => !seen.has(x.id)), ...prev]; }); } });
                     }}
                   >
                     <Text style={styles.clearText}>{confirmClear ? t("confirmClearHistory") : t("clearHistory")}</Text>
@@ -321,7 +327,7 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
                   onDelete: () => {
                     const idx = watchHistory.findIndex((x) => x.id === item.id);
                     setWatchHistory((prev) => prev.filter((x) => x.id !== item.id));
-                    showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => setWatchHistory((prev) => restoreAt(prev, item, idx, (x) => x.id)) });
+                    showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => { logFeedback(`操作 追剧 撤销删除记录 undo: ${item.title}`); setWatchHistory((prev) => restoreAt(prev, item, idx, (x) => x.id)); } });
                   },
                 }),
               )}

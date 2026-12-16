@@ -14,9 +14,10 @@ import { Sheet } from "./Sheet";
 import { getLockFail, loadLockFail, lockRemainingMs, recordLockFail, resetLockFail } from "./lockFail";
 import type { AppCtx } from "./ctx";
 import { useThemeTokens, type ThemeTokens } from "./theme";
+import { logFeedback, logFeedbackThrottled } from "./feedbackLog";
 
 
-export type ProfilePageId = "playback" | "recommend" | "language" | "liveSource" | "videoSource" | "tvbox" | "lock" | "network" | "data" | "about";
+export type ProfilePageId = "playback" | "recommend" | "language" | "liveSource" | "videoSource" | "tvbox" | "lock" | "network" | "data" | "feedback" | "about";
 
 // 子页外壳：全屏层，固定顶栏（返回 + 标题 + 可选添加钮）+ 独立滚动内容
 export function SubpageShell({
@@ -40,12 +41,12 @@ export function SubpageShell({
   return (
     <View style={styles.subpageLayer}>
       <View style={[styles.subpageHead, { paddingTop: insets.top + 8 }]}>
-        <Pressable style={styles.backBtn} onPress={onBack} accessibilityLabel={backLabel}>
+        <Pressable style={styles.backBtn} onPress={() => { logFeedback(`操作 我的设置子页 返回: ${title}`); onBack(); }} accessibilityLabel={backLabel}>
           <Feather name="arrow-left" size={21} color={C.text} />
         </Pressable>
         <Text style={styles.subpageTitle}>{title}</Text>
         {onAdd ? (
-          <Pressable style={styles.backBtn} onPress={onAdd} accessibilityLabel={addLabel}>
+          <Pressable style={styles.backBtn} onPress={() => { logFeedback(`操作 我的设置子页 添加点击: ${title} ${addLabel || ""}`.trim()); onAdd(); }} accessibilityLabel={addLabel}>
             <Feather name="plus" size={20} color={C.text2} />
           </Pressable>
         ) : (
@@ -53,7 +54,7 @@ export function SubpageShell({
         )}
       </View>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-        <ScrollView style={styles.flex} contentContainerStyle={styles.subpageContent} keyboardShouldPersistTaps="handled">
+        <ScrollView style={styles.flex} contentContainerStyle={styles.subpageContent} keyboardShouldPersistTaps="handled" scrollEventThrottle={16} onScroll={(e) => logFeedbackThrottled(`profile-subpage-${title}`, `操作 我的设置子页 滚动: ${title} y=${Math.round(e.nativeEvent.contentOffset.y)}`)}>
           {children}
         </ScrollView>
       </KeyboardAvoidingView>
@@ -72,7 +73,7 @@ export function SettingSwitch({ label, desc, on, onToggle, disabled }: { label: 
       accessibilityState={{ checked: on, disabled: !!disabled }}
       accessibilityLabel={label}
       onPress={() => {
-        if (!disabled) onToggle();
+        if (!disabled) { onToggle(); logFeedback(`操作 设置开关 ${label}=${!on ? "开" : "关"}`); }
       }}
     >
       <View style={styles.settingRowMain}>
@@ -83,7 +84,7 @@ export function SettingSwitch({ label, desc, on, onToggle, disabled }: { label: 
         value={on}
         disabled={disabled}
         onValueChange={() => {
-          if (!disabled) onToggle();
+          if (!disabled) { onToggle(); logFeedback(`操作 设置开关 ${label}=${!on ? "开" : "关"}`); }
         }}
         trackColor={{ false: C.switchOff, true: C.purple }}
         thumbColor={C.onPurple}
@@ -97,20 +98,22 @@ export function RadioRow({ label, checked, onPress }: { label: string; checked: 
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
   return (
-    <Pressable style={styles.radioRow} accessibilityRole="radio" accessibilityState={{ checked }} accessibilityLabel={label} onPress={onPress}>
+    <Pressable style={styles.radioRow} accessibilityRole="radio" accessibilityState={{ checked }} accessibilityLabel={label} onPress={() => { onPress(); logFeedback(`操作 设置 单选切换选择: ${label}`); }}>
       <Text style={styles.radioLabel}>{label}</Text>
       {checked ? <Feather name="check" size={14} color={C.onPurple} /> : null}
     </Pressable>
   );
 }
 
-const MENU_ICON_COLORS: Record<string, string> = { sliders: "#7A3BFF", star: "#C63BFF", globe: "#00A3CC", radio: "#7A3BFF", film: "#5B21B6", package: "#C63BFF", shield: "#334155", wifi: "#00A3CC", database: "#2563EB", info: "#7A3BFF", key: "#334155", unlock: "#00A3CC", "external-link": "#334155", "refresh-cw": "#00A3CC", "book-open": "#C63BFF" };
+const MENU_ICON_COLORS: Record<string, string> = { sliders: "#7A3BFF", star: "#C63BFF", globe: "#00A3CC", radio: "#7A3BFF", film: "#5B21B6", package: "#C63BFF", shield: "#334155", wifi: "#00A3CC", database: "#2563EB", info: "#7A3BFF", key: "#334155", unlock: "#00A3CC", "external-link": "#334155", "refresh-cw": "#00A3CC", "book-open": "#C63BFF", "help-circle": "#00A3CC" };
 
-function MenuRow({ icon, label, badge, onPress }: { icon: string; label: string; badge?: string; onPress: () => void }) {
+// logPress 默认记通用点击；onPress 内已记专属日志的行（关于页三行）
+// 传 false 去重，避免一次点击落两条
+function MenuRow({ icon, label, badge, onPress, logPress = true }: { icon: string; label: string; badge?: string; onPress: () => void; logPress?: boolean }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
   return (
-    <Pressable style={styles.menuRow} accessibilityLabel={label} onPress={onPress}>
+    <Pressable style={styles.menuRow} accessibilityLabel={label} onPress={() => { if (logPress) logFeedback(`操作 我的设置子页 打开点击: ${label}`); onPress(); }}>
       <View style={[styles.menuIconTile, { backgroundColor: MENU_ICON_COLORS[icon] || "#7A3BFF" }]}>
         <Feather name={icon as any} size={17} color="#fff" />
       </View>
@@ -129,10 +132,10 @@ export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: 
   const langBadge = langSetting === "system" ? t("langFollowSystem") : langSetting === "zh-CN" ? t("langZhCN") : langSetting === "zh-TW" ? t("langZhTW") : t("langEn");
   const networkBadge = networkProxy.general ? (networkProxy.hls ? t("proxyBoth") : t("generalProxyLabel")) : networkProxy.hls ? t("proxyHlsOnly") : t("notConfigured");
   return (
-    <ScrollView style={styles.flex} contentContainerStyle={styles.profileContent}>
+    <ScrollView style={styles.flex} contentContainerStyle={styles.profileContent} scrollEventThrottle={16} onScroll={(e) => logFeedbackThrottled("profile-home", `操作 我的 滚动: y=${Math.round(e.nativeEvent.contentOffset.y)}`)}>
       <View style={styles.profileHead}>
         <Text style={styles.profileTitle}>{t("profileTitle")}</Text>
-        <Pressable style={styles.bellBtn} accessibilityLabel={t("notifications")} onPress={ctx.openNotifications}>
+        <Pressable style={styles.bellBtn} accessibilityLabel={t("notifications")} onPress={() => { logFeedback("操作 我的 通知提醒 打开点击"); ctx.openNotifications(); }}>
           <Feather name="bell" size={20} color={C.text2} />
         </Pressable>
       </View>
@@ -171,6 +174,7 @@ export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: 
         <MenuRow icon="shield" label={t("menuLock")} badge={lockHash ? t("enabledOn") : t("enabledOff")} onPress={() => onOpenPage("lock")} />
         <MenuRow icon="wifi" label={t("menuNetwork")} badge={networkBadge} onPress={() => onOpenPage("network")} />
         <MenuRow icon="database" label={t("menuData")} onPress={() => onOpenPage("data")} />
+        <MenuRow icon="help-circle" label={t("menuFeedback")} onPress={() => onOpenPage("feedback")} />
         <MenuRow icon="info" label={t("menuAbout")} badge={`Luna ${APP_VERSION}`} onPress={() => onOpenPage("about")} />
       </View>
     </ScrollView>
@@ -198,6 +202,7 @@ export function PlaybackPage({ ctx }: { ctx: AppCtx }) {
     }
     setSubtitleUrl(u);
     setRecentSubtitleUrls((prev) => [u, ...prev.filter((x) => x !== u)].slice(0, 8));
+    logFeedback(`操作 播放与外观 设置 字幕URL 保存: ${u}`);
     showToast(t("subtitleSaved"));
   };
   return (
@@ -242,6 +247,7 @@ export function PlaybackPage({ ctx }: { ctx: AppCtx }) {
                 accessibilityLabel={u}
                 onPress={() => {
                   // 点最近项立即生效（对齐参考版），同时回填草稿
+                  logFeedback(`操作 播放与外观 设置 字幕最近项 点击: ${u}`);
                   setDraft(u);
                   setSubtitleUrl(u);
                   setRecentSubtitleUrls((prev) => [u, ...prev.filter((x) => x !== u)].slice(0, 8));
@@ -296,6 +302,7 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
   const saveDoubanEndpoint = () => {
     const v = endpointDraft.trim();
     if (!v) {
+      logFeedback(`操作 推荐与过滤 设置 豆瓣接口地址 保存恢复默认: ${DEFAULT_DOUBAN_ENDPOINT}`);
       setDoubanEndpoint(DEFAULT_DOUBAN_ENDPOINT);
       showToast(t("endpointRestored"));
       return;
@@ -305,6 +312,7 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
       return;
     }
     setDoubanEndpoint(v.replace(/\/+$/, ""));
+    logFeedback(`操作 推荐与过滤 设置 豆瓣接口地址 保存: ${v.replace(/\/+$/, "")}`);
     showToast(t("endpointSavedToast"));
   };
   const currentTags = doubanDisplayType === "movie" ? doubanMovieTags : doubanTvTags;
@@ -318,9 +326,11 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
       if (doubanTvTags.includes(tag)) return;
       setDoubanTvTags([...doubanTvTags, tag]);
     }
+    logFeedback(`操作 推荐与过滤 设置 豆瓣标签 添加: ${tag}`);
     setNewTag("");
   };
   const removeTag = (tag: string) => {
+    logFeedback(`操作 推荐与过滤 设置 豆瓣标签 删除: ${tag}`);
     if (doubanDisplayType === "movie") setDoubanMovieTags(doubanMovieTags.filter((x) => x !== tag));
     else setDoubanTvTags(doubanTvTags.filter((x) => x !== tag));
   };
@@ -349,10 +359,10 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
           </Pressable>
         </View>
         <View style={styles.segRow} accessibilityRole="radiogroup" accessibilityLabel={t("doubanDisplayType")}>
-          <Pressable style={[styles.segBtn, doubanDisplayType === "movie" ? styles.segBtnOn : null]} accessibilityLabel={t("catMovie")} onPress={() => setDoubanDisplayType("movie")}>
+          <Pressable style={[styles.segBtn, doubanDisplayType === "movie" ? styles.segBtnOn : null]} accessibilityLabel={t("catMovie")} onPress={() => { logFeedback("操作 推荐与过滤 设置 豆瓣展示类型 切换: 电影 movie"); setDoubanDisplayType("movie"); }}>
             <Text style={[styles.segBtnText, doubanDisplayType === "movie" ? styles.segBtnTextOn : null]}>{t("catMovie")}</Text>
           </Pressable>
-          <Pressable style={[styles.segBtn, doubanDisplayType === "tv" ? styles.segBtnOn : null]} accessibilityLabel={t("catTv")} onPress={() => setDoubanDisplayType("tv")}>
+          <Pressable style={[styles.segBtn, doubanDisplayType === "tv" ? styles.segBtnOn : null]} accessibilityLabel={t("catTv")} onPress={() => { logFeedback("操作 推荐与过滤 设置 豆瓣展示类型 切换: 电视剧 tv"); setDoubanDisplayType("tv"); }}>
             <Text style={[styles.segBtnText, doubanDisplayType === "tv" ? styles.segBtnTextOn : null]}>{t("catTv")}</Text>
           </Pressable>
         </View>
@@ -397,6 +407,7 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
             style={styles.qosReset}
             accessibilityLabel={t("resetStats")}
             onPress={() => {
+              logFeedback("操作 推荐与过滤 设置 QoS统计 重置");
               setQosStats({ sessions: 0, startTotalMs: 0, startCount: 0, bufferCount: 0, bufferTotalMs: 0, errors: 0 });
               showToast(t("qosResetDone"));
             }}
@@ -488,12 +499,14 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
       return;
     }
     setLockHash(hashLockPassword(next));
+    logFeedback(mode === "change" ? "操作 访问保护 设置 修改密码 成功" : "操作 访问保护 设置 设置密码 成功");
     setShowModal(false);
     showToast(mode === "change" ? t("accessPwdChanged") : t("lockPwdSet"));
   };
   const closeProtection = () => {
     if (!verifyCurrent()) return;
     setLockHash(null);
+    logFeedback("操作 访问保护 设置 关闭保护密码 成功");
     setShowClose(false);
     showToast(t("lockTurnedOff"));
   };
@@ -564,7 +577,9 @@ export function NetworkPage({ ctx }: { ctx: AppCtx }) {
       showToast(t("proxyInvalid"), "error");
       return;
     }
+    logFeedback(`操作 网络与代理 设置 代理 保存点击: 通用=${general || "未配置"} HLS=${hls || "未配置"}`);
     requireUnlock(() => {
+      logFeedback(`操作 网络与代理 设置 代理 保存成功: 通用=${general || "未配置"} HLS=${hls || "未配置"}`);
       const next = { ...networkProxy, general, hls, ts: nextProxyTs() };
       setNetworkProxy(next);
       setGeneralInput(general);
@@ -633,9 +648,16 @@ export function AboutPage({ ctx }: { ctx: AppCtx }) {
   const [showPolicy, setShowPolicy] = useState(false);
   const checkForUpdate = async () => {
     if (checking) return;
+    logFeedback("操作 关于与隐私 设置 检查更新 点击开始");
     setChecking(true);
     try {
-      const res = await fetchWithTimeout("https://api.github.com/repos/aimlueexi/luna-app/releases/latest");
+      // 404=尚无 release、视为已是最新（正常结果），不记网络失败
+      const res = await fetchWithTimeout(
+        "https://api.github.com/repos/aimlueexi/luna-app/releases/latest",
+        undefined,
+        8000,
+        { expectedStatuses: [404] },
+      );
       if (res.status === 404) {
         showToast(t("updateLatest"));
         return;
@@ -675,9 +697,9 @@ export function AboutPage({ ctx }: { ctx: AppCtx }) {
           <Text style={styles.infoLabel}>{t("author")}</Text>
           <Text style={styles.infoValue}>Lu</Text>
         </View>
-        <MenuRow icon="external-link" label={t("githubRepo")} badge="aimlueexi/luna-app" onPress={() => void Linking.openURL("https://github.com/aimlueexi/luna-app")} />
-        <MenuRow icon="refresh-cw" label={checking ? t("checkingUpdate") : t("checkUpdate")} onPress={() => void checkForUpdate()} />
-        <MenuRow icon="book-open" label={t("privacyServiceTitle")} onPress={() => setShowPolicy(true)} />
+        <MenuRow icon="external-link" label={t("githubRepo")} badge="aimlueexi/luna-app" logPress={false} onPress={() => { logFeedback("操作 关于与隐私 设置 GitHub 打开点击: aimlueexi/luna-app"); void Linking.openURL("https://github.com/aimlueexi/luna-app"); }} />
+        <MenuRow icon="refresh-cw" label={checking ? t("checkingUpdate") : t("checkUpdate")} logPress={false} onPress={() => void checkForUpdate()} />
+        <MenuRow icon="book-open" label={t("privacyServiceTitle")} logPress={false} onPress={() => { logFeedback("操作 关于与隐私 设置 隐私服务说明 打开查看"); setShowPolicy(true); }} />
       </View>
       <Sheet visible={showPolicy} title={t("privacyServiceTitle")} closeLabel={t("close")} onClose={() => setShowPolicy(false)}>
         <Text style={styles.policyText}>{t("disclaimerP1")}</Text>

@@ -73,6 +73,11 @@ import {
   type ProfilePageId,
 } from "./src/Profile";
 import { LiveSourcePage, TvboxPage, VideoSourcePage } from "./src/Sources";
+import { FeedbackPage } from "./src/Feedback";
+import { installFeedbackErrorHandlers, logFeedback, logFeedbackThrottled, resetFeedbackState } from "./src/feedbackLog";
+
+// 全局异常生产者：启动即链式包装 ErrorUtils（记诊断日志不吞异常）
+installFeedbackErrorHandlers();
 import { DEFAULT_FILTER_RULES, DataPage } from "./src/DataConfig";
 import { Sheet, backGuardOpen } from "./src/Sheet";
 import { loadLockFail, lockRemainingMs, recordLockFail, resetLockFail } from "./src/lockFail";
@@ -493,11 +498,13 @@ function AppContent() {
       return;
     }
     if (hashLockPassword(lockVerifyInput) !== lockHash) {
+      logFeedback("操作 访问保护 验证失败");
       const { justLocked } = recordLockFail();
       showToast(justLocked ? t("tooManyAttempts") : t("pwdWrong"));
       return;
     }
     resetLockFail();
+    logFeedback("操作 访问保护 验证成功");
     setLockVerifyOpen(false);
     const act = lockVerifyRef.current;
     lockVerifyRef.current = null;
@@ -887,7 +894,7 @@ function AppContent() {
       }
       setMyWatchlist((prev) => (adding ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id)));
       if (adding) showToast(t("addedWatchlist"));
-      else showToast(t("removedWatchlist"), "info", { label: t("undoAction"), onPress: () => setMyWatchlist((prev) => restoreAt(prev, id, idx, (x) => x)) });
+      else showToast(t("removedWatchlist"), "info", { label: t("undoAction"), onPress: () => { logFeedback(`操作 撤销取消追剧 undo: ${item?.title || id}`); setMyWatchlist((prev) => restoreAt(prev, id, idx, (x) => x)); } });
     },
     [showToast, t, myWatchlist, markPersistExplicit],
   );
@@ -1315,6 +1322,7 @@ function AppContent() {
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
+    logFeedback("操作 首页 最新上映 加载开始");
     setSourceLatestState("loading");
     const poolKey = videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult)).map((x) => `${x.id}|${x.api}`).sort().join(",") + `|${adultFilter}|${hideAdultSource}`;
     let freshResolved = false;
@@ -1358,11 +1366,12 @@ function AppContent() {
         setCmsClassesApi(r.source && effectiveClasses.length > 0 ? r.source.api : null);
         if (r.source && freshClasses.length > 0) persistCmsClasses(r.source.api, freshClasses);
         setActiveDataSourceId(r.source ? r.source.id : null);
+        logFeedback(r.items.length > 0 ? `操作 首页 最新上映 加载完成成功: ${r.items.length}条 源=${r.source?.name || ""}` : `操作 首页 最新上映 加载失败: 0条 失败源${(r.failures || []).length}个`);
         setSourceLatestState(r.items.length > 0 || latestCacheRef.current.length > 0 ? "ok" : "fail");
         if (r.fellBack && r.source) showToast(tf("srcFallback", { v0: r.source.name }));
       })
       .catch(() => {
-        if (!cancelled) setSourceLatestState("fail");
+        if (!cancelled) { logFeedback("操作 首页 最新上映 加载失败"); setSourceLatestState("fail"); }
       });
     return () => {
       cancelled = true;
@@ -1394,15 +1403,18 @@ function AppContent() {
       return;
     }
     let cancelled = false;
+    logFeedback(`操作 首页 豆瓣 加载开始: 标签=${doubanTag} 类型=${doubanDisplayType}`);
     setDoubanState("loading");
     fetchDouban(doubanEndpoint, doubanDisplayType, doubanTag)
       .then((items) => {
         if (cancelled) return;
         setDoubanItems(items);
+        logFeedback(items.length > 0 ? `操作 首页 豆瓣 加载完成成功: ${items.length}条 标签=${doubanTag}` : `操作 首页 豆瓣 加载失败: 0条 标签=${doubanTag}`);
         setDoubanState(items.length > 0 ? "ok" : "fail");
       })
       .catch(() => {
         if (!cancelled) {
+          logFeedback(`操作 首页 豆瓣 加载失败: 标签=${doubanTag}`);
           setDoubanItems([]);
           setDoubanState("fail");
         }
@@ -1424,10 +1436,13 @@ function AppContent() {
     enabledLiveSources.forEach((s) => {
       if (liveTriedRef.current.has(s.id) || liveChannels[s.id]) return;
       liveTriedRef.current.add(s.id);
+      logFeedback(`操作 首页 直播 加载开始: ${s.name}`);
       fetchLiveChannels(s).then((chans) => {
+        logFeedback(`操作 首页 直播 加载完成成功: ${s.name} ${chans.length}个频道`);
         setLiveChannels((prev) => ({ ...prev, [s.id]: chans }));
         setLiveSources((prev) => prev.map((x) => (x.id === s.id && (x.channelCount !== chans.length || x.channelState !== "ok") ? { ...x, channelCount: chans.length, channelState: "ok" } : x)));
       }).catch(() => {
+        logFeedback(`操作 首页 直播 加载失败: ${s.name}`);
         setLiveSources((prev) => prev.map((x) => (x.id === s.id && x.channelState !== "fail" ? { ...x, channelState: "fail" } : x)));
       });
     });
@@ -1634,6 +1649,7 @@ function AppContent() {
     const reqKey = `${src.api}|${selectedCategory}|${categoryRetryNonce}|${adultFilter ? 1 : 0}${hideAdultSource ? 1 : 0}|${networkProxy.general}`;
     if (categoryReqKeyRef.current === reqKey) return;
     categoryReqKeyRef.current = reqKey;
+    logFeedback(`操作 分类 进入加载开始: ${selectedCategory === "全部" ? "全部" : String(effectiveClasses.find((c: any) => `t:${String(c.type_id)}` === selectedCategory)?.type_name || selectedCategory)} 第1页 源=${src.name}`);
     let cancelled = false;
     let settledReq = false;
     const cacheKey = `${src.api}|${selectedCategory}`;
@@ -1854,10 +1870,11 @@ function AppContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, selectedCategory, videoSources, adultFilter, hideAdultSource, cmsClasses, cmsClassesApi, categoryRetryNonce, activeDataSourceId, classesFetchState, networkProxy.general]);
   // 分类分页加载：取下一页追加（按 id 去重，避免源站翻页重复）
-  const loadMoreCategory = useCallback(() => {
+  const loadMoreCategory = useCallback((trigger = "触底") => {
     const src = categorySource();
     if (!src || categoryLoadingMore || categoryLoadingMoreRef.current || categoryFetching || categoryPage >= categoryPageCount) return;
     const nextPage = categoryPage + 1;
+    logFeedback(`操作 分类 ${trigger}分页加载更多触发: 第${nextPage}页`);
     const baseKey = categoryReqKeyRef.current;
     categoryLoadingMoreRef.current = true;
     setCategoryLoadingMore(true);
@@ -1874,12 +1891,13 @@ function AppContent() {
           const seen = new Set(prev.map((i) => i.id));
           return [...prev, ...mapped.filter((i: any) => !seen.has(i.id))];
         });
+        logFeedback(`操作 分类 分页加载完成: 第${nextPage}页 ${list.length}条`);
         setCategoryPage(nextPage);
         setCategoryPageCount(categoryPageCountOf(d, list, nextPage));
       })
       .catch(() => {
         // 已切签/换源的迟到失败不弹提示，避免误报当前页
-        if (categoryReqKeyRef.current === baseKey) showToast(t("loadFailedRetryLater"));
+        if (categoryReqKeyRef.current === baseKey) { logFeedback(`操作 分类 分页加载失败: 第${nextPage}页`); showToast(t("loadFailedRetryLater")); }
       })
       .finally(() => {
         if (moreDeadlineTimer) clearTimeout(moreDeadlineTimer);
@@ -1920,6 +1938,7 @@ function AppContent() {
     });
   }, [markPersistExplicit, guardedSafeSet]);
   const deleteSearchHistoryItem = useCallback((keyword: string) => {
+    logFeedback(`操作 搜索 历史删除: ${keyword}`);
     markPersistExplicit(K_SEARCH_HISTORY);
     const idx = searchHistory.findIndex((x) => x.keyword === keyword);
     const removed = searchHistory[idx];
@@ -1928,17 +1947,19 @@ function AppContent() {
       guardedSafeSet(K_SEARCH_HISTORY, JSON.stringify(next));
       return next;
     });
-    if (removed) showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => setSearchHistory((prev) => { const next = restoreAt(prev, removed, idx, (x) => x.keyword.trim().toLowerCase()); guardedSafeSet(K_SEARCH_HISTORY, JSON.stringify(next)); return next; }) });
+    if (removed) showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => { logFeedback(`操作 搜索 撤销删除历史 undo: ${keyword}`); setSearchHistory((prev) => { const next = restoreAt(prev, removed, idx, (x) => x.keyword.trim().toLowerCase()); guardedSafeSet(K_SEARCH_HISTORY, JSON.stringify(next)); return next; }); } });
   }, [searchHistory, showToast, t, markPersistExplicit, guardedSafeSet]);
   const clearSearchHistory = useCallback(() => {
+    logFeedback(`操作 搜索 清除历史清空历史: ${searchHistory.length}条`);
     markPersistExplicit(K_SEARCH_HISTORY);
     const backup = searchHistory;
     setSearchHistory([]);
     guardedSafeSet(K_SEARCH_HISTORY, "[]");
-    if (backup.length > 0) showToast(t("searchHistCleared"), "info", { label: t("undoAction"), onPress: () => setSearchHistory((prev) => { const seen = new Set(prev.map((x) => x.keyword.trim().toLowerCase())); const next = [...backup.filter((x) => !seen.has(x.keyword.trim().toLowerCase())), ...prev].slice(0, 50); guardedSafeSet(K_SEARCH_HISTORY, JSON.stringify(next)); return next; }) });
+    if (backup.length > 0) showToast(t("searchHistCleared"), "info", { label: t("undoAction"), onPress: () => { logFeedback("操作 搜索 撤销清除历史 undo"); setSearchHistory((prev) => { const seen = new Set(prev.map((x) => x.keyword.trim().toLowerCase())); const next = [...backup.filter((x) => !seen.has(x.keyword.trim().toLowerCase())), ...prev].slice(0, 50); guardedSafeSet(K_SEARCH_HISTORY, JSON.stringify(next)); return next; }); } });
   }, [searchHistory, showToast, t, markPersistExplicit, guardedSafeSet]);
 
   const openSearch = useCallback(() => {
+    logFeedback("操作 搜索 入口打开点击进入");
     invalidateDoubanMatch();
     invalidateSourceSwitch();
     setSearchAutoFocus(true);
@@ -1952,10 +1973,13 @@ function AppContent() {
       invalidateSourceSwitch();
       setShowSearch(false);
       setTab(id);
+      // 操作生产者：切 tab 记诊断日志（开关关时自动不记）
+      logFeedback(`操作 tab切换页面: ${id === "home" ? "首页" : id === "category" ? "分类" : id === "watchlist" ? "追剧" : "我的"} ${id}`);
     },
     [invalidateDoubanMatch, invalidateSourceSwitch],
   );
   const closeSearch = useCallback(() => {
+    logFeedback("操作 搜索 关闭返回退出");
     dismissKeyboardProgrammatic();
     setShowSearch(false);
     setSearchQuery("");
@@ -2134,6 +2158,7 @@ function AppContent() {
     setSearchLoading(true);
     setSearchProgress({ done: 0, total: ordered.length });
     const searchTimer = setTimeout(() => {
+      logFeedback(`操作 搜索 查询加载开始: 关键词=${q} ${ordered.length}个源`);
       setSearchLoading(true);
       setSearchProgress({ done: 0, total: ordered.length });
       // 限流并发（同时最多 4 个源，修复二期回退）+ 渐进出结果；
@@ -2196,10 +2221,12 @@ function AppContent() {
             showToast(t("searchFailed"));
           }
           publish();
+          logFeedback(`操作 搜索 查询加载完成: 关键词=${q} 已查${checkedApis.size}/${ordered.length}个源`);
           setSearchLoading(false);
         })
         .catch(() => {
           if (seq !== searchSeqRef.current) return;
+          logFeedback(`操作 搜索 查询加载失败: 关键词=${q}`);
           setSourceSearchResults([]);
           setSearchSourceCount(0);
           setSearchLoading(false);
@@ -2306,6 +2333,7 @@ function AppContent() {
           <Pressable
             style={styles.primaryBtn}
             onPress={() => {
+              logFeedback("操作 首页 无源空态 去配置视频源 点击 数据与配置");
               switchTab("profile");
               setProfilePage("data");
             }}
@@ -2317,7 +2345,7 @@ function AppContent() {
       );
     }
     return (
-      <ScrollView style={styles.flex} contentContainerStyle={styles.homeContent}>
+      <ScrollView style={styles.flex} contentContainerStyle={styles.homeContent} scrollEventThrottle={16} onScroll={(e) => logFeedbackThrottled("home", `操作 首页 滚动: y=${Math.round(e.nativeEvent.contentOffset.y)}`)}>
         {unfinishedWatching.length > 0 ? (
           <View>
             <SectionTitle title={t("homeContinue")} color={C.purple} />
@@ -2329,12 +2357,14 @@ function AppContent() {
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.continuePagerContent}
               onMomentumScrollEnd={(e) => {
-                setContinuePage(Math.round(e.nativeEvent.contentOffset.x / (continueCardWidth + 12)));
+                const pg = Math.round(e.nativeEvent.contentOffset.x / (continueCardWidth + 12));
+                logFeedback(`操作 首页 继续观看 横滑滚动分页: 第${pg + 1}页`);
+                setContinuePage(pg);
               }}
             >
               {unfinishedWatching.map((item) => (
                 <View key={item.id} testID={`continue-card-${item.id}`} style={[styles.continuePage, { width: continueCardWidth }]}>
-                  <Pressable style={styles.continueCard} accessibilityLabel={item.title} onPress={() => openItem(item)}>
+                  <Pressable style={styles.continueCard} accessibilityLabel={item.title} onPress={() => { logFeedback(`操作 首页 继续观看 点卡打开详情: ${item.title}`); openItem(item); }}>
                     <PosterImage uri={item.poster} sourceApi={item.cmsSourceApi} style={styles.continueImg} fallback={<View style={[styles.continueImg, styles.posterFallback]} />} />
                     <View style={styles.continueShade} />
                     <View style={styles.continueIn}>
@@ -2364,6 +2394,7 @@ function AppContent() {
                         accessibilityLabel={t("continuePlayBtn")}
                         onPress={(e) => {
                           e.stopPropagation();
+                          logFeedback(`操作 首页 继续观看 继续播续播: ${item.title} 第${item.currentEpisode || 1}集`);
                           playItemWithDetail(item, item.currentEpisode || 1);
                         }}
                       >
@@ -2396,7 +2427,7 @@ function AppContent() {
             </View>
           ) : sourceLatestState === "fail" && sourceLatest.length === 0 ? (
             <View>
-              <Pressable onPress={() => setLatestRetryNonce((n) => n + 1)}>
+              <Pressable onPress={() => { logFeedback("操作 首页 最新上映 加载失败重试点击"); setLatestRetryNonce((n) => n + 1); }}>
                 <Text style={styles.retryText}>{t("loadFailRetry")}</Text>
               </Pressable>
               {latestFailures.map((f) => (
@@ -2406,7 +2437,7 @@ function AppContent() {
           ) : (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
               {latestRowItems.map((item) => (
-                <PosterCard key={item.id} item={item} onPress={() => openItem(item)} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
+                <PosterCard key={item.id} item={item} onPress={() => { logFeedback(`操作 首页 最新上映 点卡打开详情: ${item.title}`); openItem(item); }} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={(id, it) => { logFeedback(`操作 首页 最新上映 ${myWatchlist.includes(id) ? "取消追剧移除" : "加入追剧添加"}: ${it?.title || item.title}`); toggleWatchlist(id, it); }} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
               ))}
             </ScrollView>
           )}
@@ -2421,7 +2452,7 @@ function AppContent() {
                   <Pressable
                     key={tag}
                     style={[styles.chip, doubanTag === tag ? styles.chipActive : null]}
-                    onPress={() => setDoubanTag(tag)}
+                    onPress={() => { logFeedback(`操作 首页 豆瓣 标签切换: ${tag}`); setDoubanTag(tag); }}
                   >
                     <Text style={[styles.chipText, doubanTag === tag ? styles.chipTextActive : null]}>{tag}</Text>
                   </Pressable>
@@ -2429,14 +2460,14 @@ function AppContent() {
               </ScrollView>
             ) : null}
             {doubanState === "fail" ? (
-              <Pressable onPress={() => setDoubanRetryNonce((n) => n + 1)}>
+              <Pressable onPress={() => { logFeedback("操作 首页 豆瓣 加载失败重试点击"); setDoubanRetryNonce((n) => n + 1); }}>
                 <Text style={styles.retryText}>{t("loadFailRetry")}</Text>
               </Pressable>
             ) : (
               <View style={styles.doubanGrid}>
                 {doubanItems.slice(0, 6).map((item) => (
                   <View key={item.id} style={styles.gridCell}>
-                    <PosterCard item={item} fluid onPress={() => openItem(item)} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
+                    <PosterCard item={item} fluid onPress={() => { logFeedback(`操作 首页 豆瓣 点卡打开详情: ${item.title}`); openItem(item); }} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={(id, it) => { logFeedback(`操作 首页 豆瓣 ${myWatchlist.includes(id) ? "取消追剧移除" : "加入追剧添加"}: ${it?.title || item.title}`); toggleWatchlist(id, it); }} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
                   </View>
                 ))}
               </View>
@@ -2446,14 +2477,14 @@ function AppContent() {
 
         {liveRowChannels.length > 0 ? (
           <View>
-            <SectionTitle title={t("secLive")} color={C.red} t={t} actionLabel={t("allChannels")} action={() => switchTab("profile")} />
+            <SectionTitle title={t("secLive")} color={C.red} t={t} actionLabel={t("allChannels")} action={() => { logFeedback("操作 首页 直播 全部频道 打开点击查看"); switchTab("profile"); }} />
             {liveGroups.length > 2 ? (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
                 {liveGroups.map((g) => (
                   <Pressable
                     key={g}
                     style={[styles.chip, effectiveLiveGroup === g ? styles.chipActive : null]}
-                    onPress={() => setLiveGroup(g)}
+                    onPress={() => { logFeedback(`操作 首页 直播 分组切换: ${g}`); setLiveGroup(g); }}
                   >
                     <Text style={[styles.chipText, effectiveLiveGroup === g ? styles.chipTextActive : null]}>{g}</Text>
                   </Pressable>
@@ -2462,7 +2493,7 @@ function AppContent() {
             ) : null}
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
               {liveRowChannels.map((ch, i) => (
-                <Pressable key={`${ch.sourceId}-${i}`} style={styles.liveCard} accessibilityLabel={ch.name} onPress={() => playLiveChannel(ch)}>
+                <Pressable key={`${ch.sourceId}-${i}`} style={styles.liveCard} accessibilityLabel={ch.name} onPress={() => { logFeedback(`操作 首页 直播 频道点按播放: ${ch.name} 分组=${ch.group || ""}`); playLiveChannel(ch); }}>
                   <PosterImage uri={ch.logo} style={styles.liveLogo} fallback={<Text style={styles.liveName} numberOfLines={2}>{ch.name}</Text>} />
                   <View style={styles.liveBadge}>
                     <View style={styles.liveDot} />
@@ -2505,15 +2536,16 @@ function AppContent() {
         hasSources={!!categorySource()}
         onRetry={() => setCategoryRetryNonce((n) => n + 1)}
         onGoConfig={() => {
+          logFeedback("操作 分类 无源空态 去配置视频源 点击 数据与配置");
           switchTab("profile");
           setProfilePage("data");
         }}
         hasMore={!categoryFetching && categoryPage < categoryPageCount}
         loadingMore={categoryLoadingMore}
         onLoadMore={loadMoreCategory}
-        onOpen={openItem}
+        onOpen={(item) => { logFeedback(`操作 分类 点卡打开详情: ${item.title}`); openItem(item); }}
         myWatchlist={myWatchlist}
-        onToggleWatchlist={toggleWatchlist}
+        onToggleWatchlist={(id, it) => { logFeedback(`操作 分类 ${myWatchlist.includes(id) ? "取消追剧移除" : "加入追剧添加"}: ${it?.title || id}`); toggleWatchlist(id, it); }}
       />
     );
   };
@@ -2550,6 +2582,7 @@ function AppContent() {
                     style={styles.searchHistMain}
                     accessibilityLabel={h.keyword}
                     onPress={() => {
+                      logFeedback(`操作 搜索 历史点按提交查询关键词: ${h.keyword}`);
                       setFilledQuery(null);
                       setSearchQuery(h.keyword);
                       recordSearch(h.keyword);
@@ -2569,6 +2602,7 @@ function AppContent() {
                   </Pressable>
                   <Pressable
                     onPress={() => {
+                      logFeedback(`操作 搜索 历史填充填入: ${h.keyword}`);
                       setSearchQuery(h.keyword);
                       setFilledQuery(h.keyword.trim());
                     }}
@@ -2591,6 +2625,7 @@ function AppContent() {
                     style={styles.searchChip}
                     accessibilityLabel={it.title}
                     onPress={() => {
+                      logFeedback(`操作 搜索 热搜推荐热门 点按提交查询关键词: ${it.title}`);
                       setFilledQuery(null);
                       setSearchQuery(it.title);
                     }}
@@ -2628,7 +2663,7 @@ function AppContent() {
         {searchPartial ? (
           <View>
             <Text style={styles.searchLoading}>{t("searchPartial")}</Text>
-            <Pressable style={styles.secondaryBtn} onPress={() => { searchContinueRef.current = true; setSearchRetryNonce((n) => n + 1); }}>
+            <Pressable style={styles.secondaryBtn} onPress={() => { logFeedback(`操作 搜索 继续查找重试: 关键词=${searchQuery.trim()}`); searchContinueRef.current = true; setSearchRetryNonce((n) => n + 1); }}>
               <Text style={styles.secondaryBtnText}>{t("continueSearch")}</Text>
             </Pressable>
           </View>
@@ -2644,11 +2679,11 @@ function AppContent() {
               <Text style={styles.searchEmptyTitle}>{searchAllFailed ? t("searchUnavailable") : t("noResults")}</Text>
               <Text style={styles.searchEmptyDesc}>{searchAllFailed ? t("searchUnavailableHint") : t("tryAnotherKeyword")}</Text>
               {searchAllFailed ? (
-                <Pressable style={styles.primaryBtn} onPress={() => setSearchRetryNonce((n) => n + 1)}><GradientFill />
+                <Pressable style={styles.primaryBtn} onPress={() => { logFeedback(`操作 搜索 重新搜索重试: 关键词=${searchQuery.trim()}`); setSearchRetryNonce((n) => n + 1); }}><GradientFill />
                   <Text style={styles.primaryBtnText}>{t("retrySearch")}</Text>
                 </Pressable>
               ) : (
-                <Pressable style={styles.secondaryBtn} onPress={() => setSearchQuery("")}>
+                <Pressable style={styles.secondaryBtn} onPress={() => { logFeedback("操作 搜索 清除清空换个关键词 点击"); setSearchQuery(""); }}>
                   <Text style={styles.secondaryBtnText}>{t("changeKeyword")}</Text>
                 </Pressable>
               )}
@@ -2656,6 +2691,7 @@ function AppContent() {
                 <Pressable
                   style={styles.primaryBtn}
                   onPress={() => {
+                    logFeedback("操作 搜索 无源空态 去配置视频源 点击 数据与配置");
                     closeSearch();
                     switchTab("profile");
                     setProfilePage("data");
@@ -2673,7 +2709,7 @@ function AppContent() {
               <View style={styles.gridWrap}>
                 {searchLocalResults.map((item) => (
                   <View key={item.id} style={styles.gridCell}>
-                    <PosterCard item={item} fluid subText={tf("localBadge", { v0: item.year ? ` · ${item.year}` : "" })} onPress={() => openItem(item)} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
+                    <PosterCard item={item} fluid subText={tf("localBadge", { v0: item.year ? ` · ${item.year}` : "" })} onPress={() => { logFeedback(`操作 搜索 结果点卡打开详情: ${item.title}`); openItem(item); }} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={(id, it) => { logFeedback(`操作 搜索 结果 ${myWatchlist.includes(id) ? "取消追剧移除" : "加入追剧添加"}: ${it?.title || item.title}`); toggleWatchlist(id, it); }} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
                   </View>
                 ))}
               </View>
@@ -2698,9 +2734,9 @@ function AppContent() {
                         item={item}
                         fluid
                         subText={tf("srcCountWithSuffix", { v0: (item as any).srcCount || 1, v1: item.year ? ` · ${item.year}` : "" })}
-                        onPress={() => openItem(item)}
+                        onPress={() => { logFeedback(`操作 搜索 结果点卡打开详情: ${item.title}`); openItem(item); }}
                         isWatchlisted={myWatchlist.includes(item.id)}
-                        onToggleWatchlist={toggleWatchlist}
+                        onToggleWatchlist={(id, it) => { logFeedback(`操作 搜索 结果 ${myWatchlist.includes(id) ? "取消追剧移除" : "加入追剧添加"}: ${it?.title || item.title}`); toggleWatchlist(id, it); }}
                         toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")}
                       />
                     </View>
@@ -2854,6 +2890,8 @@ function AppContent() {
 
   // 恢复出厂：内存状态全部回默认（存储清理由 DataPage 先行执行，声明回到未接受）
   const handleFactoryReset = useCallback(() => {
+    // 诊断日志内存+落盘全清、开关回默认（防防抖写复活旧日志）
+    void resetFeedbackState();
     // 恢复出厂是显式清除：解除全部水合守卫，默认空值允许落盘
     hydrationFailedKeysRef.current.clear();
     hydrationExplicitKeysRef.current.clear();
@@ -2954,6 +2992,7 @@ function AppContent() {
                   if (searchQuery.trim() && searchQuery.trim() !== filledQuery) recordSearch(searchQuery);
                 }}
                 onSubmitEditing={() => {
+                  if (searchQuery.trim()) logFeedback(`操作 搜索 提交查询关键词: ${searchQuery.trim()}`);
                   if (searchKeyboardVisibleRef.current) suppressKeyboardHideRef.current = Date.now();
                   setFilledQuery(null);
                   recordSearch(searchQuery);
@@ -2967,6 +3006,7 @@ function AppContent() {
               {searchQuery ? (
                 <Pressable
                   onPress={() => {
+                    logFeedback(`操作 搜索 清除清空关键词: ${searchQuery.trim()}`);
                     setSearchQuery("");
                     setFilledQuery(null);
                   }}
@@ -2992,6 +3032,7 @@ function AppContent() {
                   style={styles.bellBtn}
                   accessibilityLabel={t("notifications")}
                   onPress={() => {
+                    logFeedback("操作 首页 通知提醒 打开点击查看");
                     setNotifyDrawerOpen(true);
                   }}
                 >
@@ -3063,7 +3104,9 @@ function AppContent() {
                             ? t("menuNetwork")
                             : profilePage === "data"
                               ? t("menuData")
-                              : t("menuAbout")
+                              : profilePage === "feedback"
+                                ? t("menuFeedback")
+                                : t("menuAbout")
           }
           backLabel={t("back")}
           onBack={() => setProfilePage(null)}
@@ -3086,6 +3129,8 @@ function AppContent() {
             <NetworkPage ctx={ctx} />
           ) : profilePage === "data" ? (
             <DataPage ctx={ctx} onFactoryReset={handleFactoryReset} />
+          ) : profilePage === "feedback" ? (
+            <FeedbackPage ctx={ctx} />
           ) : (
             <AboutPage ctx={ctx} />
           )}
@@ -3201,6 +3246,7 @@ function AppContent() {
               style={styles.noticeRow}
               accessibilityLabel={n.title}
               onPress={() => {
+                logFeedback(`操作 通知提醒 点按打开详情: ${n.item.title}`);
                 markNoticeRead([n.key]);
                 setNotifyDrawerOpen(false);
                 openCmsDetail(n.item);
@@ -3319,7 +3365,7 @@ function CategoryBody({
   onGoConfig: () => void;
   hasMore: boolean;
   loadingMore: boolean;
-  onLoadMore: () => void;
+  onLoadMore: (trigger?: string) => void;
   onOpen: (item: VideoItem) => void;
   myWatchlist: string[];
   onToggleWatchlist: (id: string, item?: VideoItem) => void;
@@ -3354,7 +3400,7 @@ function CategoryBody({
           <Pressable
             key={v || "all"}
             style={[styles.chip, eff === v ? styles.chipActive : null]}
-            onPress={() => set(v)}
+            onPress={() => { logFeedback(`操作 分类 筛选${label}: ${v || "全部"}`); set(v); }}
             accessibilityLabel={v || catLabel(lang, "全部")}
           >
             <Text style={[styles.chipText, eff === v ? styles.chipTextActive : null]}>{v || catLabel(lang, "全部")}</Text>
@@ -3371,7 +3417,7 @@ function CategoryBody({
           <Pressable
             key={chip.key}
             style={[styles.chip, selectedCategory === chip.key ? styles.chipActive : null]}
-            onPress={() => setSelectedCategory(chip.key)}
+            onPress={() => { logFeedback(`操作 分类 chip切换选择: ${chip.label}`); setSelectedCategory(chip.key); }}
             accessibilityLabel={chip.key === "全部" ? catLabel(lang, "全部") : chip.label}
             accessibilityState={{ selected: selectedCategory === chip.key }}
           >
@@ -3380,7 +3426,7 @@ function CategoryBody({
         ))}
       </ScrollView>
       {classesFailed && cmsState === "ok" ? (
-        <Pressable style={styles.retryBar} onPress={onRetry}>
+        <Pressable style={styles.retryBar} onPress={() => { logFeedback("操作 分类 加载失败重试点击"); onRetry(); }}>
           <Feather name="refresh-cw" size={14} color={C.purpleBright} /><Text style={styles.retryBarText}>{t("loadFailRetry")}</Text>
         </Pressable>
       ) : null}
@@ -3388,7 +3434,7 @@ function CategoryBody({
         {cmsState === "ok" && hasFilterOptions ? (
           <Pressable
             style={[styles.filterToggle, filtersOpen || hasAnyFilter ? styles.filterToggleActive : null]}
-            onPress={() => setFiltersOpen((v) => !v)}
+            onPress={() => { logFeedback(`操作 分类 筛选 ${filtersOpen ? "收起" : "展开打开"}点击`); setFiltersOpen((v) => !v); }}
             accessibilityLabel={t("filterToggle")}
             accessibilityState={{ expanded: filtersOpen }}
           >
@@ -3408,7 +3454,7 @@ function CategoryBody({
 
   const emptyView =
     cmsState === "fail" ? (
-      <Pressable style={styles.retryBar} onPress={onRetry}>
+      <Pressable style={styles.retryBar} onPress={() => { logFeedback("操作 分类 加载失败重试点击"); onRetry(); }}>
         <Feather name="refresh-cw" size={14} color={C.purpleBright} /><Text style={styles.retryBarText}>{t("loadFailRetry")}</Text>
       </Pressable>
     ) : classesLoading || cmsState === "loading" || (cmsState === "idle" && hasSources) ? (
@@ -3420,6 +3466,7 @@ function CategoryBody({
         <Pressable
           style={styles.primaryBtn}
           onPress={() => {
+            logFeedback("操作 分类 清除筛选重置筛选 点击");
             setYearFilter("");
             setAreaFilter("");
             setGenreFilter("");
@@ -3434,7 +3481,7 @@ function CategoryBody({
         <Feather name="grid" size={36} color={C.muted} />
         <Text style={styles.categoryEmptyText}>{t("emptyCategory")}</Text>
         {hasSources ? (
-          <Pressable style={styles.retryBar} onPress={onRetry}>
+          <Pressable style={styles.retryBar} onPress={() => { logFeedback("操作 分类 加载失败重试点击"); onRetry(); }}>
             <Feather name="refresh-cw" size={14} color={C.purpleBright} /><Text style={styles.retryBarText}>{t("loadFailRetry")}</Text>
           </Pressable>
         ) : (
@@ -3453,13 +3500,15 @@ function CategoryBody({
       numColumns={3}
       columnWrapperStyle={styles.gridRow}
       contentContainerStyle={styles.categoryContent}
-      onEndReached={() => { if (hasMore && !loadingMore) onLoadMore(); }}
+      scrollEventThrottle={16}
+      onScroll={(e) => logFeedbackThrottled("category", `操作 分类 滚动: y=${Math.round(e.nativeEvent.contentOffset.y)}`)}
+      onEndReached={() => { if (hasMore && !loadingMore) onLoadMore("触底"); }}
       onEndReachedThreshold={0.5}
       ListHeaderComponent={header}
       ListEmptyComponent={emptyView}
       ListFooterComponent={
         cmsState === "ok" && items.length > 0 && hasMore ? (
-          <Pressable style={styles.loadMoreBtn} onPress={onLoadMore} disabled={loadingMore}>
+          <Pressable style={styles.loadMoreBtn} onPress={() => onLoadMore("加载更多按钮点击")} disabled={loadingMore}>
             <Text style={styles.loadMoreText}>{loadingMore ? t("loadingText") : t("loadMore")}</Text>
           </Pressable>
         ) : undefined

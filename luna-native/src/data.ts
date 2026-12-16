@@ -3,6 +3,33 @@
 // 影片/源对象形状与原型一致（any 为主，导入导出格式兼容）。
 
 import { tr, trf, type LangCode } from "./i18n";
+import { logFeedback } from "./feedbackLog";
+
+// 网络生产者：请求失败写入诊断环形日志（host/状态/脱敏 URL；开关关
+// 时 logFeedback 自行不记）。外部主动 abort（切页/竞速落败）不记，
+// 防刷屏；自身超时（__lunaTimeoutMs 标记/QueueTimeoutError）须记
+// 超时日志——挂死源站正是诊断要定位的问题，不能与主动 abort 混同。
+function logNetworkFailure(url: string, err: any): void {
+  const timeoutMs =
+    typeof err?.__lunaTimeoutMs === "number"
+      ? err.__lunaTimeoutMs
+      : err?.name === "QueueTimeoutError"
+        ? -1
+        : null;
+  if (err?.name === "AbortError" && timeoutMs === null) return;
+  let host = "";
+  try {
+    host = new URL(url).host;
+  } catch {
+    /* 非标准 URL 只记原文（脱敏后） */
+  }
+  if (timeoutMs !== null) {
+    const budget = timeoutMs >= 0 ? ` ${timeoutMs}ms` : " queue";
+    logFeedback(`网络 fetch 超时 timeout ${host} ${url}${budget}`.trim());
+    return;
+  }
+  logFeedback(`网络 fetch 失败 ${host} ${url} ${err?.message ?? err ?? ""}`.trim());
+}
 
 // ---- 类型（与原型对象形状一致，供后续批次收紧） ----
 export type VideoSource = {
@@ -214,17 +241,40 @@ export const TIMEOUT_DETAIL = 8000;
 export const TIMEOUT_LIST = 10000;
 export const TIMEOUT_CMS = TIMEOUT_DETAIL; // CMS 通用（豆瓣/测速）8 秒，不随搜索 5 秒收紧
 // 请求超时：第三方源站挂死时按 ms abort，避免列表无限 loading；离线时快速失败
-export async function fetchWithTimeout(url: string, init?: any, ms = 8000): Promise<any> {
+// expectedStatuses：调用方预期的正常状态（如检查更新无 release 的
+// 404=已是最新），不记网络失败日志，免误导诊断；其余 !ok 照常记
+export async function fetchWithTimeout(
+  url: string,
+  init?: any,
+  ms = 8000,
+  opts?: { expectedStatuses?: readonly number[] },
+): Promise<any> {
   if (typeof fetch !== "function") throw new Error("fetch 不可用");
   if (typeof AbortController === "undefined") return fetch(url, init);
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), ms);
+  // 首个 abort 原因定性：自身定时器先到=超时（记日志），外部 signal
+  // 先到=主动取消（不记）；两者竞态只认先到者
+  let abortCause: "timeout" | "external" | null = null;
+  const timer = setTimeout(() => {
+    if (!abortCause) abortCause = "timeout";
+    ctrl.abort();
+  }, ms);
   const ext = init?.signal;
-  const onAbort = () => ctrl.abort();
-  if (ext?.aborted) ctrl.abort();
+  const onAbort = () => {
+    if (!abortCause) abortCause = "external";
+    ctrl.abort();
+  };
+  if (ext?.aborted) onAbort();
   else ext?.addEventListener?.("abort", onAbort);
   try {
-    return await fetch(url, { ...(init || {}), signal: ctrl.signal });
+    const res = await fetch(url, { ...(init || {}), signal: ctrl.signal });
+    if (res && res.ok === false && !opts?.expectedStatuses?.includes(res.status))
+      logNetworkFailure(url, new Error("HTTP " + res.status));
+    return res;
+  } catch (e: any) {
+    if (abortCause === "timeout" && e && typeof e === "object") e.__lunaTimeoutMs = ms;
+    logNetworkFailure(url, e);
+    throw e;
   } finally {
     clearTimeout(timer);
     ext?.removeEventListener?.("abort", onAbort);
@@ -316,10 +366,21 @@ export async function withFetchSlot<T>(signal: any, priority: FetchPriority, fn:
 }
 export async function fetchJson(rawUrl: string, authToken = "", timeoutMs?: number, signal?: any, priority: FetchPriority = "interactive", onQueueWait?: (ms: number) => void): Promise<any> {
   if (typeof fetch !== "function") throw new Error("fetch 不可用");
-  const queueWaitMs = await acquireFetchSlot(signal, priority);
+  let queueWaitMs: number;
+  try {
+    queueWaitMs = await acquireFetchSlot(signal, priority);
+  } catch (e) {
+    // 排队超时同样记超时日志；排队中被外部 abort 不记
+    if (priority === "interactive") logNetworkFailure(rawUrl, e);
+    throw e;
+  }
   if (onQueueWait) onQueueWait(queueWaitMs);
   try {
     return await fetchJsonInner(rawUrl, authToken, timeoutMs ?? 8000, signal);
+  } catch (e) {
+    // 后台预热/探活失败不记，防刷满环形日志挤掉用户路径问题
+    if (priority === "interactive") logNetworkFailure(rawUrl, e);
+    throw e;
   } finally {
     releaseFetchSlot();
   }
@@ -332,14 +393,26 @@ async function fetchJsonInner(rawUrl: string, authToken = "", timeoutMs?: number
     return res0.json();
   }
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), ms);
-  const onAbort = () => ctrl.abort();
-  if (signal?.aborted) ctrl.abort();
+  // 首个 abort 原因定性（同 fetchWithTimeout）：自身超时给错误打
+  // __lunaTimeoutMs 标记供上层记超时日志，外部/竞速 abort 不打
+  let abortCause: "timeout" | "external" | null = null;
+  const timer = setTimeout(() => {
+    if (!abortCause) abortCause = "timeout";
+    ctrl.abort();
+  }, ms);
+  const onAbort = () => {
+    if (!abortCause) abortCause = "external";
+    ctrl.abort();
+  };
+  if (signal?.aborted) onAbort();
   else signal?.addEventListener?.("abort", onAbort);
   try {
     const res = await fetch(rawUrl, { ...(authToken ? { headers: { Authorization: "Bearer " + authToken } } : {}), signal: ctrl.signal });
     if (!res.ok) throw new Error("HTTP " + res.status);
     return await res.json(); // 定时器保持到响应体消费完，慢 body 同样受超时约束
+  } catch (e: any) {
+    if (abortCause === "timeout" && e && typeof e === "object") e.__lunaTimeoutMs = ms;
+    throw e;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener?.("abort", onAbort);
@@ -410,7 +483,13 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
   // 不再 800ms 双发压代理；记忆路预算分段（60%）给对冲路留时间。
   // 无记忆才直连先行、800ms 未回对冲代理。
   // 后台请求不记不清路由（复审 M4）：后台胜负不锁死/清掉交互路由。
-  const queueWaitMs = await acquireFetchSlot(signal, priority);
+  let queueWaitMs: number;
+  try {
+    queueWaitMs = await acquireFetchSlot(signal, priority);
+  } catch (e) {
+    if (priority === "interactive") logNetworkFailure(rawUrl, e);
+    throw e;
+  }
   if (onQueueWait) onQueueWait(queueWaitMs);
   try {
     const t0 = Date.now();
@@ -476,6 +555,10 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
           if (secondErr) fail();
         });
     });
+  } catch (e) {
+    // 竞速两路终败才记一条（单腿落败不记）；后台不记防刷屏
+    if (priority === "interactive") logNetworkFailure(rawUrl, e);
+    throw e;
   } finally {
     releaseFetchSlot();
   }

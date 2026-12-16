@@ -1,0 +1,363 @@
+// 帮助与反馈页：诊断日志开关（绑定 feedbackLog 模块状态）、问题描述
+// （提示注明编号 + 截图含屏幕/描述输入的敏感提示）、导出反馈报告
+// （自动截图 + 当前状态 + 环形日志打包 zip 经系统分享；截图失败降级
+// 为状态+日志；分享后 zip 不立即删、延到下次导出清理）、清空日志
+// （二次确认）。
+// 状态文件只含计数/开关/版本等，不含访问密码哈希、代理地址等秘密；
+// 描述与日志经 feedbackLog 脱敏口径处理后入包。
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Dimensions, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Feather } from "@expo/vector-icons";
+import { captureScreen } from "react-native-view-shot";
+import { strToU8, zipSync } from "fflate";
+import { EncodingType, cacheDirectory, deleteAsync, readAsStringAsync, writeAsStringAsync } from "expo-file-system/legacy";
+import { isAvailableAsync, shareAsync } from "expo-sharing";
+import type { AppCtx } from "./ctx";
+import { SettingSwitch } from "./Profile";
+import { APP_VERSION } from "./storage";
+import type { ThemeTokens } from "./theme";
+import {
+  FEEDBACK_LOG_LIMIT,
+  clearFeedbackLogs,
+  flushFeedbackLogs,
+  getFeedbackLogs,
+  isFeedbackEnabled,
+  loadFeedbackState,
+  logFeedback,
+  redactFeedbackText,
+  setFeedbackEnabled,
+  subscribeFeedback,
+} from "./feedbackLog";
+
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function base64ToBytes(b64: string): Uint8Array {
+  const clean = b64.replace(/^data:[^,]*,/, "").replace(/[^A-Za-z0-9+/=]/g, "");
+  const out: number[] = [];
+  let buf = 0;
+  let bits = 0;
+  for (const ch of clean) {
+    if (ch === "=") break;
+    buf = (buf << 6) | B64.indexOf(ch);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((buf >> bits) & 0xff);
+    }
+  }
+  return new Uint8Array(out);
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    out += B64[a >> 2];
+    out += B64[((a & 3) << 4) | (b >> 4)];
+    out += i + 1 < bytes.length ? B64[((b & 15) << 2) | (c >> 6)] : "=";
+    out += i + 2 < bytes.length ? B64[c & 63] : "=";
+  }
+  return out;
+}
+
+// 上次分享的 zip：分享目标可能在面板关闭后才异步读取文件，分享落定
+// 后不得立即删；延到下次导出开始时清理旧包（cache 亦会系统回收）
+let pendingSharedZipUri = "";
+
+export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
+  const C = ctx.theme;
+  const styles = useMemo(() => makeStyles(C), [C]);
+  const { t, tf, showToast } = ctx;
+  const [enabled, setEnabled] = useState(isFeedbackEnabled());
+  const [logCount, setLogCount] = useState(getFeedbackLogs().length);
+  const [description, setDescription] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const exportingRef = useRef(false);
+  // 浅色红对比度：#EF4444 对浅底仅 3.46:1、白字对它 3.76:1，均不达
+  // WCAG 4.5；页内改深红（浅底 5.94:1、白字 6.47:1），深色保持亮红
+  const dangerText = ctx.resolvedTheme === "light" ? "#B91C1C" : C.red;
+  const dangerBg = "#B91C1C";
+  const clearDisabled = exporting || logCount === 0;
+
+  useEffect(() => {
+    const sync = () => {
+      setEnabled(isFeedbackEnabled());
+      setLogCount(getFeedbackLogs().length);
+    };
+    sync();
+    const unsub = subscribeFeedback(sync);
+    void loadFeedbackState().then(sync);
+    return unsub;
+  }, []);
+
+  const toggleEnabled = () => {
+    setFeedbackEnabled(!isFeedbackEnabled());
+    setEnabled(isFeedbackEnabled());
+  };
+
+  const doClear = async () => {
+    setConfirmClear(false);
+    await clearFeedbackLogs();
+    setLogCount(getFeedbackLogs().length);
+    showToast(t("feedbackCleared"));
+  };
+
+  const exportReport = async () => {
+    if (exportingRef.current) return;
+    logFeedback("操作 帮助与反馈 导出 开始点击");
+    exportingRef.current = true;
+    setExporting(true);
+    let zipUri = "";
+    let shared = false;
+    try {
+      // 延后清理上次分享的旧包（本次分享文件导出流程内不删）
+      if (pendingSharedZipUri) {
+        const stale = pendingSharedZipUri;
+        pendingSharedZipUri = "";
+        try {
+          await deleteAsync(stale, { idempotent: true });
+        } catch {
+          /* 清理失败不阻断导出，系统 cache 会回收 */
+        }
+      }
+      // ① 自动截图（失败降级，不阻断导出）
+      let shotBytes: Uint8Array | null = null;
+      let shotError = "";
+      try {
+        // JPEG 降体积：全屏 PNG 常数 MB，jpg q0.6 足够定位且包小一个量级
+        const shot = await captureScreen({ format: "jpg", quality: 0.6, result: "base64" });
+        const b64 =
+          typeof shot === "string" && /^(file:|content:)/.test(shot)
+            ? await readAsStringAsync(shot, { encoding: EncodingType.Base64 })
+            : String(shot ?? "");
+        shotBytes = base64ToBytes(b64);
+        if (shotBytes.length === 0) throw new Error("empty screenshot");
+      } catch (e: any) {
+        shotBytes = null;
+        shotError = redactFeedbackText(String(e?.message ?? e ?? "unknown"));
+      }
+
+      // ② 当前状态（不含访问密码哈希/代理地址等秘密）
+      const logs = getFeedbackLogs().slice(-FEEDBACK_LOG_LIMIT);
+      const state = {
+        app: "Luna TV",
+        version: APP_VERSION,
+        appVersion: APP_VERSION,
+        exportedAt: new Date().toISOString(),
+        platform: Platform.OS,
+        lang: ctx.lang,
+        themeMode: ctx.themeMode,
+        resolvedTheme: ctx.resolvedTheme,
+        description: redactFeedbackText(description).slice(0, 2000),
+        feedbackEnabled: isFeedbackEnabled(),
+        logCount: logs.length,
+        screenshot: shotBytes ? "ok" : `截图失败 screenshot failed: ${shotError}`,
+        videoSources: {
+          total: ctx.videoSources.length,
+          enabled: ctx.videoSources.filter((s) => s.enabled).length,
+          names: ctx.videoSources.map((s) => redactFeedbackText(s.name)),
+        },
+        liveSources: {
+          total: ctx.liveSources.length,
+          enabled: ctx.liveSources.filter((s) => s.enabled).length,
+        },
+        watchlistCount: ctx.myWatchlist.length,
+        historyCount: ctx.watchHistory.length,
+        recommendOn: ctx.recommendOn,
+        adultFilter: ctx.adultFilter,
+        lockEnabled: !!ctx.lockHash,
+        platformVersion: String(Platform.Version ?? ""),
+        window: (() => {
+          const w = Dimensions.get("window");
+          return { width: Math.round(w.width), height: Math.round(w.height), scale: w.scale, fontScale: w.fontScale };
+        })(),
+        playback: {
+          quality: ctx.quality,
+          speed: ctx.speed,
+          autoPlay: ctx.autoPlay,
+          loopSingle: ctx.loopSingle,
+          subtitlesOn: ctx.subtitlesOn,
+          subtitleConfigured: !!ctx.subtitleUrl,
+          autoSkip: ctx.autoSkip,
+        },
+        tvboxSubsCount: ctx.tvboxSubs.length,
+        searchHistoryCount: ctx.searchHistory.length,
+        liveFavoritesCount: ctx.liveFavorites.length,
+        liveRecentCount: ctx.liveRecent.length,
+        qosEnabled: ctx.qosEnabled,
+        proxyConfigured: {
+          general: !!ctx.networkProxy.general,
+          hls: !!ctx.networkProxy.hls,
+        },
+      };
+
+      // ③ 打包 zip 并经系统分享导出
+      const files: Record<string, Uint8Array> = {
+        "state.json": strToU8(JSON.stringify(state, null, 2)),
+        "logs.json": strToU8(JSON.stringify(logs, null, 2)),
+      };
+      if (shotBytes) files["screenshot.jpg"] = shotBytes;
+      const zip = zipSync(files);
+      const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+      const uri = `${cacheDirectory ?? ""}luna-feedback-${stamp}.zip`;
+      zipUri = uri;
+      await writeAsStringAsync(uri, bytesToBase64(zip), { encoding: EncodingType.Base64 });
+      if (await isAvailableAsync()) {
+        await shareAsync(uri, { mimeType: "application/zip", dialogTitle: t("feedbackExport") });
+        shared = true;
+        pendingSharedZipUri = uri;
+      } else {
+        throw new Error("sharing unavailable");
+      }
+      logFeedback("操作 帮助与反馈 导出反馈报告完成");
+      void flushFeedbackLogs();
+    } catch (e: any) {
+      showToast(t("feedbackExportFailed"));
+      logFeedback("操作 帮助与反馈 导出反馈报告失败", { error: String(e?.message ?? e ?? "") });
+    } finally {
+      // zip 清理：已分享的包保留待下次导出清理（分享目标可能异步
+      // 读取）；未分享出去的失败包立即删，防 cache 累积
+      if (zipUri && !shared) {
+        try {
+          await deleteAsync(zipUri, { idempotent: true });
+        } catch {
+          /* 清理失败不阻断，系统 cache 会回收 */
+        }
+      }
+      exportingRef.current = false;
+      setExporting(false);
+      setLogCount(getFeedbackLogs().length);
+    }
+  };
+
+  return (
+    <View>
+      <Text style={styles.intro}>{t("feedbackIntro")}</Text>
+      <View style={styles.card}>
+        <SettingSwitch
+          label={t("feedbackDiagLabel")}
+          desc={t("feedbackDiagDesc")}
+          on={enabled}
+          onToggle={toggleEnabled}
+        />
+      </View>
+      <Text style={styles.section}>{t("feedbackDescLabel")}</Text>
+      <View style={[styles.card, styles.cardPad]}>
+        <Text style={styles.hint}>{t("feedbackDescHint")}</Text>
+        <Text style={styles.hint}>{t("feedbackShotWarn")}</Text>
+        <TextInput
+          style={styles.input}
+          value={description}
+          onChangeText={setDescription}
+          placeholder={t("feedbackDescPh")}
+          placeholderTextColor={C.muted}
+          accessibilityLabel={t("feedbackDescLabel")}
+          multiline
+        />
+      </View>
+      <Text style={styles.count}>{tf("feedbackLogCount", { v0: logCount })}</Text>
+      <Pressable
+        style={[styles.exportBtn, exporting ? styles.btnDisabled : null]}
+        accessibilityLabel={t("feedbackExport")}
+        accessibilityState={{ disabled: exporting }}
+        disabled={exporting}
+        onPress={() => void exportReport()}
+      >
+        <Feather name="share-2" size={17} color={C.onPurple} />
+        <Text style={styles.exportText}>{exporting ? t("feedbackExporting") : t("feedbackExport")}</Text>
+      </Pressable>
+      <Pressable
+        style={[styles.clearBtn, clearDisabled ? styles.btnDisabled : null]}
+        accessibilityLabel={t("feedbackClear")}
+        accessibilityState={{ disabled: clearDisabled }}
+        disabled={clearDisabled}
+        onPress={() => {
+          if (!clearDisabled) { logFeedback("操作 帮助与反馈 清空日志 点击待确认"); setConfirmClear(true); }
+        }}
+      >
+        <Feather name="trash-2" size={16} color={dangerText} />
+        <Text style={[styles.clearText, { color: dangerText }]}>{t("feedbackClear")}</Text>
+      </Pressable>
+      {confirmClear ? (
+        <View style={styles.confirmRow}>
+          <Pressable
+            style={styles.cancelBtn}
+            accessibilityLabel={t("cancel")}
+            onPress={() => { logFeedback("操作 帮助与反馈 清空日志 取消"); setConfirmClear(false); }}
+          >
+            <Text style={styles.cancelText}>{t("cancel")}</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.confirmBtn, { backgroundColor: dangerBg }]}
+            accessibilityLabel={t("feedbackClearConfirm")}
+            onPress={() => void doClear()}
+          >
+            <Text style={styles.confirmText}>{t("feedbackClearConfirm")}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+const makeStyles = (C: ThemeTokens) =>
+  StyleSheet.create({
+    intro: { color: C.muted, fontSize: 13, lineHeight: 19, marginBottom: 12 },
+    card: { backgroundColor: C.surface, borderRadius: 14, overflow: "hidden", marginBottom: 4 },
+    cardPad: { padding: 14 },
+    section: { color: C.muted, fontSize: 13, marginTop: 16, marginBottom: 8 },
+    hint: { color: C.muted, fontSize: 13, lineHeight: 18, marginBottom: 10 },
+    input: {
+      color: C.text,
+      backgroundColor: C.surface2,
+      borderRadius: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      minHeight: 88,
+      fontSize: 15,
+      textAlignVertical: "top",
+    },
+    count: { color: C.muted, fontSize: 13, marginTop: 14, marginBottom: 10 },
+    exportBtn: {
+      backgroundColor: C.purple,
+      borderRadius: 12,
+      minHeight: 48,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 8,
+    },
+    btnDisabled: { opacity: 0.55 },
+    exportText: { color: C.onPurple, fontSize: 15, fontWeight: "600" },
+    clearBtn: {
+      minHeight: 48,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 8,
+      marginTop: 8,
+    },
+    clearText: { color: C.red, fontSize: 15 },
+    confirmRow: { flexDirection: "row", gap: 8, marginTop: 4 },
+    cancelBtn: {
+      flex: 1,
+      backgroundColor: C.surface2,
+      borderRadius: 12,
+      minHeight: 48,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    cancelText: { color: C.text, fontSize: 15, fontWeight: "600" },
+    confirmBtn: {
+      flex: 1,
+      borderRadius: 12,
+      minHeight: 48,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    confirmText: { color: C.onPurple, fontSize: 15, fontWeight: "600" },
+  });

@@ -27,6 +27,7 @@ import { Sheet } from "./Sheet";
 import { SettingSwitch } from "./Profile";
 import type { AppCtx, TvboxSub } from "./ctx";
 import type { ThemeTokens } from "./theme";
+import { logFeedback } from "./feedbackLog";
 
 
 const newId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -219,7 +220,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
 
   const expandableUrl = (id: string, label: string, url: string) =>
     url ? (
-      <Pressable onPress={() => setExpandedId(expandedId === id ? null : id)} accessibilityLabel={url}>
+      <Pressable onPress={() => { logFeedback(`操作 视频源 展开地址点击: ${url}`); setExpandedId(expandedId === id ? null : id); }} accessibilityLabel={url}>
         <Text style={styles.srcUrl} numberOfLines={expandedId === id ? undefined : 1}>
           {label}
           {expandedId === id ? url : shortSourceUrl(url)}
@@ -228,6 +229,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
     ) : null;
 
   const openAdd = (edit?: VideoSource) => {
+    logFeedback(edit ? `操作 视频源 编辑修改 打开: ${edit.name}` : "操作 视频源 新增添加 打开");
     if (edit) {
       setEditingId(edit.id);
       setName(edit.name || "");
@@ -266,6 +268,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
           return isDefault ? { ...s, isDefault: false } : s;
         }),
       );
+      logFeedback(`操作 视频源 编辑修改 保存: ${videoSources.find((x) => x.id === editingId)?.name || ""} -> ${n} ${a}`);
       showToast(t("videoSourceUpdated"));
     } else {
       if (videoSources.some((s) => normalizeUrlKey(s.api) === normalizeUrlKey(a))) {
@@ -276,12 +279,13 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
         ...prev.map((s) => (isDefault ? { ...s, isDefault: false } : s)),
         { id: newId("video"), name: n, api: a, detailUrl: du, enabled: true, isDefault, isAdult },
       ]);
+      logFeedback(`操作 视频源 新增添加 保存: ${n} ${a}`);
       showToast(t("videoAdded"));
     }
     setShowAdd(false);
   };
 
-  const importFromText = (rawText: string) => {
+  const importFromText = (rawText: string, via = "粘贴") => {
     if (diagnosing) return; // M2：诊断期间导入禁用（选文件/URL 异步回来也挡）
     const raw = rawText.trim();
     if (!raw) {
@@ -306,6 +310,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
         added += 1;
       });
       setVideoSources(merged);
+      logFeedback(`操作 视频源 导入${via}: 新增${added}个 共${found.length}个`);
       setImportText("");
       setShowImport(false);
       showToast(added > 0 ? tf("importedVideo", { v0: added }) : t("videoAllExist"));
@@ -326,7 +331,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
         showToast(t("importUrlFail"));
         return;
       }
-      importFromText(await res.text());
+      importFromText(await res.text(), `URL链接 ${url}`);
       setImportUrl("");
     } catch (e: any) {
       showToast(tf("importFail", { v0: e.message || t("cannotReadLink") }));
@@ -338,7 +343,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
       const txt = await pickTextFile();
       if (txt === null) return;
       setImportText(txt);
-      importFromText(txt);
+      importFromText(txt, "选文件");
     } catch (e: any) {
       showToast(tf("importFail", { v0: e.message || t("parseFail") }));
     }
@@ -425,6 +430,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
       // worker/testDiagLeg 已逐源兜底；此处只保证 finally 恢复状态
     } finally {
       // M4/M1：无论成败/异常/abort，按钮状态恢复、单飞名额释放
+      logFeedback(controller.signal.aborted ? `操作 视频源 网络诊断 中止结束: ${results.filter(Boolean).length}/${targets.length}个源` : `操作 视频源 网络诊断 完成结束结果: ${results.filter(Boolean).length}/${targets.length}个源`);
       if (diagFlight?.controller === controller) diagFlight = null;
       if (diagCtrlRef.current === controller) diagCtrlRef.current = null;
       setDiagnosing(false);
@@ -444,10 +450,12 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
     setDiagResults([]);
     setDiagTotal(videoSources.length);
     setDiagnosing(true);
+    logFeedback(`操作 视频源 网络诊断 开始启动点击: ${videoSources.length}个源`);
     void runDiagnose(controller, [...videoSources], generalProxy).catch(() => {});
   };
 
   const onExport = () => {
+    logFeedback(`操作 视频源 网络诊断 导出诊断报告 点击: ${diagResults.length}条`);
     const generalProxy = diagProxy;
     const proxyConfigured = Boolean(generalProxy);
     const lines: string[] = [];
@@ -482,14 +490,14 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
           accessibilityLabel={t("import")}
           disabled={diagnosing}
           accessibilityState={{ disabled: diagnosing }}
-          onPress={() => setShowImport(true)}
+          onPress={() => { logFeedback("操作 视频源 导入 打开点击"); setShowImport(true); }}
         >
           <Text style={styles.opGhostText}>{t("import")}</Text>
         </Pressable>
         <Pressable
           style={styles.opGhost}
           accessibilityLabel={t("export")}
-          onPress={() => void shareJson(JSON.stringify(videoSources, null, 2), () => showToast(t("exportFailed")))}
+          onPress={() => { logFeedback(`操作 视频源 导出点击: ${videoSources.length}个源`); void shareJson(JSON.stringify(videoSources, null, 2), () => showToast(t("exportFailed"))); }}
         >
           <Text style={styles.opGhostText}>{t("export")}</Text>
         </Pressable>
@@ -552,6 +560,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                   style={styles.iconBtn}
                   accessibilityLabel={t("setAsDefault")}
                   onPress={() => {
+                    logFeedback(`操作 视频源 设为默认: ${s.name}`);
                     setVideoSources((prev) => prev.map((x) => ({ ...x, isDefault: x.id === s.id })));
                     showToast(t("defaultSet"));
                   }}
@@ -569,7 +578,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                 </Pressable>
                 <Switch
                   value={!!s.enabled}
-                  onValueChange={() => setVideoSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, enabled: !x.enabled } : x)))}
+                  onValueChange={() => { logFeedback(`操作 视频源 ${!s.enabled ? "启用" : "停用"}启停: ${s.name}=${!s.enabled ? "开" : "关"}`); setVideoSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, enabled: !x.enabled } : x))); }}
                   trackColor={{ false: C.switchOff, true: C.purple }}
                   thumbColor={C.onPurple}
                   accessibilityLabel={tf("enableAria", { v0: s.name })}
@@ -579,7 +588,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                   accessibilityLabel={t("deleteVideoSource")}
                   disabled={diagnosing}
                   accessibilityState={{ disabled: diagnosing }}
-                  onPress={() => setDeleteTarget(s)}
+                  onPress={() => { logFeedback(`操作 视频源 删除 点击待确认: ${s.name}`); setDeleteTarget(s); }}
                 >
                   <Feather name="trash-2" size={17} color={C.text2} />
                 </Pressable>
@@ -637,13 +646,13 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
           accessibilityLabel={t("confirmDelete")}
           onPress={() => {
             if (diagnosing) return; // M2：诊断期间删除禁用（入口已 disabled，此为旁路兜底）
-            if (deleteTarget) { const idx = videoSources.findIndex((s) => s.id === deleteTarget.id); const removed = deleteTarget; setVideoSources((prev) => prev.filter((s) => s.id !== removed.id)); showToast(t("videoDeleted"), "info", { label: t("undoAction"), onPress: () => setVideoSources((prev) => restoreAt(prev, removed, idx, (x) => normalizeUrlKey(x.api))) }); }
+            if (deleteTarget) { const idx = videoSources.findIndex((s) => s.id === deleteTarget.id); const removed = deleteTarget; logFeedback(`操作 视频源 删除确认: ${removed.name}`); setVideoSources((prev) => prev.filter((s) => s.id !== removed.id)); showToast(t("videoDeleted"), "info", { label: t("undoAction"), onPress: () => { logFeedback(`操作 视频源 撤销删除 undo: ${removed.name}`); setVideoSources((prev) => restoreAt(prev, removed, idx, (x) => normalizeUrlKey(x.api))); } }); }
             setDeleteTarget(null);
           }}
         >
           <Text style={styles.primaryBtnText}>{t("confirmDelete")}</Text>
         </Pressable>
-        <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => setDeleteTarget(null)}>
+        <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => { logFeedback(`操作 视频源 删除 取消: ${deleteTarget?.name || ""}`); setDeleteTarget(null); }}>
           <Text style={styles.ghostBtnText}>{t("cancel")}</Text>
         </Pressable>
       </Sheet>
@@ -672,7 +681,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
 
   const expandableUrl = (id: string, label: string, url: string) =>
     url ? (
-      <Pressable onPress={() => setExpandedId(expandedId === id ? null : id)} accessibilityLabel={url}>
+      <Pressable onPress={() => { logFeedback(`操作 直播源 展开地址点击: ${url}`); setExpandedId(expandedId === id ? null : id); }} accessibilityLabel={url}>
         <Text style={styles.srcUrl} numberOfLines={expandedId === id ? undefined : 1}>
           {label}
           {expandedId === id ? url : shortSourceUrl(url)}
@@ -681,6 +690,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
     ) : null;
 
   const toggleFavorite = (s: LiveSource) => {
+    logFeedback(`操作 直播源 ${liveFavorites.some((f: any) => f.m3u === s.m3u) ? "取消收藏" : "收藏"}: ${s.name}`);
     if (liveFavorites.some((f: any) => f.m3u === s.m3u)) {
       setLiveFavorites(liveFavorites.filter((f: any) => f.m3u !== s.m3u));
       showToast(t("unfavDone"));
@@ -693,21 +703,25 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
   };
 
   const checkSource = async (s: LiveSource) => {
+    logFeedback(`操作 直播源 检测 开始: ${s.name}`);
     setChannelState((prev) => ({ ...prev, [s.id]: "loading" }));
     try {
       const chans = await fetchLiveChannels(s);
       setLiveChannels((prev) => ({ ...prev, [s.id]: chans }));
       setChannelState((prev) => ({ ...prev, [s.id]: "ok" }));
       setLiveSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, channelCount: chans.length, channelState: "ok" } : x)));
+      logFeedback(`操作 直播源 检测 完成: ${s.name} ${chans.length}个频道`);
       showToast(tf("checkDoneChannels", { v0: chans.length }));
     } catch {
       setChannelState((prev) => ({ ...prev, [s.id]: "fail" }));
       setLiveSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, channelState: "fail" } : x)));
+      logFeedback(`操作 直播源 检测 失败: ${s.name}`);
       showToast(t("checkFailedSub"));
     }
   };
 
   const openEpg = async (s: LiveSource) => {
+    logFeedback(`操作 直播源 节目单EPG 打开: ${s.name}`);
     if (!s.epg) {
       showToast(t("sourceNoEpg"));
       return;
@@ -719,6 +733,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
       if (!res.ok) throw new Error("HTTP " + res.status);
       const programs = parseEpgXml(await res.text());
       setEpgModal({ source: s, programs });
+      logFeedback(`操作 直播源 节目单EPG 加载完成: ${s.name} ${programs.length}条`);
       if (programs.length === 0) showToast(t("noEpgData"));
     } catch {
       setEpgModal(null);
@@ -743,6 +758,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
       showToast(t("subAlreadyExists"));
       return;
     }
+    logFeedback(`操作 直播源 新增添加 保存: ${n} ${m3u}`);
     setLiveSources((prev) => [...prev, { id: newId("live"), name: n, m3u, epg: addEpg.trim(), enabled: true }]);
     setShowAdd(false);
     setAddName("");
@@ -751,7 +767,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
     showToast(t("liveAdded"));
   };
 
-  const importFromText = (rawText: string) => {
+  const importFromText = (rawText: string, via = "粘贴") => {
     const raw = rawText.trim();
     if (!raw) {
       showToast(t("pasteM3uJsonFirst"));
@@ -775,6 +791,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
         added += 1;
       });
       setLiveSources(merged);
+      logFeedback(`操作 直播源 导入${via}: 新增${added}个 共${live.length}个`);
       setImportText("");
       setShowImport(false);
       showToast(added > 0 ? tf("importedLive", { v0: added }) : t("liveAllExist"));
@@ -788,6 +805,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
       return;
     }
     const id = newId("live");
+    logFeedback(`操作 直播源 导入${via}M3U: ${chans.length}个频道`);
     setLiveSources((prev) => [...prev, { id, name: t("pastedM3u"), m3u: chans[0].url, epg: "", enabled: true, channelCount: chans.length, channelState: "ok" }]);
     setLiveChannels((prev) => ({ ...prev, [id]: chans }));
     setImportText("");
@@ -815,6 +833,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
     } catch {
       /* 用原链接作名字 */
     }
+    logFeedback(`操作 直播源 导入URL链接添加订阅: ${host} ${url}`);
     setLiveSources((prev) => [...prev, { id: newId("live"), name: host, m3u: url, epg: "", enabled: true }]);
     setImportUrl("");
     setShowImport(false);
@@ -826,7 +845,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
       const txt = await pickTextFile(["application/json", "text/plain", "audio/x-mpegurl", "*/*"]);
       if (txt === null) return;
       setImportText(txt);
-      importFromText(txt);
+      importFromText(txt, "选文件");
     } catch (e: any) {
       showToast(tf("importFail", { v0: e.message || t("parseFail") }));
     }
@@ -835,17 +854,17 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
   return (
     <View>
       <View style={styles.ops}>
-        <Pressable style={styles.opPrimary} accessibilityLabel={t("addLive")} onPress={() => setShowAdd(true)}>
+        <Pressable style={styles.opPrimary} accessibilityLabel={t("addLive")} onPress={() => { logFeedback("操作 直播源 新增添加 打开"); setShowAdd(true); }}>
           <GradientFill />
           <Feather name="plus" size={14} color={C.onPurple} /><Text style={styles.opPrimaryText}>{t("addLive")}</Text>
         </Pressable>
-        <Pressable style={styles.opGhost} accessibilityLabel={t("import")} onPress={() => setShowImport(true)}>
+        <Pressable style={styles.opGhost} accessibilityLabel={t("import")} onPress={() => { logFeedback("操作 直播源 导入 打开点击"); setShowImport(true); }}>
           <Text style={styles.opGhostText}>{t("import")}</Text>
         </Pressable>
         <Pressable
           style={styles.opGhost}
           accessibilityLabel={t("export")}
-          onPress={() => void shareJson(JSON.stringify(liveSources, null, 2), () => showToast(t("exportFailed")))}
+          onPress={() => { logFeedback(`操作 直播源 导出点击: ${liveSources.length}个源`); void shareJson(JSON.stringify(liveSources, null, 2), () => showToast(t("exportFailed"))); }}
         >
           <Text style={styles.opGhostText}>{t("export")}</Text>
         </Pressable>
@@ -874,7 +893,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
                   </Text>
                 </View>
                 <View style={styles.srcActions}>
-                  <Pressable style={styles.iconBtn} accessibilityLabel={t("play")} onPress={() => playLiveSource(s)}>
+                  <Pressable style={styles.iconBtn} accessibilityLabel={t("play")} onPress={() => { logFeedback(`操作 直播源 播放: ${s.name}`); playLiveSource(s); }}>
                     <Feather name="play" size={16} color={C.text2} />
                   </Pressable>
                   <Pressable style={styles.iconBtn} accessibilityLabel={t("liveCheck")} onPress={() => void checkSource(s)}>
@@ -888,12 +907,12 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
                   </Pressable>
                   <Switch
                     value={!!s.enabled}
-                    onValueChange={() => setLiveSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, enabled: !x.enabled } : x)))}
+                    onValueChange={() => { logFeedback(`操作 直播源 ${!s.enabled ? "启用" : "停用"}启停: ${s.name}=${!s.enabled ? "开" : "关"}`); setLiveSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, enabled: !x.enabled } : x))); }}
                     trackColor={{ false: C.switchOff, true: C.purple }}
                     thumbColor={C.onPurple}
                     accessibilityLabel={tf("enableAria", { v0: s.name })}
                   />
-                  <Pressable style={styles.iconBtn} accessibilityLabel={t("deleteLiveSource")} onPress={() => setDeleteTarget(s)}>
+                  <Pressable style={styles.iconBtn} accessibilityLabel={t("deleteLiveSource")} onPress={() => { logFeedback(`操作 直播源 删除 点击待确认: ${s.name}`); setDeleteTarget(s); }}>
                     <Feather name="trash-2" size={17} color={C.text2} />
                   </Pressable>
                 </View>
@@ -907,7 +926,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
           <Text style={styles.subpageSection}>{t("liveFavorites")}</Text>
           <View style={styles.card}>
             {liveFavorites.map((f: any, i: number) => (
-              <Pressable key={`${f.m3u}-${i}`} style={styles.favRow} accessibilityLabel={f.name} onPress={() => playLiveChannel({ name: f.name, url: f.m3u, logo: f.logo || "", group: f.group || "", tvgId: "" })}>
+              <Pressable key={`${f.m3u}-${i}`} style={styles.favRow} accessibilityLabel={f.name} onPress={() => { logFeedback(`操作 直播 收藏频道行播放: ${f.name}`); playLiveChannel({ name: f.name, url: f.m3u, logo: f.logo || "", group: f.group || "", tvgId: "" }); }}>
                 <Feather name="heart" size={14} color={C.red} />
                 <Text style={styles.favName} numberOfLines={1}>
                   {f.name}
@@ -923,7 +942,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
           <Text style={styles.subpageSection}>{t("liveRecent")}</Text>
           <View style={styles.card}>
             {liveRecent.map((r: any, i: number) => (
-              <Pressable key={`${r.m3u}-${i}`} style={styles.favRow} accessibilityLabel={r.name} onPress={() => playLiveChannel({ name: r.name, url: r.m3u, logo: r.logo || "", group: r.group || "", tvgId: "" })}>
+              <Pressable key={`${r.m3u}-${i}`} style={styles.favRow} accessibilityLabel={r.name} onPress={() => { logFeedback(`操作 直播 最近频道行播放: ${r.name}`); playLiveChannel({ name: r.name, url: r.m3u, logo: r.logo || "", group: r.group || "", tvgId: "" }); }}>
                 <Feather name="clock" size={14} color={C.muted} />
                 <Text style={styles.favName} numberOfLines={1}>
                   {r.name}
@@ -1010,13 +1029,13 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
           style={styles.primaryBtn}
           accessibilityLabel={t("confirmDelete")}
           onPress={() => {
-            if (deleteTarget) { const idx = liveSources.findIndex((s) => s.id === deleteTarget.id); const removed = deleteTarget; setLiveSources((prev) => prev.filter((s) => s.id !== removed.id)); showToast(t("liveDeleted"), "info", { label: t("undoAction"), onPress: () => setLiveSources((prev) => restoreAt(prev, removed, idx, (x) => normalizeUrlKey(x.m3u))) }); }
+            if (deleteTarget) { const idx = liveSources.findIndex((s) => s.id === deleteTarget.id); const removed = deleteTarget; logFeedback(`操作 直播源 删除确认: ${removed.name}`); setLiveSources((prev) => prev.filter((s) => s.id !== removed.id)); showToast(t("liveDeleted"), "info", { label: t("undoAction"), onPress: () => { logFeedback(`操作 直播源 撤销删除 undo: ${removed.name}`); setLiveSources((prev) => restoreAt(prev, removed, idx, (x) => normalizeUrlKey(x.m3u))); } }); }
             setDeleteTarget(null);
           }}
         >
           <Text style={styles.primaryBtnText}>{t("confirmDelete")}</Text>
         </Pressable>
-        <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => setDeleteTarget(null)}>
+        <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => { logFeedback(`操作 直播源 删除 取消: ${deleteTarget?.name || ""}`); setDeleteTarget(null); }}>
           <Text style={styles.ghostBtnText}>{t("cancel")}</Text>
         </Pressable>
       </Sheet>
@@ -1047,7 +1066,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
     return { addedVideo: newVideo.length, addedLive: newLive.length };
   };
 
-  const importFromText = (rawText: string, recordSub?: { url: string; name: string }) => {
+  const importFromText = (rawText: string, recordSub?: { url: string; name: string }, via = "粘贴") => {
     const raw = rawText.trim();
     if (!raw) {
       showToast(t("pasteJsonFirst"));
@@ -1064,7 +1083,8 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
         showToast(t("noTvboxSources"));
         return;
       }
-      mergeSources(video, live);
+      const mergedCounts = mergeSources(video, live);
+      logFeedback(`操作 TVBox 导入${via}: 视频源${video.length}个 直播源${live.length}个 新增视频${mergedCounts.addedVideo}个 新增直播${mergedCounts.addedLive}个`);
       if (recordSub) {
         setTvboxSubs((prev) => (prev.some((s) => normalizeUrlKey(s.url) === normalizeUrlKey(recordSub.url)) ? prev : [...prev, { id: `sub-${Date.now()}`, url: recordSub.url, name: recordSub.name, addedAt: new Date().toISOString() }]));
       }
@@ -1099,7 +1119,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
       } catch {
         /* 用原链接作名字 */
       }
-      importFromText(text, { url: u, name: host });
+      importFromText(text, { url: u, name: host }, `URL链接 ${u}`);
       setUrl("");
     } catch (e: any) {
       showToast(tf("importFail", { v0: e.message || t("cannotReadLink") }));
@@ -1111,13 +1131,14 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
       const txt = await pickTextFile();
       if (txt === null) return;
       setPaste(txt);
-      importFromText(txt);
+      importFromText(txt, undefined, "选文件");
     } catch (e: any) {
       showToast(tf("importFail", { v0: e.message || t("parseFail") }));
     }
   };
 
   const syncSub = async (sub: TvboxSub) => {
+    logFeedback(`操作 TVBox 同步订阅 开始: ${sub.name} ${sub.url}`);
     try {
       const res = await fetchWithTimeout(sub.url);
       if (!res.ok) {
@@ -1127,6 +1148,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
       const parsed = parseImportJson(await res.text());
       const { video, live } = extractTvboxSources(parsed);
       const { addedVideo, addedLive } = mergeSources(video, live);
+      logFeedback(`操作 TVBox 同步订阅 完成: ${sub.name} ${sub.url} 新增视频${addedVideo}个 新增直播${addedLive}个`);
       showToast(addedVideo > 0 || addedLive > 0 ? tf("syncedVideoLive", { v0: addedVideo, v1: addedLive > 0 ? tf("liveSuffix", { v0: addedLive }) : "" }) : t("alreadyLatestNoNew"));
     } catch (e: any) {
       showToast(tf("syncFail", { v0: e.message || t("cannotReadLink") }));
@@ -1139,7 +1161,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
         <Text style={styles.settingRowLabel}>{t("menuTvbox")}</Text>
         <Text style={styles.settingRowDesc}>{t("tvboxIntroText")}</Text>
       </View>
-      <Pressable style={styles.primaryBtn} accessibilityLabel={t("importTvbox")} onPress={() => setImportOpen(true)}>
+      <Pressable style={styles.primaryBtn} accessibilityLabel={t("importTvbox")} onPress={() => { logFeedback("操作 TVBox 导入 打开点击"); setImportOpen(true); }}>
         <GradientFill />
         <Text style={styles.primaryBtnText}>{t("importTvbox")}</Text>
       </Pressable>
@@ -1157,7 +1179,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
                 <Text style={styles.srcName} numberOfLines={1}>
                   {sub.name}
                 </Text>
-                <Pressable onPress={() => setExpandedId(expandedId === sub.id ? null : sub.id)} accessibilityLabel={sub.url}>
+                <Pressable onPress={() => { logFeedback(`操作 TVBox 展开地址点击: ${sub.url}`); setExpandedId(expandedId === sub.id ? null : sub.id); }} accessibilityLabel={sub.url}>
                   <Text style={styles.srcUrl} numberOfLines={expandedId === sub.id ? undefined : 1}>
                     {expandedId === sub.id ? sub.url : shortSourceUrl(sub.url)}
                   </Text>
@@ -1167,7 +1189,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
                 <Pressable style={styles.iconBtn} accessibilityLabel={t("syncSub")} onPress={() => void syncSub(sub)}>
                   <Feather name="refresh-cw" size={16} color={C.text2} />
                 </Pressable>
-                <Pressable style={styles.iconBtn} accessibilityLabel={t("deleteSub")} onPress={() => setDeleteId(sub.id)}>
+                <Pressable style={styles.iconBtn} accessibilityLabel={t("deleteSub")} onPress={() => { logFeedback(`操作 TVBox 删除订阅 点击待确认: ${sub.name} ${sub.url}`); setDeleteId(sub.id); }}>
                   <Feather name="trash-2" size={17} color={C.text2} />
                 </Pressable>
               </View>
@@ -1212,14 +1234,15 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
           onPress={() => {
             const idx = tvboxSubs.findIndex((s) => s.id === deleteId);
             const removed = tvboxSubs[idx];
+            logFeedback(`操作 TVBox 删除订阅 确认: ${removed?.name || ""} ${removed?.url || ""}`);
             setTvboxSubs(tvboxSubs.filter((s) => s.id !== deleteId));
             setDeleteId(null);
-            showToast(t("subDeletedKept"), "info", removed ? { label: t("undoAction"), onPress: () => setTvboxSubs((prev) => restoreAt(prev, removed, idx, (x) => normalizeUrlKey(x.url))) } : undefined);
+            showToast(t("subDeletedKept"), "info", removed ? { label: t("undoAction"), onPress: () => { logFeedback(`操作 TVBox 撤销删除订阅 undo: ${removed.name}`); setTvboxSubs((prev) => restoreAt(prev, removed, idx, (x) => normalizeUrlKey(x.url))); } } : undefined);
           }}
         >
           <Text style={styles.primaryBtnText}>{t("confirmDelete")}</Text>
         </Pressable>
-        <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => setDeleteId(null)}>
+        <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => { logFeedback("操作 TVBox 删除订阅 取消"); setDeleteId(null); }}>
           <Text style={styles.ghostBtnText}>{t("cancel")}</Text>
         </Pressable>
       </Sheet>

@@ -25,6 +25,7 @@ import {
   type VideoSource,
 } from "./data";
 import { pickTextFile } from "./files";
+import { logFeedback, resetFeedbackState } from "./feedbackLog";
 import { Sheet } from "./Sheet";
 import type { AppCtx } from "./ctx";
 import type { ThemeTokens } from "./theme";
@@ -402,7 +403,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
   const [clearTarget, setClearTarget] = useState<"watch" | "favorites" | "search" | null>(null);
   const [factoryOpen, setFactoryOpen] = useState(false);
 
-  const importFromText = (rawText: string) => {
+  const importFromText = (rawText: string, via = "粘贴") => {
     const raw = rawText.trim();
     if (!raw) {
       showToast(t("pasteJsonFirst"));
@@ -415,6 +416,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
         showToast(t("unknownConfigFormat"), "error");
         return;
       }
+      logFeedback(`操作 数据与配置 导入${via}: 视频源${r.video}个 直播源${r.live}个 收藏${r.fav}个 历史${r.hist}个`);
       setPaste("");
       setShowImport(false);
       // 导入计数反馈（对齐参考版）
@@ -444,7 +446,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
         showToast(t("importUrlFail"));
         return;
       }
-      importFromText(await res.text());
+      importFromText(await res.text(), `URL链接 ${u}`);
       setUrl("");
     } catch (e: any) {
       showToast(tf("importFail", { v0: e.message || t("cannotReadLink") }));
@@ -456,13 +458,14 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
       const txt = await pickTextFile();
       if (txt === null) return;
       setPaste(txt);
-      importFromText(txt);
+      importFromText(txt, "选文件");
     } catch (e: any) {
       showToast(tf("importFail", { v0: e.message || t("parseFail") }));
     }
   };
 
   const shareExport = async () => {
+    logFeedback("操作 数据与配置 导出 保存文件 点击");
     try {
       await Share.share({ message: JSON.stringify(buildExportJson(ctx), null, 2) });
       setShowExport(false);
@@ -472,23 +475,26 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
   };
 
   const doClear = (kind: "watch" | "favorites" | "search") => {
+    logFeedback(kind === "watch" ? `操作 数据与配置 清除观看记录 确认: ${ctx.watchHistory.length}条` : kind === "favorites" ? `操作 数据与配置 清除追剧 确认: ${ctx.myWatchlist.length}部` : `操作 数据与配置 清除搜索历史 确认: ${ctx.searchHistory.length}条`);
     if (kind === "watch") {
       const backup = ctx.watchHistory;
       ctx.setWatchHistory([]);
-      showToast(t("watchRecordsCleared"), "info", { label: t("undoAction"), onPress: () => ctx.setWatchHistory((prev) => { const seen = new Set(prev.map((x: any) => x.id)); return [...backup.filter((x: any) => !seen.has(x.id)), ...prev]; }) });
+      showToast(t("watchRecordsCleared"), "info", { label: t("undoAction"), onPress: () => { logFeedback("操作 数据与配置 撤销清除观看记录 undo"); ctx.setWatchHistory((prev) => { const seen = new Set(prev.map((x: any) => x.id)); return [...backup.filter((x: any) => !seen.has(x.id)), ...prev]; }); } });
     } else if (kind === "favorites") {
       const backup = ctx.myWatchlist;
       ctx.setMyWatchlist([]);
-      showToast(t("watchlistCleared"), "info", { label: t("undoAction"), onPress: () => ctx.setMyWatchlist((prev) => [...backup.filter((id) => !prev.includes(id)), ...prev]) });
+      showToast(t("watchlistCleared"), "info", { label: t("undoAction"), onPress: () => { logFeedback("操作 数据与配置 撤销清除追剧 undo"); ctx.setMyWatchlist((prev) => [...backup.filter((id) => !prev.includes(id)), ...prev]); } });
     } else {
       const backup = ctx.searchHistory;
       ctx.setSearchHistory([]);
-      showToast(t("searchHistCleared"), "info", { label: t("undoAction"), onPress: () => ctx.setSearchHistory((prev) => { const seen = new Set(prev.map((x) => x.keyword.trim().toLowerCase())); return [...backup.filter((x) => !seen.has(x.keyword.trim().toLowerCase())), ...prev].slice(0, 50); }) });
+      showToast(t("searchHistCleared"), "info", { label: t("undoAction"), onPress: () => { logFeedback("操作 数据与配置 撤销清除搜索历史 undo"); ctx.setSearchHistory((prev) => { const seen = new Set(prev.map((x) => x.keyword.trim().toLowerCase())); return [...backup.filter((x) => !seen.has(x.keyword.trim().toLowerCase())), ...prev].slice(0, 50); }); } });
     }
     setClearTarget(null);
   };
 
   const doFactoryReset = async () => {
+    // 先清诊断日志模块状态（作废防抖旧写），再清全部 luna- 存储
+    await resetFeedbackState();
     try {
       const keys = await AsyncStorage.getAllKeys();
       const lunaKeys = keys.filter((k) => k.startsWith("luna-"));
@@ -508,34 +514,34 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
     <View>
       <Text style={styles.subpageSection}>{t("configMgmt")}</Text>
       <View style={styles.card}>
-        <Pressable style={styles.menuRow} accessibilityLabel={t("importConfig")} onPress={() => setShowImport(true)}>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("importConfig")} onPress={() => { logFeedback("操作 数据与配置 导入配置 打开点击"); setShowImport(true); }}>
           <Text style={styles.menuRowLabel}>{t("importConfig")}</Text>
           <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
-        <Pressable style={styles.menuRow} accessibilityLabel={t("exportConfigBtn")} onPress={() => setShowExport(true)}>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("exportConfigBtn")} onPress={() => { logFeedback("操作 数据与配置 导出配置 打开点击"); setShowExport(true); }}>
           <Text style={styles.menuRowLabel}>{t("exportConfigBtn")}</Text>
           <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
       </View>
       <Text style={styles.subpageSection}>{t("dataMgmt")}</Text>
       <View style={styles.card}>
-        <Pressable style={styles.menuRow} accessibilityLabel={t("clearWatchRecords")} onPress={() => requireUnlock(() => setClearTarget("watch"))}>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("clearWatchRecords")} onPress={() => { logFeedback("操作 数据与配置 清除观看记录 点击待确认"); requireUnlock(() => setClearTarget("watch")); }}>
           <Text style={styles.menuRowLabel}>{t("clearWatchRecords")}</Text>
           <Text style={styles.menuRowValue}>{tf("countRecords", { v0: watchHistory.length })}</Text>
           <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
-        <Pressable style={styles.menuRow} accessibilityLabel={t("clearWatchlistAction")} onPress={() => requireUnlock(() => setClearTarget("favorites"))}>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("clearWatchlistAction")} onPress={() => { logFeedback("操作 数据与配置 清除追剧 点击待确认"); requireUnlock(() => setClearTarget("favorites")); }}>
           <Text style={styles.menuRowLabel}>{t("clearWatchlistAction")}</Text>
           <Text style={styles.menuRowValue}>{tf("countTitlesBadge", { v0: myWatchlist.length })}</Text>
           <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
-        <Pressable style={styles.menuRow} accessibilityLabel={t("clearSearchHistory")} onPress={() => requireUnlock(() => setClearTarget("search"))}>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("clearSearchHistory")} onPress={() => { logFeedback("操作 数据与配置 清除搜索历史 点击待确认"); requireUnlock(() => setClearTarget("search")); }}>
           <Text style={styles.menuRowLabel}>{t("clearSearchHistory")}</Text>
           <Text style={styles.menuRowValue}>{tf("countRecords", { v0: searchHistory.length })}</Text>
           <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
       </View>
-      <Pressable style={styles.dangerBtn} accessibilityLabel={t("factoryReset")} onPress={() => requireUnlock(() => setFactoryOpen(true))}>
+      <Pressable style={styles.dangerBtn} accessibilityLabel={t("factoryReset")} onPress={() => { logFeedback("操作 数据与配置 恢复出厂 点击待确认"); requireUnlock(() => setFactoryOpen(true)); }}>
         <Text style={styles.dangerBtnText}>{t("factoryReset")}</Text>
       </Pressable>
 
@@ -576,6 +582,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
           style={styles.primaryBtn}
           accessibilityLabel={t("copyJson")}
           onPress={() => {
+            logFeedback("操作 数据与配置 导出 复制JSON 点击");
             void Clipboard.setStringAsync(exportJson)
               .then(() => showToast(t("copied"), "success"))
               .catch(() => showToast(t("copyFailed"), "error"));
@@ -594,7 +601,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
           <GradientFill />
           <Text style={styles.primaryBtnText}>{t("confirmClear")}</Text>
         </Pressable>
-        <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => setClearTarget(null)}>
+        <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => { logFeedback("操作 数据与配置 清除 取消"); setClearTarget(null); }}>
           <Text style={styles.ghostBtnText}>{t("cancel")}</Text>
         </Pressable>
       </Sheet>
@@ -605,7 +612,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
           <GradientFill />
           <Text style={styles.primaryBtnText}>{t("confirmFactoryReset")}</Text>
         </Pressable>
-        <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => setFactoryOpen(false)}>
+        <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => { logFeedback("操作 数据与配置 恢复出厂 取消"); setFactoryOpen(false); }}>
           <Text style={styles.ghostBtnText}>{t("cancel")}</Text>
         </Pressable>
       </Sheet>
