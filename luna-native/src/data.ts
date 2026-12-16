@@ -302,6 +302,18 @@ function releaseFetchSlot() {
   const [next] = fetchWaiters.splice(idx, 1);
   next.wake();
 }
+// 占用一个全局请求槽执行 fn（网络诊断等强制单路由探测用）：只占预算，
+// 不走竞速、不读不写路由记忆/熔断账。fn 内部须自带超时 race 落定，
+// 落定即释放槽——挂死的 body 被 race 抛弃后也不漏槽。排队受 signal
+// abort 与排队超时约束，排队时间不计入 fn 的单请求预算。
+export async function withFetchSlot<T>(signal: any, priority: FetchPriority, fn: () => Promise<T>): Promise<T> {
+  await acquireFetchSlot(signal, priority);
+  try {
+    return await fn();
+  } finally {
+    releaseFetchSlot();
+  }
+}
 export async function fetchJson(rawUrl: string, authToken = "", timeoutMs?: number, signal?: any, priority: FetchPriority = "interactive", onQueueWait?: (ms: number) => void): Promise<any> {
   if (typeof fetch !== "function") throw new Error("fetch 不可用");
   const queueWaitMs = await acquireFetchSlot(signal, priority);

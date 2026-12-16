@@ -1,7 +1,7 @@
 // 源管理（移植自 luna-prototype 批次 4）：视频源 / 直播源 / TVBox 订阅三页与各自弹窗。
 // 导入三路：选文件自动导入 / URL / 粘贴；导出用系统分享 JSON 文本。
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Share, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
@@ -17,6 +17,7 @@ import {
   parseM3u,
   normalizeUrlKey,
   restoreAt,
+  withFetchSlot,
   type EpgProgram,
   type LiveSource,
   type VideoSource,
@@ -31,6 +32,116 @@ import type { ThemeTokens } from "./theme";
 const newId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const shortSourceUrl = (u: string) => (u && u.length > 42 ? `${u.slice(0, 20)}…${u.slice(-14)}` : u || "");
 
+// 网络诊断：结果仅驻留组件状态，不写回源对象、不落盘、不进路由记忆/熔断账
+type DiagLeg = { status: "ok" | "fail" | "timeout"; ms: number; detail?: string | number };
+type DiagEntry = { id: string; name: string; api: string; direct: DiagLeg; proxy: DiagLeg | null };
+
+// 探测URL以源api为基址：去尾斜杠+/?ac=list；已含"?"且未含ac=时用&ac=list；已含ac=时用api本身
+const probeUrl = (api: string) => {
+  let a = api.trim();
+  if (/ac=/i.test(a)) return a;
+  if (a.includes("?")) return a + "&ac=list";
+  return a.replace(/\/+$/, "") + "/?ac=list";
+};
+
+// 合法 http(s) 地址才发探测：api 缺失/非字符串/非法 URL 直接判失败，
+// 不把垃圾地址发给源站或代理（M4）
+const isValidHttpUrl = (u: any): u is string => {
+  if (typeof u !== "string" || !u.trim()) return false;
+  try {
+    const parsed = new URL(u.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+
+// H1：200 不等于成功，body 必须为 CMS 形状。有 code 字段以 code 为准
+// （code=1 成功，code=0 等错误 JSON 即使带 list 也判失败）；无 code 时
+// 含 list/class 数组（含空数组）为合法 CMS 形状。停放页/WAF HTML、
+// 无关 JSON、空 body 均在此被判失败，UI 与导出报告同口径。
+const isCmsShape = (v: any): boolean => {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  if ("code" in v) return v.code === 1 || v.code === "1";
+  return Array.isArray(v.list) || Array.isArray(v.class);
+};
+
+// 单飞守卫（M1）：模块级，跨组件实例有效。同 tick 双击第二击在重渲染
+// 前到达、卸载重进新实例的 diagnosing 状态为假，都靠它挡住叠跑；
+// 卸载时 abort 本轮（见组件 cleanup），落定后 finally 释放名额。
+let diagFlight: { controller: AbortController } | null = null;
+
+// 单腿探测：占一个全局请求槽（M3，background 优先级，不走竞速、
+// 不污染路由记忆/熔断账）；8 秒预算覆盖 fetch + 读 body + 校验，
+// 耗时含读体，排队等槽不计入。超时/整轮 abort 用 race 强制落定，
+// body 挂死或不响应 abort 信号也不会卡死或漏槽（M4）。
+async function testDiagLeg(url: string, roundSignal: AbortSignal): Promise<DiagLeg> {
+  if (!isValidHttpUrl(url)) return { status: "fail", ms: 0 };
+  if (roundSignal.aborted) return { status: "fail", ms: 0 };
+  // 排队起点：等槽超时时 ms 报实际排队时长，不得报 0 误判源站超时
+  const queueStart = Date.now();
+  try {
+    return await withFetchSlot(roundSignal, "background", async () => {
+      const start = Date.now();
+      const ctrl = new AbortController();
+      let timedOut = false;
+      let timer: any = null;
+      let rejectAborted: (e: any) => void = () => {};
+      const aborted = new Promise<never>((_resolve, reject) => {
+        rejectAborted = reject;
+      });
+      const onRoundAbort = () => {
+        ctrl.abort();
+        rejectAborted(Object.assign(new Error("aborted"), { name: "AbortError" }));
+      };
+      if (roundSignal.aborted) onRoundAbort();
+      else roundSignal.addEventListener?.("abort", onRoundAbort);
+      const work = (async (): Promise<DiagLeg> => {
+        if (typeof fetch !== "function") throw new Error("fetch 不可用");
+        const res = await fetch(url, { signal: ctrl.signal });
+        if (!res || typeof res !== "object") return { status: "fail", ms: Date.now() - start };
+        if (!res.ok) return { status: "fail", ms: Date.now() - start, detail: res.status };
+        const body =
+          typeof res.text === "function"
+            ? await res.text()
+            : typeof res.json === "function"
+              ? await res.json()
+              : null;
+        const parsed =
+          typeof body === "string" ? JSON.parse(body.replace(/^\uFEFF/, "").trim()) : body;
+        return isCmsShape(parsed)
+          ? { status: "ok", ms: Date.now() - start }
+          : { status: "fail", ms: Date.now() - start };
+      })();
+      // race 落定后被抛弃的 work 后续拒绝不得变成未处理异常
+      work.catch(() => {});
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          ctrl.abort();
+          reject(Object.assign(new Error("timeout"), { name: "TimeoutError" }));
+        }, 8000);
+      });
+      try {
+        return await Promise.race([work, timeout, aborted]);
+      } catch (e: any) {
+        if (timedOut || e?.name === "TimeoutError") return { status: "timeout", ms: Date.now() - start };
+        if (roundSignal.aborted || e?.name === "AbortError") return { status: "fail", ms: Date.now() - start };
+        return { status: "fail", ms: Date.now() - start, detail: e?.message };
+      } finally {
+        if (timer) clearTimeout(timer);
+        roundSignal.removeEventListener?.("abort", onRoundAbort);
+      }
+    });
+  } catch (e: any) {
+    // 等槽阶段落定：排队超时判超时并标注 detail、ms 为实际排队时长
+    // （请求未发出，非源站超时），整轮 abort 判失败（结果会被丢弃）
+    if (e?.name === "QueueTimeoutError")
+      return { status: "timeout", ms: Date.now() - queueStart, detail: "排队超时" };
+    return { status: "fail", ms: 0, detail: e?.name === "AbortError" ? undefined : e?.message };
+  }
+}
+
 async function shareJson(json: string, onFail: () => void) {
   try {
     await Share.share({ message: json });
@@ -43,6 +154,10 @@ async function shareJson(json: string, onFail: () => void) {
 
 export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
+  // 浅色诊断配色（Lu 确认原型）：按钮深蓝字 #005A8A/浅蓝底（对比度 6.51），
+  // 结果成功深绿 #15803D（对白卡 5.02）/失败深红 #B91C1C（6.47）；
+  // 深色保持主题绿 #22C55E/红 #EF4444 与紫底白字不变
+  const isLight = ctx.resolvedTheme === "light";
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, videoSources, setVideoSources, showToast } = ctx;
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -57,6 +172,50 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
   const [showImport, setShowImport] = useState(false);
   const [importText, setImportText] = useState("");
   const [importUrl, setImportUrl] = useState("");
+  const [diagnosing, setDiagnosing] = useState(false);
+  const [diagResults, setDiagResults] = useState<DiagEntry[]>([]);
+  // 本轮诊断总源数（进度 N/M 的 M，启动时快照）；N=diagResults.length，
+  // 结果逐源两腿落定后才入列，故按源计、不按腿计
+  const [diagTotal, setDiagTotal] = useState(0);
+  // 诊断开始时的通用代理快照：报告按当时口径写，事后改代理不串账
+  const [diagProxy, setDiagProxy] = useState("");
+  const exportReady = !diagnosing && diagResults.length > 0;
+  const diagDisabled = diagnosing || videoSources.length === 0;
+  // 诊断按钮可见文案与 accessibilityLabel 共用同一字符串：诊断中带
+  // N/M 进度随逐源落定更新（读屏可听进度），未诊断/完成为「网络诊断」
+  const diagLabel = diagnosing
+    ? tf("diagProgress", { v0: diagResults.length, v1: diagTotal })
+    : t("networkDiagnose");
+  // 本实例正在跑的诊断轮次（卸载 abort 用）；已诊断列表签名（变更作废用）
+  const diagCtrlRef = useRef<AbortController | null>(null);
+  const diagSigRef = useRef<string | null>(null);
+  // 影响结果对应关系的签名：源 id/名/api。启停/设默认不改变签名，
+  // 结果保留；增/删/改名/改地址/导入新增都会改变签名。
+  const sourceSig = useMemo(
+    () =>
+      videoSources
+        .map((s) => `${s.id}\0${typeof s.name === "string" ? s.name : ""}\0${typeof s.api === "string" ? s.api : ""}`)
+        .join("\n"),
+    [videoSources],
+  );
+  // M1：卸载 abort 本轮，旧轮不与重进后的新轮叠加突破并发
+  useEffect(
+    () => () => {
+      diagCtrlRef.current?.abort();
+    },
+    [],
+  );
+  // M2 兜底：诊断期间入口已禁用（见下方按钮 disabled），但撤销 Toast
+  // 等旁路仍可能改列表；签名一变即作废本轮结果并 abort 在跑轮次，
+  // 诊断落定后增删改同样作废旧结果，导出重新置灰，绝不错位挂载。
+  useEffect(() => {
+    if (diagSigRef.current !== null && sourceSig !== diagSigRef.current) {
+      diagSigRef.current = null;
+      setDiagResults([]);
+      setDiagProxy("");
+      diagCtrlRef.current?.abort();
+    }
+  }, [sourceSig]);
 
   const expandableUrl = (id: string, label: string, url: string) =>
     url ? (
@@ -88,6 +247,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
   };
 
   const saveSource = () => {
+    if (diagnosing) return; // M2：诊断期间增删改禁用（入口已 disabled，此为旁路兜底）
     const n = name.trim();
     const a = api.trim();
     if (!n || !a) {
@@ -122,6 +282,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
   };
 
   const importFromText = (rawText: string) => {
+    if (diagnosing) return; // M2：诊断期间导入禁用（选文件/URL 异步回来也挡）
     const raw = rawText.trim();
     if (!raw) {
       showToast(t("pasteJsonFirst"));
@@ -183,14 +344,146 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
     }
   };
 
+  const legText = (leg: DiagLeg | null) => {
+    if (!leg) return t("diagProxyNotConfigured");
+    const st = leg.status === "ok" ? t("diagSuccess") : leg.status === "timeout" ? t("diagTimeout") : t("diagFail");
+    const detail = leg.detail !== undefined && leg.detail !== "" ? ` (${leg.detail})` : "";
+    return `${st} ${leg.ms}ms${detail}`;
+  };
+
+  // 结果行：两腿分别着色加粗（深色成功主题绿/失败主题红；浅色改深绿/
+  // 深红变体保对白卡对比度 ≥4.5），嵌套 Text
+  const legSpan = (leg: DiagLeg, key: string) => (
+    <Text
+      key={key}
+      style={{
+        color: leg.status === "ok" ? (isLight ? "#15803D" : C.green) : isLight ? "#B91C1C" : C.red,
+        fontWeight: "600",
+      }}
+    >
+      {legText(leg)}
+    </Text>
+  );
+  const diagResultNode = (e: DiagEntry) => (
+    <Text style={styles.diagResult}>
+      {`${t("diagDirect")} `}
+      {legSpan(e.direct, "d")}
+      {" · "}
+      {e.proxy ? `${t("diagProxy")} ` : t("diagProxyNotConfigured")}
+      {e.proxy ? legSpan(e.proxy, "p") : null}
+    </Text>
+  );
+
+  const generalProxyOf = () => (ctx.networkProxy.general || "").trim() || getGeneralProxyBase();
+
+  const runDiagnose = async (controller: AbortController, targets: VideoSource[], generalProxy: string) => {
+    const proxyConfigured = Boolean(generalProxy);
+    // 结果按源列表序占位、逐源落定即增量上屏（导出仍等全部落定才可用）
+    const results: Array<DiagEntry | null> = targets.map(() => null);
+    let idx = 0;
+    try {
+      // 4个worker池：一个源占槽直到直连与代理两腿都落定，才取下一个源
+      await Promise.all(
+        Array.from({ length: Math.min(4, targets.length) }, () =>
+          (async () => {
+            while (idx < targets.length) {
+              if (controller.signal.aborted) return;
+              const i = idx++;
+              const s = targets[i];
+              const name = typeof s?.name === "string" ? s.name : String(s?.name ?? "");
+              const api = typeof s?.api === "string" ? s.api : String(s?.api ?? "");
+              let entry: DiagEntry;
+              try {
+                if (!isValidHttpUrl(s?.api)) {
+                  // M4：api 缺失/非字符串/非法 URL，该源两腿直接判失败，
+                  // 不抛错、不卡死，其他源照常
+                  const failLeg: DiagLeg = { status: "fail", ms: 0 };
+                  entry = { id: s.id, name, api, direct: failLeg, proxy: proxyConfigured ? { ...failLeg } : null };
+                } else {
+                  const direct = await testDiagLeg(probeUrl(s.api), controller.signal);
+                  if (controller.signal.aborted) return;
+                  const proxy = proxyConfigured
+                    ? await testDiagLeg(proxyFetchUrl(probeUrl(s.api), generalProxy), controller.signal)
+                    : null;
+                  if (controller.signal.aborted) return;
+                  entry = { id: s.id, name, api: s.api, direct, proxy };
+                }
+              } catch (e: any) {
+                const failLeg: DiagLeg = { status: "fail", ms: 0, detail: e?.message };
+                entry = { id: s.id, name, api, direct: failLeg, proxy: proxyConfigured ? { ...failLeg } : null };
+              }
+              results[i] = entry;
+              // 整轮已被 abort（卸载/列表变更作废）时不回写结果
+              if (!controller.signal.aborted) {
+                setDiagResults(results.filter((r): r is DiagEntry => r !== null));
+              }
+            }
+          })(),
+        ),
+      );
+    } catch {
+      // worker/testDiagLeg 已逐源兜底；此处只保证 finally 恢复状态
+    } finally {
+      // M4/M1：无论成败/异常/abort，按钮状态恢复、单飞名额释放
+      if (diagFlight?.controller === controller) diagFlight = null;
+      if (diagCtrlRef.current === controller) diagCtrlRef.current = null;
+      setDiagnosing(false);
+    }
+  };
+
+  const onDiagnose = () => {
+    // M1 单飞：模块守卫同步占位，同 tick 第二击/卸载重进叠跑都被挡；
+    // 空源与诊断中不启动（按钮同时 disabled）
+    if (diagFlight || diagnosing || videoSources.length === 0) return;
+    const controller = new AbortController();
+    diagFlight = { controller };
+    diagCtrlRef.current = controller;
+    diagSigRef.current = sourceSig;
+    const generalProxy = generalProxyOf();
+    setDiagProxy(generalProxy);
+    setDiagResults([]);
+    setDiagTotal(videoSources.length);
+    setDiagnosing(true);
+    void runDiagnose(controller, [...videoSources], generalProxy).catch(() => {});
+  };
+
+  const onExport = () => {
+    const generalProxy = diagProxy;
+    const proxyConfigured = Boolean(generalProxy);
+    const lines: string[] = [];
+    lines.push(t("diagReportTitle"));
+    lines.push(`${t("diagProxy")}: ${proxyConfigured ? generalProxy : t("diagProxyNotConfigured")}`);
+    lines.push("");
+    for (const r of diagResults) {
+      lines.push(r.name);
+      lines.push(`API: ${r.api}`);
+      lines.push(`${t("diagDirect")}: ${legText(r.direct)}`);
+      lines.push(r.proxy ? `${t("diagProxy")}: ${legText(r.proxy)}` : t("diagProxyNotConfigured"));
+      lines.push("");
+    }
+    void Share.share({ message: lines.join("\n") }).catch(() => {});
+  };
+
   return (
     <View>
       <View style={styles.ops}>
-        <Pressable style={styles.opPrimary} accessibilityLabel={t("addVideo")} onPress={() => openAdd()}>
+        <Pressable
+          style={[styles.opPrimary, diagnosing ? { opacity: 0.5 } : null]}
+          accessibilityLabel={t("addVideo")}
+          disabled={diagnosing}
+          accessibilityState={{ disabled: diagnosing }}
+          onPress={() => openAdd()}
+        >
           <GradientFill />
           <Feather name="plus" size={14} color={C.onPurple} /><Text style={styles.opPrimaryText}>{t("addVideo")}</Text>
         </Pressable>
-        <Pressable style={styles.opGhost} accessibilityLabel={t("import")} onPress={() => setShowImport(true)}>
+        <Pressable
+          style={[styles.opGhost, diagnosing ? { opacity: 0.5 } : null]}
+          accessibilityLabel={t("import")}
+          disabled={diagnosing}
+          accessibilityState={{ disabled: diagnosing }}
+          onPress={() => setShowImport(true)}
+        >
           <Text style={styles.opGhostText}>{t("import")}</Text>
         </Pressable>
         <Pressable
@@ -201,6 +494,36 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
           <Text style={styles.opGhostText}>{t("export")}</Text>
         </Pressable>
       </View>
+      <View style={styles.diagOps}>
+        <Pressable
+          // 诊断按钮不叠整钮 opacity（诊断中/空源禁用态靠文案与 disabled
+          // 表达），否则有效对比度被拖到 4.5 以下；浅色改浅蓝底+深蓝字、
+          // 不铺品牌渐变
+          style={[
+            styles.opPrimary,
+            { flex: 1 },
+            isLight ? { backgroundColor: "#E6F2F8", borderWidth: 1, borderColor: "#B9D6E8" } : null,
+          ]}
+          accessibilityLabel={diagLabel}
+          disabled={diagDisabled}
+          accessibilityState={{ disabled: diagDisabled }}
+          onPress={onDiagnose}
+        >
+          {isLight ? null : <GradientFill />}
+          <Text style={[styles.opPrimaryText, isLight ? { color: "#005A8A" } : null]}>
+            {diagLabel}
+          </Text>
+        </Pressable>
+        <Pressable
+          style={[styles.opGhost, exportReady ? {} : { opacity: 0.5 }]}
+          accessibilityLabel={t("exportDiagnoseReport")}
+          disabled={!exportReady}
+          accessibilityState={{ disabled: !exportReady }}
+          onPress={onExport}
+        >
+          <Text style={styles.opGhostText}>{t("exportDiagnoseReport")}</Text>
+        </Pressable>
+      </View>
       {videoSources.length === 0 ? (
         <View style={styles.empty}>
           <Feather name="film" size={38} color={C.muted} />
@@ -209,8 +532,10 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
         </View>
       ) : (
         <View style={styles.card}>
-          {videoSources.map((s) => (
-            <View key={s.id} style={styles.srcRow}>
+          {videoSources.map((s) => {
+            const diagEntry = diagResults.find((r) => r.id === s.id);
+            return (
+              <View key={s.id} style={styles.srcRow}>
               <View style={styles.srcMain}>
                 <View style={styles.srcNameRow}>
                   <Text style={styles.srcName} numberOfLines={1}>
@@ -233,7 +558,13 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                 >
                   <Feather name="star" size={17} color={s.isDefault ? C.amber : C.muted} />
                 </Pressable>
-                <Pressable style={styles.iconBtn} accessibilityLabel={t("editVideoSource")} onPress={() => openAdd(s)}>
+                <Pressable
+                  style={[styles.iconBtn, diagnosing ? { opacity: 0.5 } : null]}
+                  accessibilityLabel={t("editVideoSource")}
+                  disabled={diagnosing}
+                  accessibilityState={{ disabled: diagnosing }}
+                  onPress={() => openAdd(s)}
+                >
                   <Feather name="edit-2" size={16} color={C.text2} />
                 </Pressable>
                 <Switch
@@ -243,12 +574,20 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                   thumbColor={C.onPurple}
                   accessibilityLabel={tf("enableAria", { v0: s.name })}
                 />
-                <Pressable style={styles.iconBtn} accessibilityLabel={t("deleteVideoSource")} onPress={() => setDeleteTarget(s)}>
+                <Pressable
+                  style={[styles.iconBtn, diagnosing ? { opacity: 0.5 } : null]}
+                  accessibilityLabel={t("deleteVideoSource")}
+                  disabled={diagnosing}
+                  accessibilityState={{ disabled: diagnosing }}
+                  onPress={() => setDeleteTarget(s)}
+                >
                   <Feather name="trash-2" size={17} color={C.text2} />
                 </Pressable>
               </View>
+              {diagEntry ? diagResultNode(diagEntry) : diagnosing ? <Text style={styles.diagResult}>{t("diagTesting")}</Text> : null}
             </View>
-          ))}
+            );
+          })}
         </View>
       )}
 
@@ -297,6 +636,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
           style={styles.primaryBtn}
           accessibilityLabel={t("confirmDelete")}
           onPress={() => {
+            if (diagnosing) return; // M2：诊断期间删除禁用（入口已 disabled，此为旁路兜底）
             if (deleteTarget) { const idx = videoSources.findIndex((s) => s.id === deleteTarget.id); const removed = deleteTarget; setVideoSources((prev) => prev.filter((s) => s.id !== removed.id)); showToast(t("videoDeleted"), "info", { label: t("undoAction"), onPress: () => setVideoSources((prev) => restoreAt(prev, removed, idx, (x) => normalizeUrlKey(x.api))) }); }
             setDeleteTarget(null);
           }}
@@ -890,6 +1230,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
 const makeStyles = (C: ThemeTokens) =>
   StyleSheet.create({
   ops: { flexDirection: "row", gap: 8, marginBottom: 12 },
+  diagOps: { flexDirection: "row", gap: 8, marginBottom: 12 },
   opPrimary: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 14, paddingVertical: 9, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   opPrimaryText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   opGhost: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9, minHeight: 44, justifyContent: "center" },
@@ -905,6 +1246,7 @@ const makeStyles = (C: ThemeTokens) =>
   badgeAdult: { backgroundColor: C.red, color: C.onPurple },
   srcUrl: { color: C.muted, fontSize: 13, marginTop: 3 },
   srcMeta: { color: C.muted, fontSize: 13, marginTop: 3 },
+  diagResult: { color: C.muted, fontSize: 12, marginTop: 4, fontWeight: "600" },
   srcActions: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 2 },
   iconBtn: { width: 38, height: 44, alignItems: "center", justifyContent: "center" },
   iconBtnText: { color: C.text2, fontSize: 15 },
