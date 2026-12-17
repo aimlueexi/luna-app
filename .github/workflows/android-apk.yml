@@ -124,7 +124,7 @@ jobs:
       # 通道二：Actions 本地 Gradle 构建（EAS 额度用完时）
       - name: Set up JDK 17
         if: steps.eas.outputs.channel == 'local'
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
