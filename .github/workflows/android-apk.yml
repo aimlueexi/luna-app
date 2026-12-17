@@ -7,6 +7,16 @@ on:
       - "luna-native/**"
       - ".github/workflows/android-apk.yml"
   workflow_dispatch:
+    inputs:
+      build_channel:
+        description: "构建方式：auto=EAS优先、额度用完转本地；eas=只用EAS；local=只用Actions本地Gradle"
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - eas
+          - local
 
 permissions:
   contents: read
@@ -60,33 +70,109 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # 两种构建方式都支持：手动触发可选 auto / eas / local；push 触发固定 auto。
+      # 通道一：EAS 云构建。失败不立即让 job 挂，先判定失败类型。
       - name: Build APK with EAS
+        id: eas
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          BUILD_CHANNEL: ${{ inputs.build_channel || 'auto' }}
         run: |
+          if [ "$BUILD_CHANNEL" = "local" ]; then
+            echo "Manual local build selected, skipping EAS"
+            echo "channel=local" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          set +e
           test -n "$EXPO_TOKEN" || { echo "GitHub secret EXPO_TOKEN is required" >&2; exit 1; }
           npx --yes eas-cli@latest build \
             --platform android \
             --profile preview \
             --non-interactive \
-            --clear-cache \
             --wait \
-            --json > "$RUNNER_TEMP/eas-build.json"
+            --json > "$RUNNER_TEMP/eas-build.json" 2> "$RUNNER_TEMP/eas-build.log"
+          EAS_EXIT=$?
+          cat "$RUNNER_TEMP/eas-build.log" >&2
+          if [ "$EAS_EXIT" -eq 0 ]; then
+            echo "channel=eas" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # auto 时只有额度用完才转本地通道；eas 时不转。其他失败原样报错、不掩盖。
+          if [ "$BUILD_CHANNEL" = "auto" ] && grep -qiE "used its Android builds from the Free plan|builds from the Free plan this month" "$RUNNER_TEMP/eas-build.log"; then
+            echo "EAS quota exhausted, falling back to local Gradle build" >&2
+            echo "channel=local" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "EAS build failed (not quota), not falling back" >&2
+          exit "$EAS_EXIT"
 
       - name: Download APK from EAS
+        if: steps.eas.outputs.channel == 'eas'
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
-          BUILD_ID=$(node -e 'const fs=require("fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); const xs=Array.isArray(d)?d:[d]; const walk=x=>{if(!x||typeof x!=="object")return null;if(typeof x.id==="string"&&/^[0-9a-f-]{36}$/i.test(x.id))return x.id;for(const v of Object.values(x)){const id=walk(v);if(id)return id;}return null;}; const id=xs.map(walk).find(Boolean);if(!id)throw Error("EAS build ID missing");process.stdout.write(id);' "$RUNNER_TEMP/eas-build.json")
+          BUILD_ID=$(node -e 'const fs=require("fs"); const data=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); const items=Array.isArray(data)?data:[data]; const find=(x)=>{ if(!x||typeof x!=="object") return null; if(typeof x.id==="string" && /^[0-9a-f-]{36}$/i.test(x.id)) return x.id; for(const v of Object.values(x)){ const id=find(v); if(id) return id; } return null; }; const id=items.map(find).find(Boolean); if(!id) throw new Error("Could not find EAS build ID in build output"); process.stdout.write(id);' "$RUNNER_TEMP/eas-build.json")
+          echo "Downloading EAS build $BUILD_ID"
           npx --yes eas-cli@latest build:download \
             --build-id "$BUILD_ID" \
-            --non-interactive \
-            --json > "$RUNNER_TEMP/eas-download.json"
-            
-          APK_PATH=$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(!d.path)throw Error("EAS download path missing");process.stdout.write(d.path);' "$RUNNER_TEMP/eas-download.json")
-          test -f "$APK_PATH" || { echo "Downloaded APK not found: $APK_PATH" >&2; exit 1; }
+            --non-interactive
+          APK_PATH=$(find . -maxdepth 2 -name "*.apk" -print -quit)
+          test -n "$APK_PATH" || { echo "APK not found after download" >&2; exit 1; }
           mkdir -p artifacts
-          cp "$APK_PATH" artifacts/luna-preview.apk  
+          cp "$APK_PATH" artifacts/luna-preview.apk
+
+      # 通道二：Actions 本地 Gradle 构建（EAS 额度用完时）
+      - name: Set up JDK 17
+        if: steps.eas.outputs.channel == 'local'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Build APK locally with Gradle
+        if: steps.eas.outputs.channel == 'local'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "GitHub secret ANDROID_KEYSTORE_BASE64 is required for local build" >&2; exit 1; }
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "GitHub secret ANDROID_KEYSTORE_PASSWORD is required" >&2; exit 1; }
+          test -n "$ANDROID_KEY_ALIAS" || { echo "GitHub secret ANDROID_KEY_ALIAS is required" >&2; exit 1; }
+          test -n "$ANDROID_KEY_PASSWORD" || { echo "GitHub secret ANDROID_KEY_PASSWORD is required" >&2; exit 1; }
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          test -s "$RUNNER_TEMP/release.keystore" || { echo "Decoded keystore is empty" >&2; exit 1; }
+          npx expo prebuild --platform android --no-install
+          # 把 release 签名指向注入的 keystore（与 EAS 同一把，保证覆盖升级）
+          python3 - <<'PY'
+          import os, re, pathlib
+          p = pathlib.Path("android/app/build.gradle")
+          s = p.read_text()
+          ks = os.environ["RUNNER_TEMP"] + "/release.keystore"
+          block = f'''signingConfigs {{
+              release {{
+                  storeFile file("{ks}")
+                  storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                  keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                  keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+              }}
+          }}'''
+          if "signingConfigs" in s:
+              s = re.sub(r"signingConfigs\s*\{.*?\n    \}", block, s, count=1, flags=re.S)
+          else:
+              s = s.replace("buildTypes {", block + "\n    buildTypes {", 1)
+          s = s.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release")
+          p.write_text(s)
+          print("signing patched")
+          PY
+          cd android
+          ./gradlew assembleRelease --no-daemon
+          cd ..
+          APK_PATH=$(find android/app/build/outputs/apk/release -maxdepth 1 -name "*.apk" -print -quit)
+          test -n "$APK_PATH" || { echo "APK not found after local build" >&2; exit 1; }
+          mkdir -p artifacts
+          cp "$APK_PATH" artifacts/luna-preview.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v6
