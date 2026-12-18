@@ -213,7 +213,10 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
       } else {
         throw new Error("sharing unavailable");
       }
-      logFeedback("操作 帮助与反馈 导出反馈报告完成");
+      // 反馈7：shareAsync resolve 无法区分取消/已发送，只记中性口径
+      // + 中性 Toast，zip 保留（pendingSharedZipUri 已登记）
+      logFeedback("操作 帮助与反馈 导出反馈报告分享面板已关闭，是否发送未知");
+      showToast(t("feedbackShareClosed"));
       void flushFeedbackLogs();
     } catch (e: any) {
       showToast(t("feedbackExportFailed"));

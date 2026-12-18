@@ -469,7 +469,12 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
       lines.push(r.proxy ? `${t("diagProxy")}: ${legText(r.proxy)}` : t("diagProxyNotConfigured"));
       lines.push("");
     }
-    void Share.share({ message: lines.join("\n") }).catch(() => {});
+    // 诊断6：分享真失败（reject）须 Toast + 失败日志；用户取消走
+    // resolve dismissedAction，不报失败
+    void Share.share({ message: lines.join("\n") }).catch((e: any) => {
+      showToast(t("exportFailed"));
+      logFeedback("操作 视频源 网络诊断 导出诊断报告失败", { error: String(e?.message ?? e ?? "") });
+    });
   };
 
   return (

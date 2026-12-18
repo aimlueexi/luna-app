@@ -242,30 +242,58 @@ export function PlayerPage({
     return () => { release(); sub.remove(); };
   }, [locked]);
 
-  // 方向锁切换代次：迟到的 lockAsync 失败只回滚自己那次切换，不覆盖后续 toggle
-  const orientationGenRef = useRef(0);
-  // 切横/竖：先乐观切沉浸态再调方向锁（连点序列确定），不崩溃。
-  // 进横屏失败回滚沉浸态；退横屏失败不回滚（下方恢复/图标 maximize，
-  // 物理方向没转回来只 Toast + 诊断日志），不得困死在横屏退不出去
+  // L02 单飞串行泵：desiredLandscapeRef 记最后意图（同步更新，连点同
+  // tick 也不丢），orientationInFlightRef 记在途目标（null=空闲），在途
+  // 恒 ≤1；连点只合并最后意图，落定后仅当最后意图与在途目标不同才补发
+  // 一发，相同不补发，不逐点排队全发。
+  // L03 退横失败回滚 landscape=true（下方仍隐藏/图标 minimize），全屏钮
+  // 可重试退横；exitFailedEscapeRef 置位后二次返回（硬件/顶栏）关闭
+  // 播放器逃生不困死；任一方向锁成功后清除逃生标记不残留。
+  const desiredLandscapeRef = useRef(false);
+  const orientationInFlightRef = useRef<boolean | null>(null);
+  const exitFailedEscapeRef = useRef(false);
+  const pumpOrientation = () => {
+    if (orientationInFlightRef.current !== null) return;
+    const target = desiredLandscapeRef.current;
+    orientationInFlightRef.current = target;
+    ScreenOrientation.lockAsync(
+      target ? ScreenOrientation.OrientationLock.LANDSCAPE : ScreenOrientation.OrientationLock.PORTRAIT_UP,
+    ).then(
+      () => {
+        orientationInFlightRef.current = null;
+        exitFailedEscapeRef.current = false;
+        if (desiredLandscapeRef.current !== target) pumpOrientation();
+      },
+      (e: any) => {
+        orientationInFlightRef.current = null;
+        logFeedback(`异常 播放器 方向锁切换失败: ${target ? "横屏 LANDSCAPE" : "竖屏 PORTRAIT_UP"} ${e?.message || e || ""}`);
+        if (desiredLandscapeRef.current !== target) {
+          // 已有更新意图：不回滚 UI，泵直接补发最后意图
+          pumpOrientation();
+          return;
+        }
+        // 最新意图失败：回滚到切换前沉浸态（进横失败回竖、退横失败回横）
+        desiredLandscapeRef.current = !target;
+        setLandscape(!target);
+        if (!target) exitFailedEscapeRef.current = true;
+        showToast(t("noFullscreen"));
+      },
+    );
+  };
+  // 切横/竖：先乐观切沉浸态记最后意图，再经单飞泵调方向锁，不崩溃
   const setLandscapeMode = (next: boolean) => {
-    const gen = ++orientationGenRef.current;
+    desiredLandscapeRef.current = next;
     setLandscape(next);
     setControlsVisible(true);
     resetHideTimer();
-    ScreenOrientation.lockAsync(
-      next ? ScreenOrientation.OrientationLock.LANDSCAPE : ScreenOrientation.OrientationLock.PORTRAIT_UP,
-    ).catch((e: any) => {
-      logFeedback(`异常 播放器 方向锁切换失败: ${next ? "横屏 LANDSCAPE" : "竖屏 PORTRAIT_UP"} ${e?.message || e || ""}`);
-      if (orientationGenRef.current === gen) {
-        if (next) setLandscape(false);
-        showToast(t("noFullscreen"));
-      }
-    });
+    pumpOrientation();
   };
-  const toggleLandscape = () => setLandscapeMode(!stateRef.current.landscape);
-  // 返回（顶栏钮/错误层）：横屏先退横屏，再返回才关播放器
+  const toggleLandscape = () => setLandscapeMode(!desiredLandscapeRef.current);
+  // 返回（顶栏钮/错误层）：横屏先退横屏，再返回才关播放器；退横失败
+  // 已回滚横屏时二次返回直接关闭逃生
   const handleBackPress = () => {
-    if (stateRef.current.landscape) setLandscapeMode(false);
+    if (exitFailedEscapeRef.current && desiredLandscapeRef.current) onClose();
+    else if (desiredLandscapeRef.current) setLandscapeMode(false);
     else onClose();
   };
   // 横屏中硬件返回先退横屏：仅横屏时注册，并 push 横屏守卫让 App 页面层
@@ -276,7 +304,9 @@ export function PlayerPage({
     const release = pushLandscapeBackGuard();
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
       if (backGuardOpen()) return false;
-      setLandscapeMode(false);
+      // L03：退横失败回滚后二次硬件返回关闭播放器逃生
+      if (exitFailedEscapeRef.current && desiredLandscapeRef.current) onClose();
+      else setLandscapeMode(false);
       return true;
     });
     return () => { release(); sub.remove(); };

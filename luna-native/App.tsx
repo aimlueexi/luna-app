@@ -845,14 +845,13 @@ function AppContent() {
     },
     [playCmsItem, launchPlayer],
   );
-  // 切换最快源：对其余启用源并发探活/取址，先成功者胜；整体预算 2000ms，
-  // 超时回失败三按钮，慢源挂死不阻塞（外层定时器竞速落定，不单靠 abort）
-  const switchFastestSource = useCallback(
-    (item: VideoItem, ep: number, resumeSeconds: number) => {
-      const gen = ++sourceSwitchGenRef.current;
-      setPlayerSkeleton({ item, ep, resumeSeconds, status: "loading" });
-      setSourceSwitching(true);
-
+  // 切换最快源共享池判定（L11）：骨架失败态「切换最快源」禁用判定与
+  // switchFastestSource 实际换源共用同一份，不得另写简化判定。其余启用源
+  // （排除当前源规范化 api、成人过滤）按规范化 api 去重后经
+  // partitionSearchPool 分区：不支持搜索跳过、熔断跳过，全熔断时探活
+  // 1 源仍可用（ordered 非空、不禁用）
+  const fastestSourcePool = useCallback(
+    (item: VideoItem): VideoSource[] => {
       const pool = videoSources.filter((s) => {
         if (!s.enabled) return false;
         if ((s.api || "").replace(/\/+$/, "").toLowerCase() === (item.cmsSourceApi || "").replace(/\/+$/, "").toLowerCase()) return false;
@@ -860,9 +859,6 @@ function AppContent() {
         if ((adultFilter || hideAdultSource) && s.isAdult) return false;
         return true;
       });
-
-      // 按规范化 api 去重（同 douban 池 seenApi 写法），再健康分区取 ordered 作为换源顺序：
-      // 已知快源 lastMs 小优先进槽，熔断/不支持搜索源被分区跳过，全熔断时给 1 个探活源
       const seenApi = new Set<string>();
       const deduped: VideoSource[] = [];
       for (const s of pool) {
@@ -871,7 +867,19 @@ function AppContent() {
         seenApi.add(k);
         deduped.push(s);
       }
-      const { ordered } = partitionSearchPool(deduped);
+      return partitionSearchPool(deduped).ordered;
+    },
+    [videoSources, adultFilter, hideAdultSource, partitionSearchPool],
+  );
+  // 切换最快源：对其余启用源并发探活/取址，先成功者胜；整体预算 2000ms，
+  // 超时回失败三按钮，慢源挂死不阻塞（外层定时器竞速落定，不单靠 abort）
+  const switchFastestSource = useCallback(
+    (item: VideoItem, ep: number, resumeSeconds: number) => {
+      const gen = ++sourceSwitchGenRef.current;
+      setPlayerSkeleton({ item, ep, resumeSeconds, status: "loading" });
+      setSourceSwitching(true);
+
+      const ordered = fastestSourcePool(item);
       // ordered 为空走现有 pool 空失败分支
       if (ordered.length === 0) {
         setPlayerSkeleton({ item, ep, resumeSeconds, status: "failed" });
@@ -973,7 +981,7 @@ function AppContent() {
       };
       for (let i = 0; i < workerCount; i++) void worker();
     },
-    [videoSources, adultFilter, hideAdultSource, launchPlayer, partitionSearchPool, abortSourceSwitchControllers],
+    [launchPlayer, fastestSourcePool, abortSourceSwitchControllers],
   );
   const closePlayer = useCallback(() => {
     invalidateSourceSwitch();
@@ -3456,13 +3464,24 @@ function AppContent() {
                   >
                     <Text style={styles.skeletonBtnText}>{t("retry")}</Text>
                   </Pressable>
-                  <Pressable
-                    style={styles.skeletonBtn}
-                    accessibilityLabel={t("switchFastestSource")}
-                    onPress={() => switchFastestSource(playerSkeleton.item, playerSkeleton.ep, playerSkeleton.resumeSeconds)}
-                  >
-                    <Text style={styles.skeletonBtnText}>{t("switchFastestSource")}</Text>
-                  </Pressable>
+                  {(() => {
+                    // L11：与换源共用 fastestSourcePool 判定，池空真禁用 + 说明
+                    const poolEmpty = fastestSourcePool(playerSkeleton.item).length === 0;
+                    return (
+                      <>
+                        <Pressable
+                          style={[styles.skeletonBtn, poolEmpty ? styles.skeletonBtnDisabled : null]}
+                          accessibilityLabel={t("switchFastestSource")}
+                          disabled={poolEmpty}
+                          accessibilityState={{ disabled: poolEmpty }}
+                          onPress={() => switchFastestSource(playerSkeleton.item, playerSkeleton.ep, playerSkeleton.resumeSeconds)}
+                        >
+                          <Text style={styles.skeletonBtnText}>{t("switchFastestSource")}</Text>
+                        </Pressable>
+                        {poolEmpty ? <Text style={styles.skeletonNoOtherSourceText}>{t("noOtherSource")}</Text> : null}
+                      </>
+                    );
+                  })()}
                   <Pressable
                     style={styles.skeletonBtn}
                     accessibilityLabel={t("back")}
@@ -4044,6 +4063,8 @@ const makeStyles = (C: ThemeTokens) =>
     paddingHorizontal: 12,
   },
   skeletonBtnText: { color: C.text, fontSize: 14, textAlign: "center" },
+  skeletonBtnDisabled: { opacity: 0.45 },
+  skeletonNoOtherSourceText: { color: C.muted, fontSize: 13, textAlign: "center" },
   toastDot: { width: 8, height: 8, borderRadius: 4 },
   toastDotOk: { backgroundColor: "#34D399" },
   toastDotErr: { backgroundColor: "#F87171" },
