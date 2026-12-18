@@ -1,0 +1,275 @@
+// QA 先行（包B 横屏方向控制器 UI）：L01/L04-L18 + 新增双失败交错。
+// 契约：沉浸态只随 confirmed 翻转（pending 遮罩）；全屏钮标签随意图
+// 全屏/退出全屏；PiP 专用图标；横屏沉浸栏+紧凑栏；下方区卸载+滚动恢复；
+// 画面比例适应/填充切换并持久化；字幕按底栏实测高；错误态单返回。
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
+import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { AppState, BackHandler, StyleSheet } from "react-native";
+import * as ScreenOrientation from "expo-screen-orientation";
+import * as NavigationBar from "expo-navigation-bar";
+import App from "../App";
+import { installFetch, makeFetchMock } from "./mock-fetch";
+import { clearFeedbackLogs, getFeedbackLogs, setFeedbackEnabled } from "../src/feedbackLog";
+import { __resetOrientationControllerForTest } from "../src/orientation";
+
+jest.mock("@react-native-async-storage/async-storage", () =>
+  require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
+);
+const lockAsync = (ScreenOrientation as any).lockAsync as jest.Mock<any>;
+const lockCalls = () => lockAsync.mock.calls.map((c: any[]) => c[0]);
+const navSetVisibility = (NavigationBar as any).setVisibilityAsync as jest.Mock<any>;
+let orientationListener: ((e: any) => void) | null = null;
+let appStateListener: ((s: string) => void) | null = null;
+const playerListeners: Record<string, (p: any) => void> = {};
+const mockPlayer: any = {
+  currentTime: 0, duration: 100, bufferedPosition: 0, volume: 1, muted: false,
+  playbackRate: 1, loop: false, maxResolution: null, availableVideoTracks: [],
+  play: jest.fn(), pause: jest.fn(), replace: jest.fn(),
+  addListener: jest.fn((ev: string, cb: any) => { playerListeners[ev] = cb; return { remove: jest.fn() }; }),
+};
+jest.mock("expo-video", () => {
+  const React = require("react");
+  const { View } = require("react-native");
+  return {
+    useVideoPlayer: jest.fn((_s: any, setup?: any) => { if (setup) setup(mockPlayer); return mockPlayer; }),
+    VideoView: React.forwardRef((props: any, ref: any) => {
+      React.useImperativeHandle(ref, () => ({ startPictureInPicture: jest.fn() }));
+      return <View {...props} />;
+    }),
+    isPictureInPictureSupported: () => true,
+  };
+});
+
+const eps3 = [1, 2, 3].map((n) => `第${n}集$https://a.com/${n}.m3u8`).join("#");
+const detail = {
+  vod_id: 601, vod_name: "横屏测试剧", vod_pic: "", type_name: "电视剧",
+  vod_year: 2024, vod_actor: "张三", vod_content: "横屏简介标记文本", vod_play_url: eps3,
+};
+const mockFetch = makeFetchMock(async (u) => {
+  if (u.includes("subs.example.com")) return { ok: true, status: 200, json: async () => ({}), text: async () => "WEBVTT\n\n00:00.000 --> 00:10.000\n字幕标记文本\n" };
+  if (/\.m3u8($|\?)/.test(u)) return { ok: true, status: 200, json: async () => ({}), text: async () => "#EXTM3U\n#EXTINF:10,\nseg.ts\n" };
+  if (u.includes("ac=videolist") && u.includes("ids=601")) return { ok: true, status: 200, json: async () => ({ list: [detail] }), text: async () => "" };
+  if (u.includes("ac=list") || u.includes("ac=videolist")) return { ok: true, status: 200, json: async () => ({ list: [{ vod_id: 601, vod_name: "横屏测试剧", vod_pic: "", type_name: "电视剧", vod_year: 2024, vod_hits: 10, vod_play_url: eps3 }], class: [{ type_id: 2, type_name: "电视剧" }], pagecount: 1 }), text: async () => "" };
+  if (u.includes("search_subjects")) return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
+  return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
+});
+
+const backHandlers: Array<() => boolean> = [];
+beforeEach(async () => {
+  await AsyncStorage.clear();
+  await AsyncStorage.setItem("luna-language", "zh-CN");
+  await AsyncStorage.setItem("luna-disclaimer-accepted", "1");
+  await AsyncStorage.setItem("luna-video-sources", JSON.stringify([{ id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true, isDefault: true }]));
+  installFetch(mockFetch);
+  __resetOrientationControllerForTest();
+  orientationListener = null; appStateListener = null;
+  (ScreenOrientation as any).addOrientationChangeListener = jest.fn((cb: any) => {
+    orientationListener = cb; return { remove: jest.fn() };
+  });
+  jest.spyOn(AppState, "addEventListener").mockImplementation((_ev: any, cb: any) => {
+    appStateListener = cb; return { remove: jest.fn() } as any;
+  });
+  lockAsync.mockClear(); lockAsync.mockImplementation(async () => {});
+  navSetVisibility.mockClear(); navSetVisibility.mockImplementation(async () => {});
+  mockPlayer.replace.mockClear();
+  backHandlers.length = 0;
+  jest.spyOn(BackHandler, "addEventListener").mockImplementation((_ev: any, cb: any) => {
+    backHandlers.push(cb);
+    return { remove: () => { const i = backHandlers.indexOf(cb); if (i >= 0) backHandlers.splice(i, 1); } } as any;
+  });
+  setFeedbackEnabled(true);
+  await clearFeedbackLogs();
+});
+afterEach(async () => { jest.restoreAllMocks(); await act(async () => { cleanup(); }); });
+
+const openPlayer = async (utils: any) => {
+  await fireEvent.press(utils.getByLabelText("分类"));
+  await waitFor(() => utils.getByText("横屏测试剧"));
+  await fireEvent.press(utils.getByLabelText("横屏测试剧"));
+  await waitFor(() => utils.getByText(/播放第1集/));
+  await fireEvent.press(utils.getByText(/播放第1集/));
+  await waitFor(() => utils.getByLabelText("暂停"));
+  await waitFor(() => utils.getByText("横屏简介标记文本"));
+  lockAsync.mockClear();
+};
+const fsBtn = (utils: any) => utils.queryByLabelText("退出全屏") || utils.getByLabelText("全屏");
+const belowVisible = (utils: any) => !!utils.queryByText("横屏简介标记文本");
+const enterLandscape = async (utils: any) => {
+  await fireEvent.press(fsBtn(utils));
+  await waitFor(() => expect(belowVisible(utils)).toBe(false));
+};
+const logsJoined = () => JSON.stringify(getFeedbackLogs());
+const deferred = () => { let resolve!: () => void; let reject!: (e: any) => void; const promise = new Promise<void>((res, rej) => { resolve = res; reject = rej; }); return { promise, resolve, reject }; };
+
+describe("包B L01/新增 控制器 UI", () => {
+  it("L01 pending 不翻沉浸态+过渡遮罩，成功才隐藏下方区", async () => {
+    const gate = deferred();
+    lockAsync.mockImplementation(() => gate.promise);
+    const utils = await render(<App />);
+    await openPlayer(utils);
+    lockAsync.mockImplementation(() => gate.promise);
+    await fireEvent.press(fsBtn(utils));
+    expect(belowVisible(utils)).toBe(true); // 物理未转，布局不先闪
+    expect(utils.queryByTestId("orientation-transition")).not.toBeNull();
+    await act(async () => { gate.resolve(); });
+    await waitFor(() => expect(belowVisible(utils)).toBe(false));
+    expect(utils.queryByTestId("orientation-transition")).toBeNull();
+  });
+
+  it("新增双失败交错：进横失败+退横补发失败，UI 竖屏下方可见、标签全屏", async () => {
+    const gates: any[] = [];
+    const utils = await render(<App />);
+    await openPlayer(utils);
+    lockAsync.mockImplementation(() => { const d = deferred(); gates.push(d); return d.promise; });
+    await fireEvent.press(fsBtn(utils)); // 意图横
+    await fireEvent.press(fsBtn(utils)); // 意图竖（连点）
+    await act(async () => { gates[0].reject(new Error("enter")); });
+    await waitFor(() => expect(gates.length).toBe(2));
+    await act(async () => { gates[1].reject(new Error("exit")); });
+    await waitFor(() => expect(belowVisible(utils)).toBe(true));
+    expect(utils.queryByLabelText("全屏")).not.toBeNull();
+    expect(utils.queryByLabelText("退出全屏")).toBeNull();
+    expect(lockCalls()).toEqual([5, 3]);
+  });
+
+  it("L05 物理方向事件对账：外部转横同步沉浸态，外部转竖恢复", async () => {
+    const utils = await render(<App />);
+    await openPlayer(utils);
+    expect(orientationListener).not.toBeNull();
+    await act(async () => { orientationListener!({ orientationInfo: { orientation: 3 } }); });
+    await waitFor(() => expect(belowVisible(utils)).toBe(false));
+    await act(async () => { orientationListener!({ orientationInfo: { orientation: 1 } }); });
+    await waitFor(() => expect(belowVisible(utils)).toBe(true));
+  });
+
+  it("L06 前台恢复补锁当前意图（竖屏补竖、横屏补横）", async () => {
+    const utils = await render(<App />);
+    await openPlayer(utils);
+    expect(appStateListener).not.toBeNull();
+    lockAsync.mockClear();
+    await act(async () => { appStateListener!("active"); });
+    await waitFor(() => expect(lockCalls()).toContain(3));
+    await enterLandscape(utils);
+    lockAsync.mockClear();
+    await act(async () => { appStateListener!("background"); });
+    expect(lockCalls()).toEqual([]);
+    await act(async () => { appStateListener!("active"); });
+    await waitFor(() => expect(lockCalls()).toContain(5));
+  });
+});
+
+describe("包B L04 文案与日志", () => {
+  it("进横失败 Toast 分开文案+操作/失败日志；成功记成功日志", async () => {
+    const utils = await render(<App />);
+    await openPlayer(utils);
+    lockAsync.mockImplementationOnce(async () => { throw new Error("nope"); });
+    await fireEvent.press(fsBtn(utils));
+    await waitFor(() => utils.getByText(/横屏切换失败/));
+    expect(utils.queryByText("当前环境不支持全屏")).toBeNull();
+    expect(logsJoined()).toMatch(/方向锁|横屏/);
+    await enterLandscape(utils);
+    await waitFor(() => expect(logsJoined()).toMatch(/横屏.*成功|方向锁.*成功/));
+  });
+  it("退横失败 Toast 为退横文案（与进横不同）", async () => {
+    const utils = await render(<App />);
+    await openPlayer(utils);
+    await enterLandscape(utils);
+    lockAsync.mockImplementationOnce(async () => { throw new Error("nope"); });
+    await fireEvent.press(fsBtn(utils));
+    await waitFor(() => utils.getByText(/退出横屏失败/));
+    expect(belowVisible(utils)).toBe(false); // 回滚横屏 L03 保留
+  });
+});
+
+describe("包B L08-L13 UI 适配", () => {
+  it("L08 全屏钮标签/selected/44宽；L09 PiP 专用图标不与全屏同形", async () => {
+    const utils = await render(<App />);
+    await openPlayer(utils);
+    expect(utils.queryByTestId("pip-icon")).not.toBeNull();
+    const btn = fsBtn(utils);
+    expect(StyleSheet.flatten(btn.props.style)?.width).toBeGreaterThanOrEqual(44);
+    expect(btn.props.accessibilityState?.selected).toBe(false);
+    await enterLandscape(utils);
+    const exitBtn = utils.getByLabelText("退出全屏");
+    expect(exitBtn.props.accessibilityState?.selected).toBe(true);
+  });
+
+  it("L10 横屏隐藏导航栏+顶栏微标签，退横恢复导航栏", async () => {
+    const utils = await render(<App />);
+    await openPlayer(utils);
+    expect(utils.queryByText("音量")).not.toBeNull(); // 竖屏微标签在
+    await enterLandscape(utils);
+    await waitFor(() => expect(navSetVisibility).toHaveBeenCalledWith("hidden"));
+    expect(utils.queryByText("音量")).toBeNull(); // 横屏紧凑去微标签
+    await fireEvent.press(fsBtn(utils));
+    await waitFor(() => expect(belowVisible(utils)).toBe(true));
+    await waitFor(() => expect(navSetVisibility).toHaveBeenCalledWith("visible"));
+  });
+
+  it("L11 横屏卸载下方区，退横恢复滚动位置", async () => {
+    const utils = await render(<App />);
+    await openPlayer(utils);
+    const scroll = utils.getByTestId("player-below-scroll");
+    await fireEvent(scroll, "scroll", { nativeEvent: { contentOffset: { x: 0, y: 320 }, contentSize: { width: 390, height: 1600 }, layoutMeasurement: { width: 390, height: 600 } } });
+    await enterLandscape(utils);
+    expect(utils.queryByTestId("player-below-scroll")).toBeNull();
+    await fireEvent.press(fsBtn(utils));
+    await waitFor(() => expect(belowVisible(utils)).toBe(true));
+    const restored = utils.getByTestId("player-below-scroll");
+    expect(restored.props.contentOffset?.y).toBe(320);
+  });
+
+  it("L12 画面比例适应/填充切换（横屏钮）+持久化", async () => {
+    const utils = await render(<App />);
+    await openPlayer(utils);
+    expect(utils.getByTestId("player-video-view").props.contentFit).toBe("contain");
+    await enterLandscape(utils);
+    await fireEvent.press(utils.getByLabelText(/画面比例.*适应|适应/));
+    await waitFor(() => expect(utils.getByTestId("player-video-view").props.contentFit).toBe("cover"));
+    await waitFor(async () => {
+      const raw = await AsyncStorage.getItem("luna-playback-settings");
+      expect(JSON.parse(raw || "{}").aspect).toBe("fill");
+    });
+    await fireEvent.press(utils.getByLabelText(/画面比例.*填充|填充/));
+    await waitFor(() => expect(utils.getByTestId("player-video-view").props.contentFit).toBe("contain"));
+  });
+
+  it("L13 字幕按底栏实测高度定位（非固定108）+字号封顶", async () => {
+    await AsyncStorage.setItem("luna-subtitle-url", "https://subs.example.com/s.vtt");
+    const utils = await render(<App />);
+    await openPlayer(utils);
+    await waitFor(() => utils.getByText("字幕标记文本"));
+    const bar = utils.getByTestId("player-bottom-bar");
+    await fireEvent(bar, "layout", { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 64 } } });
+    const cue = utils.getByText("字幕标记文本");
+    let cur: any = cue; let bottom: number | undefined;
+    while (cur) { const st = StyleSheet.flatten(cur.props?.style) || {}; if (typeof st.bottom === "number") { bottom = st.bottom; break; } cur = cur.parent; }
+    expect(bottom).toBe(64 + 12);
+    expect(cue.props.maxFontSizeMultiplier).toBeLessThanOrEqual(1.3);
+  });
+});
+
+describe("包B L17/L18", () => {
+  it("L17 免责声明 Modal supportedOrientations 双向", async () => {
+    await AsyncStorage.removeItem("luna-disclaimer-accepted");
+    const utils = await render(<App />);
+    await waitFor(() => utils.getByText("使用声明"));
+    let found: any = null;
+    const walk = (n: any) => { if (!n || typeof n !== "object" || found) return; if (n.type === "Modal" && n.props?.visible) found = n.props; (n.children || []).forEach(walk); };
+    walk(utils.container);
+    expect(found?.supportedOrientations).toEqual(expect.arrayContaining(["portrait", "landscape"]));
+  });
+
+  it("L18 错误态单返回：顶/底常规控件不与错误层叠，资源/全屏保留", async () => {
+    const utils = await render(<App />);
+    await openPlayer(utils);
+    await act(async () => { playerListeners.statusChange?.({ status: "error" }); });
+    await waitFor(() => utils.getByText("播放失败"));
+    expect(utils.getAllByLabelText("返回")).toHaveLength(1);
+    expect(utils.queryByLabelText("暂停")).toBeNull();
+    expect(utils.queryByLabelText("播放进度")).toBeNull();
+    expect(utils.queryByLabelText("资源")).not.toBeNull();
+    expect(fsBtn(utils)).not.toBeNull();
+  });
+});

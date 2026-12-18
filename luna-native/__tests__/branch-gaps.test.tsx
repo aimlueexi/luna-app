@@ -117,7 +117,7 @@ describe("storage 异常分支", () => {
   });
 
   it("loadPlaybackPrefs：全字段类型坏数据逐字段回默认值", async () => {
-    const dflt = { autoPlay: false, subtitles: true, quality: "1080P", loopSingle: false, speed: 1 };
+    const dflt = { autoPlay: false, subtitles: true, quality: "1080P", loopSingle: false, speed: 1, aspect: "fit" };
     await AsyncStorage.setItem(
       "luna-playback-settings",
       JSON.stringify({ autoPlay: "yes", subtitles: 0, quality: 720, loopSingle: "no", speed: "2" }),
@@ -129,7 +129,7 @@ describe("storage 异常分支", () => {
       JSON.stringify({ autoPlay: true, subtitles: false, quality: "720P", loopSingle: true, speed: 0 }),
     );
     await expect(loadPlaybackPrefs()).resolves.toEqual({
-      autoPlay: true, subtitles: false, quality: "720P", loopSingle: true, speed: 1,
+      autoPlay: true, subtitles: false, quality: "720P", loopSingle: true, speed: 1, aspect: "fit",
     });
     await AsyncStorage.setItem(
       "luna-playback-settings",
@@ -139,13 +139,13 @@ describe("storage 异常分支", () => {
   });
 
   it("loadPlaybackPrefs：合法全量保留；非对象/坏 JSON/缺失/读失败回默认", async () => {
-    const dflt = { autoPlay: false, subtitles: true, quality: "1080P", loopSingle: false, speed: 1 };
+    const dflt = { autoPlay: false, subtitles: true, quality: "1080P", loopSingle: false, speed: 1, aspect: "fit" };
     await AsyncStorage.setItem(
       "luna-playback-settings",
       JSON.stringify({ autoPlay: true, subtitles: false, quality: "4K", loopSingle: true, speed: 1.5 }),
     );
     await expect(loadPlaybackPrefs()).resolves.toEqual({
-      autoPlay: true, subtitles: false, quality: "4K", loopSingle: true, speed: 1.5,
+      autoPlay: true, subtitles: false, quality: "4K", loopSingle: true, speed: 1.5, aspect: "fit",
     });
     await AsyncStorage.setItem("luna-playback-settings", "42");
     await expect(loadPlaybackPrefs()).resolves.toEqual(dflt);

@@ -28,14 +28,21 @@ import { SettingSwitch } from "./Profile";
 import type { AppCtx, TvboxSub } from "./ctx";
 import type { ThemeTokens } from "./theme";
 import { logFeedback } from "./feedbackLog";
+import { APP_VERSION } from "./storage";
 
 
 const newId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const shortSourceUrl = (u: string) => (u && u.length > 42 ? `${u.slice(0, 20)}…${u.slice(-14)}` : u || "");
 
 // 网络诊断：结果仅驻留组件状态，不写回源对象、不落盘、不进路由记忆/熔断账
-type DiagLeg = { status: "ok" | "fail" | "timeout"; ms: number; detail?: string | number };
-type DiagEntry = { id: string; name: string; api: string; direct: DiagLeg; proxy: DiagLeg | null };
+// 失败 detail 只存错误码枚举（包C-5）：上屏/报告经 i18n 渲染，原始
+// message 只进诊断日志，不混排英文/硬编码中文
+type DiagDetail =
+  | { code: "queueTimeout" | "invalidUrl" | "network" | "invalidResponse" }
+  | { code: "http"; status: number };
+type DiagLeg = { status: "ok" | "fail" | "timeout"; ms: number; detail?: DiagDetail };
+// enabled/isDefault 为诊断启动时快照（包C-7），事后启停/换默认不串账
+type DiagEntry = { id: string; name: string; api: string; enabled: boolean; isDefault: boolean; direct: DiagLeg; proxy: DiagLeg | null };
 
 // 探测URL以源api为基址：去尾斜杠+/?ac=list；已含"?"且未含ac=时用&ac=list；已含ac=时用api本身
 const probeUrl = (api: string) => {
@@ -77,7 +84,7 @@ let diagFlight: { controller: AbortController } | null = null;
 // 耗时含读体，排队等槽不计入。超时/整轮 abort 用 race 强制落定，
 // body 挂死或不响应 abort 信号也不会卡死或漏槽（M4）。
 async function testDiagLeg(url: string, roundSignal: AbortSignal): Promise<DiagLeg> {
-  if (!isValidHttpUrl(url)) return { status: "fail", ms: 0 };
+  if (!isValidHttpUrl(url)) return { status: "fail", ms: 0, detail: { code: "invalidUrl" } };
   if (roundSignal.aborted) return { status: "fail", ms: 0 };
   // 排队起点：等槽超时时 ms 报实际排队时长，不得报 0 误判源站超时
   const queueStart = Date.now();
@@ -100,19 +107,24 @@ async function testDiagLeg(url: string, roundSignal: AbortSignal): Promise<DiagL
       const work = (async (): Promise<DiagLeg> => {
         if (typeof fetch !== "function") throw new Error("fetch 不可用");
         const res = await fetch(url, { signal: ctrl.signal });
-        if (!res || typeof res !== "object") return { status: "fail", ms: Date.now() - start };
-        if (!res.ok) return { status: "fail", ms: Date.now() - start, detail: res.status };
+        if (!res || typeof res !== "object") return { status: "fail", ms: Date.now() - start, detail: { code: "invalidResponse" } };
+        if (!res.ok) return { status: "fail", ms: Date.now() - start, detail: { code: "http", status: typeof res.status === "number" ? res.status : 0 } };
         const body =
           typeof res.text === "function"
             ? await res.text()
             : typeof res.json === "function"
               ? await res.json()
               : null;
-        const parsed =
-          typeof body === "string" ? JSON.parse(body.replace(/^\uFEFF/, "").trim()) : body;
+        let parsed: any;
+        try {
+          parsed = typeof body === "string" ? JSON.parse(body.replace(/^\uFEFF/, "").trim()) : body;
+        } catch (e: any) {
+          logFeedback("网络诊断 响应解析失败", { error: String(e?.message ?? e ?? "") });
+          return { status: "fail", ms: Date.now() - start, detail: { code: "invalidResponse" } };
+        }
         return isCmsShape(parsed)
           ? { status: "ok", ms: Date.now() - start }
-          : { status: "fail", ms: Date.now() - start };
+          : { status: "fail", ms: Date.now() - start, detail: { code: "invalidResponse" } };
       })();
       // race 落定后被抛弃的 work 后续拒绝不得变成未处理异常
       work.catch(() => {});
@@ -128,7 +140,8 @@ async function testDiagLeg(url: string, roundSignal: AbortSignal): Promise<DiagL
       } catch (e: any) {
         if (timedOut || e?.name === "TimeoutError") return { status: "timeout", ms: Date.now() - start };
         if (roundSignal.aborted || e?.name === "AbortError") return { status: "fail", ms: Date.now() - start };
-        return { status: "fail", ms: Date.now() - start, detail: e?.message };
+        logFeedback("网络诊断 请求失败", { error: String(e?.message ?? e ?? "") });
+        return { status: "fail", ms: Date.now() - start, detail: { code: "network" } };
       } finally {
         if (timer) clearTimeout(timer);
         roundSignal.removeEventListener?.("abort", onRoundAbort);
@@ -138,8 +151,9 @@ async function testDiagLeg(url: string, roundSignal: AbortSignal): Promise<DiagL
     // 等槽阶段落定：排队超时判超时并标注 detail、ms 为实际排队时长
     // （请求未发出，非源站超时），整轮 abort 判失败（结果会被丢弃）
     if (e?.name === "QueueTimeoutError")
-      return { status: "timeout", ms: Date.now() - queueStart, detail: "排队超时" };
-    return { status: "fail", ms: 0, detail: e?.name === "AbortError" ? undefined : e?.message };
+      return { status: "timeout", ms: Date.now() - queueStart, detail: { code: "queueTimeout" } };
+    if (e?.name !== "AbortError") logFeedback("网络诊断 请求失败", { error: String(e?.message ?? e ?? "") });
+    return { status: "fail", ms: 0, detail: e?.name === "AbortError" ? undefined : { code: "network" } };
   }
 }
 
@@ -155,10 +169,8 @@ async function shareJson(json: string, onFail: () => void) {
 
 export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
-  // 浅色诊断配色（Lu 确认原型）：按钮深蓝字 #005A8A/浅蓝底（对比度 6.51），
-  // 结果成功深绿 #15803D（对白卡 5.02）/失败深红 #B91C1C（6.47）；
-  // 深色保持主题绿 #22C55E/红 #EF4444 与紫底白字不变
-  const isLight = ctx.resolvedTheme === "light";
+  // 诊断配色走 theme token（包C-3）：浅色深蓝字/浅蓝底、深绿/深红结果，
+  // 深色紫底白字、主题绿/红；组件内不写硬编码色
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, videoSources, setVideoSources, showToast } = ctx;
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -180,6 +192,11 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
   const [diagTotal, setDiagTotal] = useState(0);
   // 诊断开始时的通用代理快照：报告按当时口径写，事后改代理不串账
   const [diagProxy, setDiagProxy] = useState("");
+  // 在测源集合（包C-4）：worker 取源时加入、两腿落定移除；未入集合且
+  // 未落定的行显「等待中」，与真实并发 4 对齐
+  const [diagInFlight, setDiagInFlight] = useState<ReadonlySet<string>>(new Set());
+  // 诊断启动时刻快照（包C-7 报告头），导出时不取当前时间串账
+  const [diagStartedAt, setDiagStartedAt] = useState("");
   const exportReady = !diagnosing && diagResults.length > 0;
   const diagDisabled = diagnosing || videoSources.length === 0;
   // 诊断按钮可见文案与 accessibilityLabel 共用同一字符串：诊断中带
@@ -214,6 +231,8 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
       diagSigRef.current = null;
       setDiagResults([]);
       setDiagProxy("");
+      setDiagInFlight(new Set());
+      setDiagStartedAt("");
       diagCtrlRef.current?.abort();
     }
   }, [sourceSig]);
@@ -349,20 +368,25 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
     }
   };
 
+  const detailText = (d?: DiagDetail) => {
+    if (!d) return "";
+    if (d.code === "http") return tf("diagErrHttp", { v0: d.status });
+    return t(d.code === "queueTimeout" ? "diagErrQueueTimeout" : d.code === "invalidUrl" ? "diagErrInvalidUrl" : d.code === "network" ? "diagErrNetwork" : "diagErrInvalidResponse");
+  };
   const legText = (leg: DiagLeg | null) => {
     if (!leg) return t("diagProxyNotConfigured");
     const st = leg.status === "ok" ? t("diagSuccess") : leg.status === "timeout" ? t("diagTimeout") : t("diagFail");
-    const detail = leg.detail !== undefined && leg.detail !== "" ? ` (${leg.detail})` : "";
+    const detail = leg.detail ? ` (${detailText(leg.detail)})` : "";
     return `${st} ${leg.ms}ms${detail}`;
   };
 
-  // 结果行：两腿分别着色加粗（深色成功主题绿/失败主题红；浅色改深绿/
-  // 深红变体保对白卡对比度 ≥4.5），嵌套 Text
+  // 结果行：两腿分别着色加粗，色值走 diagSuccess/diagFail token
+  // （两主题对卡面对比度均 ≥4.5），嵌套 Text
   const legSpan = (leg: DiagLeg, key: string) => (
     <Text
       key={key}
       style={{
-        color: leg.status === "ok" ? (isLight ? "#15803D" : C.green) : isLight ? "#B91C1C" : C.red,
+        color: leg.status === "ok" ? C.diagSuccess : C.diagFail,
         fontWeight: "600",
       }}
     >
@@ -395,6 +419,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
               if (controller.signal.aborted) return;
               const i = idx++;
               const s = targets[i];
+              if (!controller.signal.aborted) setDiagInFlight((prev) => new Set(prev).add(s.id));
               const name = typeof s?.name === "string" ? s.name : String(s?.name ?? "");
               const api = typeof s?.api === "string" ? s.api : String(s?.api ?? "");
               let entry: DiagEntry;
@@ -402,8 +427,8 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                 if (!isValidHttpUrl(s?.api)) {
                   // M4：api 缺失/非字符串/非法 URL，该源两腿直接判失败，
                   // 不抛错、不卡死，其他源照常
-                  const failLeg: DiagLeg = { status: "fail", ms: 0 };
-                  entry = { id: s.id, name, api, direct: failLeg, proxy: proxyConfigured ? { ...failLeg } : null };
+                  const failLeg: DiagLeg = { status: "fail", ms: 0, detail: { code: "invalidUrl" } };
+                  entry = { id: s.id, name, api, enabled: s.enabled === true, isDefault: s.isDefault === true, direct: failLeg, proxy: proxyConfigured ? { ...failLeg } : null };
                 } else {
                   const direct = await testDiagLeg(probeUrl(s.api), controller.signal);
                   if (controller.signal.aborted) return;
@@ -411,11 +436,14 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                     ? await testDiagLeg(proxyFetchUrl(probeUrl(s.api), generalProxy), controller.signal)
                     : null;
                   if (controller.signal.aborted) return;
-                  entry = { id: s.id, name, api: s.api, direct, proxy };
+                  entry = { id: s.id, name, api: s.api, enabled: s.enabled === true, isDefault: s.isDefault === true, direct, proxy };
                 }
               } catch (e: any) {
-                const failLeg: DiagLeg = { status: "fail", ms: 0, detail: e?.message };
-                entry = { id: s.id, name, api, direct: failLeg, proxy: proxyConfigured ? { ...failLeg } : null };
+                logFeedback("网络诊断 请求失败", { error: String(e?.message ?? e ?? "") });
+                const failLeg: DiagLeg = { status: "fail", ms: 0, detail: { code: "network" } };
+                entry = { id: s.id, name, api, enabled: s.enabled === true, isDefault: s.isDefault === true, direct: failLeg, proxy: proxyConfigured ? { ...failLeg } : null };
+              } finally {
+                setDiagInFlight((prev) => { const next = new Set(prev); next.delete(s.id); return next; });
               }
               results[i] = entry;
               // 整轮已被 abort（卸载/列表变更作废）时不回写结果
@@ -433,6 +461,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
       logFeedback(controller.signal.aborted ? `操作 视频源 网络诊断 中止结束: ${results.filter(Boolean).length}/${targets.length}个源` : `操作 视频源 网络诊断 完成结束结果: ${results.filter(Boolean).length}/${targets.length}个源`);
       if (diagFlight?.controller === controller) diagFlight = null;
       if (diagCtrlRef.current === controller) diagCtrlRef.current = null;
+      setDiagInFlight(new Set());
       setDiagnosing(false);
     }
   };
@@ -448,6 +477,8 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
     const generalProxy = generalProxyOf();
     setDiagProxy(generalProxy);
     setDiagResults([]);
+    setDiagInFlight(new Set());
+    setDiagStartedAt(new Date().toISOString());
     setDiagTotal(videoSources.length);
     setDiagnosing(true);
     logFeedback(`操作 视频源 网络诊断 开始启动点击: ${videoSources.length}个源`);
@@ -458,12 +489,22 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
     logFeedback(`操作 视频源 网络诊断 导出诊断报告 点击: ${diagResults.length}条`);
     const generalProxy = diagProxy;
     const proxyConfigured = Boolean(generalProxy);
+    const legs = diagResults.flatMap((r) => (r.proxy ? [r.direct, r.proxy] : [r.direct]));
     const lines: string[] = [];
     lines.push(t("diagReportTitle"));
+    if (diagStartedAt) lines.push(`${t("diagReportTime")}: ${diagStartedAt}`);
+    lines.push(`${t("version")}: Luna ${APP_VERSION}`);
+    lines.push(tf("diagReportSummary", {
+      v0: diagResults.length,
+      v1: legs.filter((l) => l.status === "ok").length,
+      v2: legs.filter((l) => l.status === "fail").length,
+      v3: legs.filter((l) => l.status === "timeout").length,
+    }));
     lines.push(`${t("diagProxy")}: ${proxyConfigured ? generalProxy : t("diagProxyNotConfigured")}`);
     lines.push("");
     for (const r of diagResults) {
-      lines.push(r.name);
+      const marks = [r.isDefault ? t("isDefault") : "", r.enabled ? "" : t("disabled")].filter(Boolean);
+      lines.push(marks.length ? `${r.name} (${marks.join(" · ")})` : r.name);
       lines.push(`API: ${r.api}`);
       lines.push(`${t("diagDirect")}: ${legText(r.direct)}`);
       lines.push(r.proxy ? `${t("diagProxy")}: ${legText(r.proxy)}` : t("diagProxyNotConfigured"));
@@ -481,23 +522,23 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
     <View>
       <View style={styles.ops}>
         <Pressable
-          style={[styles.opPrimary, diagnosing ? { opacity: 0.5 } : null]}
+          style={[styles.opPrimary, diagnosing ? styles.opDisabled : null]}
           accessibilityLabel={t("addVideo")}
           disabled={diagnosing}
           accessibilityState={{ disabled: diagnosing }}
           onPress={() => openAdd()}
         >
-          <GradientFill />
-          <Feather name="plus" size={14} color={C.onPurple} /><Text style={styles.opPrimaryText}>{t("addVideo")}</Text>
+          {diagnosing ? null : <GradientFill />}
+          <Feather name="plus" size={14} color={diagnosing ? C.disabledText : C.onPurple} /><Text style={[styles.opPrimaryText, diagnosing ? styles.opDisabledText : null]}>{t("addVideo")}</Text>
         </Pressable>
         <Pressable
-          style={[styles.opGhost, diagnosing ? { opacity: 0.5 } : null]}
+          style={[styles.opGhost, diagnosing ? styles.opDisabled : null]}
           accessibilityLabel={t("import")}
           disabled={diagnosing}
           accessibilityState={{ disabled: diagnosing }}
           onPress={() => { logFeedback("操作 视频源 导入 打开点击"); setShowImport(true); }}
         >
-          <Text style={styles.opGhostText}>{t("import")}</Text>
+          <Text style={[styles.opGhostText, diagnosing ? styles.opDisabledText : null]}>{t("import")}</Text>
         </Pressable>
         <Pressable
           style={styles.opGhost}
@@ -509,32 +550,28 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
       </View>
       <View style={styles.diagOps}>
         <Pressable
-          // 诊断按钮不叠整钮 opacity（诊断中/空源禁用态靠文案与 disabled
-          // 表达），否则有效对比度被拖到 4.5 以下；浅色改浅蓝底+深蓝字、
-          // 不铺品牌渐变
-          style={[
-            styles.opPrimary,
-            { flex: 1 },
-            isLight ? { backgroundColor: "#E6F2F8", borderWidth: 1, borderColor: "#B9D6E8" } : null,
-          ]}
+          // 禁用态成对 token（包C-1）：底/边/字一起换，不叠整钮 opacity，
+          // 对比度两主题均 ≥4.5 且与可用态可分；可用态浅色浅蓝底深蓝字、
+          // 深色品牌渐变（底色 token 同紫，渐变缺失时仍成立）
+          style={[styles.diagBtn, diagDisabled ? styles.opDisabled : null]}
           accessibilityLabel={diagLabel}
           disabled={diagDisabled}
           accessibilityState={{ disabled: diagDisabled }}
           onPress={onDiagnose}
         >
-          {isLight ? null : <GradientFill />}
-          <Text style={[styles.opPrimaryText, isLight ? { color: "#005A8A" } : null]}>
+          {diagDisabled || C.diagBtnBg !== C.purple ? null : <GradientFill />}
+          <Text style={[styles.diagBtnText, diagDisabled ? styles.opDisabledText : null]}>
             {diagLabel}
           </Text>
         </Pressable>
         <Pressable
-          style={[styles.opGhost, exportReady ? {} : { opacity: 0.5 }]}
+          style={[styles.opGhost, exportReady ? null : styles.opDisabled]}
           accessibilityLabel={t("exportDiagnoseReport")}
           disabled={!exportReady}
           accessibilityState={{ disabled: !exportReady }}
           onPress={onExport}
         >
-          <Text style={styles.opGhostText}>{t("exportDiagnoseReport")}</Text>
+          <Text style={[styles.opGhostText, exportReady ? null : styles.opDisabledText]}>{t("exportDiagnoseReport")}</Text>
         </Pressable>
       </View>
       {videoSources.length === 0 ? (
@@ -573,13 +610,13 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                   <Feather name="star" size={17} color={s.isDefault ? C.amber : C.muted} />
                 </Pressable>
                 <Pressable
-                  style={[styles.iconBtn, diagnosing ? { opacity: 0.5 } : null]}
+                  style={styles.iconBtn}
                   accessibilityLabel={t("editVideoSource")}
                   disabled={diagnosing}
                   accessibilityState={{ disabled: diagnosing }}
                   onPress={() => openAdd(s)}
                 >
-                  <Feather name="edit-2" size={16} color={C.text2} />
+                  <Feather name="edit-2" size={16} color={diagnosing ? C.disabledIcon : C.text2} />
                 </Pressable>
                 <Switch
                   value={!!s.enabled}
@@ -589,16 +626,16 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                   accessibilityLabel={tf("enableAria", { v0: s.name })}
                 />
                 <Pressable
-                  style={[styles.iconBtn, diagnosing ? { opacity: 0.5 } : null]}
+                  style={styles.iconBtn}
                   accessibilityLabel={t("deleteVideoSource")}
                   disabled={diagnosing}
                   accessibilityState={{ disabled: diagnosing }}
                   onPress={() => { logFeedback(`操作 视频源 删除 点击待确认: ${s.name}`); setDeleteTarget(s); }}
                 >
-                  <Feather name="trash-2" size={17} color={C.text2} />
+                  <Feather name="trash-2" size={17} color={diagnosing ? C.disabledIcon : C.text2} />
                 </Pressable>
               </View>
-              {diagEntry ? diagResultNode(diagEntry) : diagnosing ? <Text style={styles.diagResult}>{t("diagTesting")}</Text> : null}
+              {diagEntry ? diagResultNode(diagEntry) : diagnosing ? <Text style={styles.diagResult}>{diagInFlight.has(s.id) ? t("diagTesting") : t("diagWaiting")}</Text> : null}
             </View>
             );
           })}
@@ -1262,7 +1299,11 @@ const makeStyles = (C: ThemeTokens) =>
   opPrimary: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 14, paddingVertical: 9, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   opPrimaryText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   opGhost: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9, minHeight: 44, justifyContent: "center" },
-  opGhostText: { color: C.text2, fontSize: 13 },
+  opGhostText: { color: C.ghostText, fontSize: 13 },
+  diagBtn: { flex: 1, backgroundColor: C.diagBtnBg, borderWidth: 1, borderColor: C.diagBtnBorder, borderRadius: 999, overflow: "hidden", paddingHorizontal: 14, paddingVertical: 9, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
+  diagBtnText: { color: C.diagBtnText, fontSize: 13, fontWeight: "600" },
+  opDisabled: { backgroundColor: C.disabledBg, borderWidth: 1, borderColor: C.disabledBorder },
+  opDisabledText: { color: C.disabledText },
   card: { backgroundColor: C.surface, borderRadius: 14, overflow: "hidden" },
   cardPad: { padding: 14 },
   srcRow: { flexDirection: "column", alignItems: "stretch", paddingHorizontal: 14, paddingVertical: 10, gap: 2, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.border },
@@ -1271,7 +1312,7 @@ const makeStyles = (C: ThemeTokens) =>
   srcName: { color: C.text, fontSize: 14, fontWeight: "600", flexShrink: 1 },
   badge: { fontSize: 11, borderRadius: 6, paddingHorizontal: 5, paddingVertical: 1, overflow: "hidden" },
   badgeDefault: { backgroundColor: C.purple, color: C.onPurple },
-  badgeAdult: { backgroundColor: C.red, color: C.onPurple },
+  badgeAdult: { backgroundColor: C.dangerBg, color: C.onPurple },
   srcUrl: { color: C.muted, fontSize: 13, marginTop: 3 },
   srcMeta: { color: C.muted, fontSize: 13, marginTop: 3 },
   diagResult: { color: C.muted, fontSize: 12, marginTop: 4, fontWeight: "600" },
@@ -1288,7 +1329,7 @@ const makeStyles = (C: ThemeTokens) =>
   primaryBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 20, paddingVertical: 12, marginTop: 12, minHeight: 44, justifyContent: "center", alignItems: "center" },
   primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   ghostBtn: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 10, minHeight: 44, justifyContent: "center", alignItems: "center" },
-  ghostBtnText: { color: C.text2, fontSize: 14, fontWeight: "600" },
+  ghostBtnText: { color: C.ghostText, fontSize: 14, fontWeight: "600" },
   textInput: { flex: 1, backgroundColor: C.surface2, borderRadius: 14, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, minHeight: 44 },
   textInputFull: { backgroundColor: C.surface2, borderRadius: 14, color: C.text, fontSize: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 10, minHeight: 44 },
   textArea: { minHeight: 96, textAlignVertical: "top" },

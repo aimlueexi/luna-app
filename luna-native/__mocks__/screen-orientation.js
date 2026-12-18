@@ -47,4 +47,5 @@ module.exports = {
   getOrientationAsync: jest.fn(async () => 1),
   getOrientationLockAsync: jest.fn(async () => 3),
   supportsOrientationLockAsync: jest.fn(async () => true),
+  addOrientationChangeListener: jest.fn(() => ({ remove: jest.fn() })),
 };

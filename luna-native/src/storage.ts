@@ -166,12 +166,13 @@ export type PlaybackPrefs = {
   quality: string;
   loopSingle: boolean;
   speed: number;
+  aspect: "fit" | "fill";
 };
 export const loadPlaybackPrefs = async (): Promise<PlaybackPrefs> => {
   return (await loadPlaybackPrefsResult()).value;
 };
 export const loadPlaybackPrefsResult = async (): Promise<{ value: PlaybackPrefs; ok: boolean }> => {
-  const dflt: PlaybackPrefs = { autoPlay: false, subtitles: true, quality: "1080P", loopSingle: false, speed: 1.0 };
+  const dflt: PlaybackPrefs = { autoPlay: false, subtitles: true, quality: "1080P", loopSingle: false, speed: 1.0, aspect: "fit" };
   let v: string | null;
   try {
     v = await AsyncStorage.getItem(K_PLAYBACK_SETTINGS);
@@ -190,6 +191,7 @@ export const loadPlaybackPrefsResult = async (): Promise<{ value: PlaybackPrefs;
           quality: typeof p.quality === "string" ? p.quality : dflt.quality,
           loopSingle: typeof p.loopSingle === "boolean" ? p.loopSingle : dflt.loopSingle,
           speed: typeof p.speed === "number" && p.speed > 0 ? p.speed : dflt.speed,
+          aspect: p.aspect === "fill" ? "fill" : "fit",
         },
       };
     return { value: dflt, ok: true };

@@ -14,7 +14,7 @@ import { Sheet } from "./Sheet";
 import { getLockFail, loadLockFail, lockRemainingMs, recordLockFail, resetLockFail } from "./lockFail";
 import type { AppCtx } from "./ctx";
 import { useThemeTokens, type ThemeTokens } from "./theme";
-import { logFeedback, logFeedbackThrottled } from "./feedbackLog";
+import { getFeedbackLogs, isFeedbackEnabled, loadFeedbackState, logFeedback, logFeedbackThrottled, subscribeFeedback } from "./feedbackLog";
 
 
 export type ProfilePageId = "playback" | "recommend" | "language" | "liveSource" | "videoSource" | "tvbox" | "lock" | "network" | "data" | "feedback" | "about";
@@ -63,7 +63,7 @@ export function SubpageShell({
 }
 
 // 设置开关行：整行可点（RN Switch 仅作指示，点按整行切换）
-export function SettingSwitch({ label, desc, on, onToggle, disabled }: { label: string; desc?: string; on: boolean; onToggle: () => void; disabled?: boolean }) {
+export function SettingSwitch({ label, desc, on, onToggle, disabled, suppressLog }: { label: string; desc?: string; on: boolean; onToggle: () => void; disabled?: boolean; suppressLog?: boolean }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
   return (
@@ -73,23 +73,25 @@ export function SettingSwitch({ label, desc, on, onToggle, disabled }: { label: 
       accessibilityState={{ checked: on, disabled: !!disabled }}
       accessibilityLabel={label}
       onPress={() => {
-        if (!disabled) { onToggle(); logFeedback(`操作 设置开关 ${label}=${!on ? "开" : "关"}`); }
+        if (!disabled) { onToggle(); if (!suppressLog) logFeedback(`操作 设置开关 ${label}=${!on ? "开" : "关"}`); }
       }}
     >
       <View style={styles.settingRowMain}>
         <Text style={styles.settingRowLabel}>{label}</Text>
         {desc ? <Text style={styles.settingRowDesc}>{desc}</Text> : null}
       </View>
-      <Switch
-        value={on}
-        disabled={disabled}
-        onValueChange={() => {
-          if (!disabled) { onToggle(); logFeedback(`操作 设置开关 ${label}=${!on ? "开" : "关"}`); }
-        }}
-        trackColor={{ false: C.switchOff, true: C.purple }}
-        thumbColor={C.onPurple}
-        accessibilityLabel={label}
-      />
+      {/* 包D-3 单聚焦：内层 Switch 只作指示，整行是唯一可聚焦/可点路径，
+          读屏不重复播报、两条切换路径不分叉 */}
+      <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <Switch
+          value={on}
+          disabled={disabled}
+          trackColor={{ false: C.switchOff, true: C.purple }}
+          thumbColor={C.onPurple}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        />
+      </View>
     </Pressable>
   );
 }
@@ -118,7 +120,7 @@ function MenuRow({ icon, label, badge, onPress, logPress = true }: { icon: strin
         <Feather name={icon as any} size={17} color="#fff" />
       </View>
       <Text style={styles.menuLabel}>{label}</Text>
-      {badge ? <Text style={styles.menuBadge}>{badge}</Text> : null}
+      {badge ? <Text style={styles.menuBadge} numberOfLines={1}>{badge}</Text> : null}
       <Feather name="chevron-right" size={17} color={C.muted} />
     </Pressable>
   );
@@ -131,6 +133,18 @@ export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: 
   const { t, tf, videoSources, liveSources, myWatchlist, langSetting, networkProxy, lockHash, tvboxSubs } = ctx;
   const langBadge = langSetting === "system" ? t("langFollowSystem") : langSetting === "zh-CN" ? t("langZhCN") : langSetting === "zh-TW" ? t("langZhTW") : t("langEn");
   const networkBadge = networkProxy.general ? (networkProxy.hls ? t("proxyBoth") : t("generalProxyLabel")) : networkProxy.hls ? t("proxyHlsOnly") : t("notConfigured");
+  // 包D-1 入口徽标：诊断开关+条数在我的页可见，订阅日志变化刷新
+  const [feedbackBadge, setFeedbackBadge] = useState(() =>
+    tf("feedbackBadge", { v0: t(isFeedbackEnabled() ? "enabledOn" : "enabledOff"), v1: getFeedbackLogs().length }),
+  );
+  useEffect(() => {
+    const sync = () =>
+      setFeedbackBadge(tf("feedbackBadge", { v0: t(isFeedbackEnabled() ? "enabledOn" : "enabledOff"), v1: getFeedbackLogs().length }));
+    sync();
+    const unsub = subscribeFeedback(sync);
+    void loadFeedbackState().then(sync);
+    return unsub;
+  }, [t, tf]);
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.profileContent} scrollEventThrottle={16} onScroll={(e) => logFeedbackThrottled("profile-home", `操作 我的 滚动: y=${Math.round(e.nativeEvent.contentOffset.y)}`)}>
       <View style={styles.profileHead}>
@@ -174,7 +188,7 @@ export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: 
         <MenuRow icon="shield" label={t("menuLock")} badge={lockHash ? t("enabledOn") : t("enabledOff")} onPress={() => onOpenPage("lock")} />
         <MenuRow icon="wifi" label={t("menuNetwork")} badge={networkBadge} onPress={() => onOpenPage("network")} />
         <MenuRow icon="database" label={t("menuData")} onPress={() => onOpenPage("data")} />
-        <MenuRow icon="help-circle" label={t("menuFeedback")} onPress={() => onOpenPage("feedback")} />
+        <MenuRow icon="help-circle" label={t("menuFeedback")} badge={feedbackBadge} onPress={() => onOpenPage("feedback")} />
         <MenuRow icon="info" label={t("menuAbout")} badge={`Luna ${APP_VERSION}`} onPress={() => onOpenPage("about")} />
       </View>
     </ScrollView>

@@ -3,7 +3,8 @@
 // 详情/播放器的资源、画质、倍速、选集抽屉共用。
 
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
-import { Animated, BackHandler, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Animated, BackHandler, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { sheetLayout } from "./landscapeLayout";
 import { Feather } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useThemeTokens, type ThemeTokens } from "./theme";
@@ -36,6 +37,8 @@ export function Sheet({
   // 安全区在 Sheet 本体（Modal 外、App 的 SafeAreaProvider 内）读取：
   // 横屏刘海/挖孔在左右、Home 条在底，垫进 head/body/card 一处修全部抽屉
   const insets = useSafeAreaInsets();
+  const { width: winW, height: winH } = useWindowDimensions();
+  const layout = sheetLayout(winW, winH);
   const styles = useMemo(
     () => makeStyles(C, insets.left, insets.right, insets.bottom),
     [C, insets.left, insets.right, insets.bottom],
@@ -80,7 +83,7 @@ export function Sheet({
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : undefined}>
       <View style={styles.wrap}>
         <Pressable style={styles.shade} onPress={onClose} accessibilityLabel={closeLabel} />
-        <Animated.View style={[styles.card, { transform: [{ translateY }] }]}>
+        <Animated.View style={[styles.card, { maxHeight: layout.maxHeight, maxWidth: layout.maxWidth, width: "100%", alignSelf: "center", transform: [{ translateY }] }]}>
           <View {...pan.panHandlers}>
             <View style={styles.grabber} />
             <View style={styles.head}>

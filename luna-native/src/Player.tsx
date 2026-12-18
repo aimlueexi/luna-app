@@ -5,13 +5,16 @@
 // 移植自 luna-prototype 播放器（hls.js 部分由 expo-video 原生 HLS 对应）。
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, BackHandler, PanResponder, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, ActivityIndicator, BackHandler, PanResponder, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { isPictureInPictureSupported, useVideoPlayer, VideoView } from "expo-video";
 import * as ScreenOrientation from "expo-screen-orientation";
 import * as Brightness from "expo-brightness";
+import * as NavigationBar from "expo-navigation-bar";
+import { isLandscapeOrientation, orientationController } from "./orientation";
+import { scrubDeltaSeconds, verticalGestureDelta } from "./playerGesture";
 import {
   episodeRangeLabel,
   fetchWithTimeout,
@@ -37,6 +40,7 @@ import { fastestOtherSource, type ProbeResult } from "./probe";
 import { Sheet, backGuardOpen, pushBackGuard, pushLandscapeBackGuard } from "./Sheet";
 import { logFeedback } from "./feedbackLog";
 import { SourcesSheetBody } from "./SourcesSheet";
+import { PlaybackFailureActions } from "./PlaybackFailure";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
 
@@ -63,6 +67,7 @@ export type PlayerPrefs = {
   speed: number;
   subtitles: boolean;
   subtitleUrl: string;
+  aspect?: "fit" | "fill";
 };
 
 export function PlayerPage({
@@ -75,6 +80,7 @@ export function PlayerPage({
   prefs,
   setQuality,
   setSpeed,
+  setAspect,
   videoSources,
   adultFilter,
   hideAdultSource,
@@ -84,6 +90,10 @@ export function PlayerPage({
   related,
   onClose,
   onSwitchSource,
+  onSwitchFastest,
+  switchFastestDisabled,
+  switchFastestHidden,
+  accessibilityHidden,
   onProgress,
   onEndedMark,
   onEpisodePlayed,
@@ -104,6 +114,7 @@ export function PlayerPage({
   prefs: PlayerPrefs;
   setQuality: (q: string) => void;
   setSpeed: (s: number) => void;
+  setAspect?: (a: "fit" | "fill") => void;
   videoSources: VideoSource[];
   adultFilter: boolean;
   hideAdultSource: boolean;
@@ -112,7 +123,11 @@ export function PlayerPage({
   resumePosition: number;
   related: VideoItem[];
   onClose: () => void;
-  onSwitchSource: (src: VideoSource, resumeSeconds?: number) => void;
+  onSwitchSource: (src: VideoSource, resumeSeconds?: number, fromFailed?: boolean) => void;
+  onSwitchFastest?: (resumeSeconds: number) => void;
+  switchFastestDisabled?: boolean;
+  switchFastestHidden?: boolean;
+  accessibilityHidden?: boolean;
   onProgress: (pct: number, current: number, minutesLeft: number) => void;
   onEndedMark: () => void;
   onEpisodePlayed: (ep: number) => void;
@@ -153,8 +168,16 @@ export function PlayerPage({
   const [scrubTime, setScrubTime] = useState(0);
   const [seekIndicator, setSeekIndicator] = useState<any>(null);
   const [fastForward, setFastForward] = useState(false);
-  // 页内横屏（方案A）：全屏钮 toggle 方向锁 + 沉浸隐藏下方，不走原生全屏层
-  const [landscape, setLandscape] = useState(false);
+  // 页内横屏（包B 方向控制器）：landscape=confirmed 物理确认态，desired=最后意图，
+  // pending 期间沉浸态不先翻（L01）；不走原生全屏层
+  const [orient, setOrient] = useState(() => orientationController.getSnapshot());
+  const landscape = orient.landscape;
+  const desiredLandscape = orient.desired;
+  const { fontScale } = useWindowDimensions();
+  const [bottomBarHeight, setBottomBarHeight] = useState(0);
+  const [zoneHeight, setZoneHeight] = useState(0);
+  const belowScrollRef = useRef<any>(null);
+  const belowOffsetRef = useRef(0);
   const [descExpanded, setDescExpanded] = useState(false);
   const [sheet, setSheet] = useState<null | "quality" | "speed" | "episodes" | "sources" | "subtitles">(null);
   const [subtitlesOn, setSubtitlesOn] = useState(prefs.subtitles);
@@ -217,7 +240,7 @@ export function PlayerPage({
       [hideTimerRef, tapTimerRef, longPressTimerRef, seekClearRef, slowBufferTimerRef].forEach((r) => {
         if (r.current) clearTimeout(r.current);
       });
-      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch((e: any) => logFeedback(`异常 播放器 卸载恢复竖屏失败: ${e?.message || e || ""}`));
+      // 方向锁恢复由控制器 releaseOwner 处理（L07：仅横屏/在途才锁竖，旧 owner 失效）
       const s = stateRef.current;
       if (s.isLive || !(s.duration > 0)) return;
       const pct = Math.min(100, Math.round((s.currentTime / s.duration) * 100));
@@ -242,76 +265,81 @@ export function PlayerPage({
     return () => { release(); sub.remove(); };
   }, [locked]);
 
-  // L02 单飞串行泵：desiredLandscapeRef 记最后意图（同步更新，连点同
-  // tick 也不丢），orientationInFlightRef 记在途目标（null=空闲），在途
-  // 恒 ≤1；连点只合并最后意图，落定后仅当最后意图与在途目标不同才补发
-  // 一发，相同不补发，不逐点排队全发。
-  // L03 退横失败回滚 landscape=true（下方仍隐藏/图标 minimize），全屏钮
-  // 可重试退横；exitFailedEscapeRef 置位后二次返回（硬件/顶栏）关闭
-  // 播放器逃生不困死；任一方向锁成功后清除逃生标记不残留。
-  const desiredLandscapeRef = useRef(false);
-  const orientationInFlightRef = useRef<boolean | null>(null);
-  const exitFailedEscapeRef = useRef(false);
-  const pumpOrientation = () => {
-    if (orientationInFlightRef.current !== null) return;
-    const target = desiredLandscapeRef.current;
-    orientationInFlightRef.current = target;
-    ScreenOrientation.lockAsync(
-      target ? ScreenOrientation.OrientationLock.LANDSCAPE : ScreenOrientation.OrientationLock.PORTRAIT_UP,
-    ).then(
-      () => {
-        orientationInFlightRef.current = null;
-        exitFailedEscapeRef.current = false;
-        if (desiredLandscapeRef.current !== target) pumpOrientation();
-      },
-      (e: any) => {
-        orientationInFlightRef.current = null;
-        logFeedback(`异常 播放器 方向锁切换失败: ${target ? "横屏 LANDSCAPE" : "竖屏 PORTRAIT_UP"} ${e?.message || e || ""}`);
-        if (desiredLandscapeRef.current !== target) {
-          // 已有更新意图：不回滚 UI，泵直接补发最后意图
-          pumpOrientation();
-          return;
-        }
-        // 最新意图失败：回滚到切换前沉浸态（进横失败回竖、退横失败回横）
-        desiredLandscapeRef.current = !target;
-        setLandscape(!target);
-        if (!target) exitFailedEscapeRef.current = true;
-        showToast(t("noFullscreen"));
-      },
-    );
-  };
-  // 切横/竖：先乐观切沉浸态记最后意图，再经单飞泵调方向锁，不崩溃
+  // 包B 方向控制器接入：claim owner + 订阅快照 + 物理方向事件对账（L05）；
+  // 卸载 releaseOwner（L07）。失败 Toast 按 failureSeq 分进/退文案（L04）。
+  useEffect(() => {
+    const owner = orientationController.claimOwner();
+    setOrient(orientationController.getSnapshot());
+    const unsub = orientationController.subscribe(setOrient);
+    let sub: any = null;
+    try {
+      sub = ScreenOrientation.addOrientationChangeListener((e: any) => {
+        const v = isLandscapeOrientation(e?.orientationInfo?.orientation);
+        if (v !== null) orientationController.reconcile(v);
+      });
+    } catch { /* 监听不支持时靠 lock 成功翻转 */ }
+    return () => {
+      unsub();
+      try { sub?.remove?.(); } catch { /* 忽略 */ }
+      orientationController.releaseOwner(owner);
+    };
+  }, []);
+  const failureSeenRef = useRef(orientationController.getSnapshot().failureSeq);
+  useEffect(() => {
+    if (orient.failureSeq === 0 || orient.failureSeq === failureSeenRef.current) return;
+    failureSeenRef.current = orient.failureSeq;
+    showToast(t(orient.failureTarget ? "landscapeEnterFailed" : "landscapeExitFailed"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orient.failureSeq]);
+  // L10 沉浸导航栏：横屏隐藏 Android 导航/手势条，退横/卸载恢复；iOS 不支持静默
+  useEffect(() => {
+    try {
+      void NavigationBar.setVisibilityAsync(landscape ? "hidden" : "visible").catch(() => {});
+    } catch { /* 忽略 */ }
+    if (!landscape) return;
+    return () => {
+      try { void NavigationBar.setVisibilityAsync("visible").catch(() => {}); } catch { /* 忽略 */ }
+    };
+  }, [landscape]);
+  // L11 退横恢复下方滚动位置（下方区横屏卸载省内存，偏移存 ref）
+  useEffect(() => {
+    if (landscape || belowOffsetRef.current <= 0) return;
+    const y = belowOffsetRef.current;
+    const timer = setTimeout(() => {
+      try { belowScrollRef.current?.scrollTo({ y, animated: false }); } catch { /* 忽略 */ }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [landscape]);
   const setLandscapeMode = (next: boolean) => {
-    desiredLandscapeRef.current = next;
-    setLandscape(next);
+    orientationController.request(next, { source: "player-toggle" });
     setControlsVisible(true);
     resetHideTimer();
-    pumpOrientation();
   };
-  const toggleLandscape = () => setLandscapeMode(!desiredLandscapeRef.current);
-  // 返回（顶栏钮/错误层）：横屏先退横屏，再返回才关播放器；退横失败
-  // 已回滚横屏时二次返回直接关闭逃生
+  const toggleLandscape = () => setLandscapeMode(!orientationController.getSnapshot().desired);
+  // 返回（顶栏钮/错误层）：横屏/意图横屏先退横屏，再返回才关播放器；
+  // 退横失败 escape 置位时二次返回直接关闭逃生（L03）
   const handleBackPress = () => {
-    if (exitFailedEscapeRef.current && desiredLandscapeRef.current) onClose();
-    else if (desiredLandscapeRef.current) setLandscapeMode(false);
+    const snap = orientationController.getSnapshot();
+    if (snap.escape && snap.desired) onClose();
+    else if (snap.desired || snap.landscape) setLandscapeMode(false);
     else onClose();
   };
-  // 横屏中硬件返回先退横屏：仅横屏时注册，并 push 横屏守卫让 App 页面层
-  // 返回让行（不依赖注册顺序，换源/骨架关闭后 App 重注册也不抢先关播放器）；
-  // 抽屉/锁屏守卫打开时本处理让行（backGuardOpen），先关抽屉不顺带退横屏
+  // 横屏中硬件返回先退横屏：desired 或 confirmed 任一横屏即注册（pending 也算，
+  // 连点改意图后 desired 竖但物理仍横时返回仍先退横）；抽屉/锁屏守卫让行
+  const backGuardActive = landscape || desiredLandscape;
   useEffect(() => {
-    if (!landscape) return;
+    if (!backGuardActive) return;
     const release = pushLandscapeBackGuard();
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
       if (backGuardOpen()) return false;
-      // L03：退横失败回滚后二次硬件返回关闭播放器逃生
-      if (exitFailedEscapeRef.current && desiredLandscapeRef.current) onClose();
+      const snap = orientationController.getSnapshot();
+      if (snap.escape && snap.desired) onClose();
       else setLandscapeMode(false);
       return true;
     });
     return () => { release(); sub.remove(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [landscape]);
+  }, [backGuardActive]);
 
   const resetHideTimer = () => {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
@@ -638,6 +666,14 @@ export function PlayerPage({
     if (error && item.title) probe(item.title);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [error]);
+  // L7 播放失败播报（与骨架失败同口径）
+  useEffect(() => {
+    if (!error) return;
+    try {
+      AccessibilityInfo.announceForAccessibility(`${t("playbackFailed")}。${t("playFailedDesc")}`);
+    } catch { /* 播报失败不阻断 */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [error]);
 
   // 播放失败自动切源：探活到流层通过的最快其他源自动切过去（每部片最多自动切 2 次，
   // 切过的源不再回切；用户已打开资源抽屉手动选源时不抢）。切完仍失败则停在错误层手动处理。
@@ -662,7 +698,7 @@ export function PlayerPage({
     if (autoSwitchRef.current.title !== item.title) {
       autoSwitchRef.current = { title: item.title, tried: new Set(), count: 0 };
     }
-    if (!error || isLive || sheet) return;
+    if (!error || isLive || sheet || accessibilityHidden) return;
     const st = autoSwitchRef.current;
     if (st.count >= 2) return;
     if (item.cmsSourceApi) st.tried.add(item.cmsSourceApi);
@@ -671,14 +707,14 @@ export function PlayerPage({
     st.tried.add(best.src.api);
     st.count += 1;
     showToast(tf("autoSwitchToast", { v0: best.src.name }));
-    onSwitchSource(best.src, resumeSeconds());
+    onSwitchSource(best.src, resumeSeconds(), true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [error, probes, sheet]);
 
   // 缓冲无进展自动切源：持续缓冲 15 秒仍未恢复（分片死/中途断流），
   // 自动切到探活通过的最快其他源并带进度续播；与报错自动切共用次数上限。
   useEffect(() => {
-    if (!buffering || error || isLive || !item.title) return;
+    if (!buffering || error || isLive || !item.title || accessibilityHidden) return;
     probe(item.title);
     const timer = setTimeout(() => {
       if (!bufferingRef.current || sheet) return;
@@ -695,11 +731,11 @@ export function PlayerPage({
       st.tried.add(best.src.api);
       st.count += 1;
       showToast(tf("autoSwitchToast", { v0: best.src.name }));
-      onSwitchSource(best.src, resumeSeconds());
+      onSwitchSource(best.src, resumeSeconds(), true);
     }, bufferSwitchMs);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [buffering, error]);
+  }, [buffering, error, accessibilityHidden]);
 
   // 外挂字幕：设置里保存的默认字幕 URL；.vtt 直通解析，.srt 先经 srtToVtt 转码。
   // expo-video 无外挂字幕文件 API，改为自渲染覆盖层；拉取/转换失败不显示字幕、Toast 提示。
@@ -825,7 +861,7 @@ export function PlayerPage({
           if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
           const d = playerRef.current?.duration || stateRef.current.duration || 0;
           const w = zoneWidthRef.current || 300;
-          const target = Math.max(0, Math.min(d || 0, (st.time || 0) + (dx / w) * (d || 0)));
+          const target = Math.max(0, Math.min(d || 0, (st.time || 0) + scrubDeltaSeconds(dx, w, d || 0)));
           scrubTargetRef.current = target;
           setGestureHud({ type: "scrub", value: formatPlayerTime(target), delta: Math.round(target - (st.time || 0)) });
           return;
@@ -834,12 +870,12 @@ export function PlayerPage({
         gestureEngagedRef.current = true;
         if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
         if (st.left) {
-          const b = Math.min(1.5, Math.max(0.3, st.brightness + dy / 300));
+          const b = Math.min(1.5, Math.max(0.3, st.brightness + verticalGestureDelta(dy, zoneHeightRef.current)));
           setBrightness(b);
           void Brightness.setBrightnessAsync(Math.min(1, Math.max(0.05, b))).catch(() => {});
           setGestureHud({ type: "brightness", value: Math.round(b * 100) });
         } else if (playerRef.current) {
-          const vol = Math.min(1, Math.max(0, st.volume + dy / 300));
+          const vol = Math.min(1, Math.max(0, st.volume + verticalGestureDelta(dy, zoneHeightRef.current)));
           try {
             playerRef.current.volume = vol;
           } catch {
@@ -889,6 +925,8 @@ export function PlayerPage({
   brightnessRef.current = brightness;
   const zoneWidthRef = useRef(zoneWidth);
   zoneWidthRef.current = zoneWidth;
+  const zoneHeightRef = useRef(zoneHeight);
+  zoneHeightRef.current = zoneHeight;
   const fastForwardRef = useRef(fastForward);
   fastForwardRef.current = fastForward;
   const resetHideTimerRef = useRef(resetHideTimer);
@@ -937,7 +975,6 @@ export function PlayerPage({
     showToast(t("lockedTapHint"));
   };
 
-  const fastest = fastestOtherSource(probes, videoSources, item.cmsSourceApi);
   const progress = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const bufferedFrac = duration > 0 ? Math.min(1, bufferedPos / duration) : 0;
   const enabledCount = videoSources.filter((s) => s.enabled).length;
@@ -980,11 +1017,11 @@ export function PlayerPage({
   );
 
   return (
-    <View style={styles.layer} accessibilityLabel={t("playerSection")}>
+    <View style={styles.layer} accessibilityLabel={t("playerSection")} accessibilityElementsHidden={!!accessibilityHidden} importantForAccessibility={accessibilityHidden ? "no-hide-descendants" : "auto"}>
       {/* 横屏沉浸隐藏状态栏，退横屏/卸载（本组件移除）恢复 App 层显示 */}
-      <StatusBar hidden={landscape} />
+      <StatusBar hidden={landscape} animated />
       {/* 视频区：手势层 + 覆盖层 */}
-      <View style={[styles.videoZone, landscape ? styles.videoZoneLandscape : null]} onLayout={(e) => setZoneWidth(e.nativeEvent.layout.width)} {...gestureResponder.panHandlers}>
+      <View style={[styles.videoZone, landscape ? styles.videoZoneLandscape : null]} onLayout={(e) => { setZoneWidth(e.nativeEvent.layout.width); setZoneHeight(e.nativeEvent.layout.height); }} {...gestureResponder.panHandlers}>
         {/* pointerEvents=none：原生视频面不吞触摸，点按/手势落到父层手势区（暂停/返回可达） */}
         <VideoView
           testID="player-video-view"
@@ -992,12 +1029,18 @@ export function PlayerPage({
           ref={videoViewRef}
           player={player}
           style={styles.video}
-          contentFit="contain"
+          contentFit={prefs.aspect === "fill" ? "cover" : "contain"}
           nativeControls={false}
           allowsPictureInPicture={pipSupported}
         />
         {/* 亮度遮罩（RN 无系统亮度 API：<1 黑色遮罩、>1 白色提亮近似） */}
         {brightness > 1 ? <View pointerEvents="none" style={[styles.brightnessMask, { backgroundColor: C.onPurple, opacity: (brightness - 1) * 0.25 }]} /> : null}
+        {/* L01 方向切换过渡遮罩：pending 盖住旋转过程，沉浸态落定才翻 */}
+        {orient.pending ? (
+          <View testID="orientation-transition" pointerEvents="none" style={styles.transitionMask}>
+            <ActivityIndicator color={C.onPurple} />
+          </View>
+        ) : null}
 
         {/* 外挂字幕覆盖层：控制栏可见时上移到控制行上方，控制栏隐藏时回到底部默认位置；
             左右避安全区（刘海/挖孔），横屏底边即屏底再垫 bottom inset */}
@@ -1009,11 +1052,11 @@ export function PlayerPage({
               {
                 left: 16 + insets.left,
                 right: 16 + insets.right,
-                bottom: (showUi ? 108 : 40) + (landscape ? insets.bottom : 0),
+                bottom: (showUi && bottomBarHeight > 0 ? bottomBarHeight + 12 : showUi ? 108 : 40) + (landscape ? insets.bottom : 0),
               },
             ]}
           >
-            <Text style={styles.subtitleText}>{activeCue.text}</Text>
+            <Text style={[styles.subtitleText, { fontSize: Math.min(15 * Math.max(1, fontScale), 18) }]} maxFontSizeMultiplier={1.3}>{activeCue.text}</Text>
           </View>
         ) : null}
 
@@ -1094,41 +1137,37 @@ export function PlayerPage({
           </View>
         ) : null}
 
-        {/* 播放失败错误层：重试 + 一键切最快源 + 返回 */}
+        {/* 播放失败错误层（包A L1）：与骨架失败同一组件/三按钮/返回语义；
+            手动选源仍经控制行「资源」钮，错误层不另设幽灵钮 */}
         {error ? (
           <View style={styles.errorMask}>
-            <Pressable style={styles.errorBack} onPress={handleBackPress} accessibilityLabel={t("back")}>
-              <Feather name="arrow-left" size={22} color={C.textOnMedia} />
-            </Pressable>
-            <Text style={styles.errorTitle}>{t("playbackFailed")}</Text>
-            <Text style={styles.errorDesc}>{t("playFailedDesc")}</Text>
-            <View style={styles.errorActions}>
-              <Pressable
-                style={styles.errorBtn}
-                onPress={() => {
+            <View style={styles.errorInner}>
+              <Text style={styles.errorTitle} accessibilityLiveRegion="polite">{t("playbackFailed")}</Text>
+              <Text style={styles.errorDesc}>{t("playFailedDesc")}</Text>
+              <PlaybackFailureActions
+                labels={{
+                  retry: t("retry"),
+                  switchFastest: t("switchFastestSource"),
+                  back: t("back"),
+                  noOtherSource: t("noOtherSource"),
+                }}
+                switchDisabled={!!switchFastestDisabled}
+                switchHidden={!!switchFastestHidden || !onSwitchFastest}
+                onRetry={() => {
                   setError(false);
                   setRetryTick((n) => n + 1);
                 }}
-              >
-                <GradientFill />
-                <Feather name="refresh-cw" size={14} color={C.onPurple} /><Text style={styles.errorBtnText}>{t("retry")}</Text>
-              </Pressable>
-              {fastest ? (
-                <Pressable style={styles.errorBtn} onPress={() => onSwitchSource(fastest.src, currentTimeRef.current)}>
-                  <GradientFill />
-                  <Feather name="repeat" size={14} color={C.onPurple} /><Text style={styles.errorBtnText}>{tf("switchFastBtn", { v0: fastest.src.name, v1: fastest.pr.ms })}</Text>
-                </Pressable>
-              ) : null}
-              <Pressable style={styles.errorGhost} onPress={() => setSheet("sources")}>
-                <Text style={styles.errorGhostText}>{t("sourceSheetTitle")}</Text>
-              </Pressable>
+                onSwitchFastest={() => onSwitchFastest?.(resumeSeconds())}
+                onBack={onClose}
+              />
             </View>
           </View>
         ) : null}
 
+
         {/* 顶栏：返回 + 标题 + 音量/投屏/画中画（带微标签） */}
-        {showUi ? (
-          <View style={styles.topbar} pointerEvents="box-none">
+        {showUi && !error ? (
+          <View style={[styles.topbar, landscape ? styles.topbarLandscape : null]} pointerEvents="box-none">
             <Pressable style={styles.topBtn} onPress={handleBackPress} accessibilityLabel={t("back")}>
               <Feather name="arrow-left" size={22} color={C.textOnMedia} />
             </Pressable>
@@ -1151,7 +1190,7 @@ export function PlayerPage({
               }}
             >
               <Feather name={muted ? "volume-x" : "volume-2"} size={20} color={C.textOnMedia} />
-              <Text style={styles.topIconLabel} numberOfLines={1}>{t("volumeLabel")}</Text>
+              {landscape ? null : <Text style={styles.topIconLabel} numberOfLines={1}>{t("volumeLabel")}</Text>}
             </Pressable>
             {/* Q4：画中画仅支持时显示，占位入口不进主路径 */}
             {pipSupported ? (
@@ -1170,8 +1209,8 @@ export function PlayerPage({
                 }
               }}
             >
-              <Feather name="maximize" size={20} color={C.textOnMedia} />
-              <Text style={styles.topIconLabel} numberOfLines={1}>{t("pip")}</Text>
+              <View testID="pip-icon" style={styles.pipIcon}><View style={styles.pipIconInner} /></View>
+              {landscape ? null : <Text style={styles.topIconLabel} numberOfLines={1}>{t("pip")}</Text>}
             </Pressable>
             ) : null}
           </View>
@@ -1191,9 +1230,9 @@ export function PlayerPage({
 
         {/* 底部：进度条 + 控制行 */}
         {controlsVisible && !locked ? (
-          <View style={styles.bottom} pointerEvents="box-none">
-            {!isLive ? (
-              <View style={styles.progressRow}>
+          <View testID="player-bottom-bar" style={styles.bottom} pointerEvents="box-none" onLayout={(e) => setBottomBarHeight(e.nativeEvent.layout.height)}>
+            {!isLive && !error ? (
+              <View style={[styles.progressRow, landscape ? styles.progressRowLandscape : null]}>
                 <Text style={styles.timeText}>{formatPlayerTime(scrubbing ? scrubTime : currentTime)}</Text>
                 <View
                   style={styles.track}
@@ -1209,20 +1248,23 @@ export function PlayerPage({
               </View>
             ) : null}
             <View style={styles.controls} pointerEvents="box-none">
+              {!error ? (
               <Pressable style={styles.ctlBtn} onPress={togglePlay} accessibilityLabel={isPlaying ? t("pause") : t("play")}>
                 <Feather name={isPlaying ? "pause" : "play"} size={21} color={C.textOnMedia} />
               </Pressable>
-              {isDrama ? (
+              ) : null}
+              {isDrama && !error ? (
                 <Pressable style={styles.ctlBtn} onPress={playPrevEpisode} accessibilityLabel={t("prevEp")} disabled={selectedEpisode <= 1}>
                   <Feather name="skip-back" size={20} color={C.textOnMedia} style={selectedEpisode <= 1 ? styles.ctlDisabled : null} />
                 </Pressable>
               ) : null}
-              {isDrama ? (
+              {isDrama && !error ? (
                 <Pressable style={styles.ctlBtn} onPress={() => playNextEpisode()} accessibilityLabel={t("nextEp")} disabled={selectedEpisode >= (item.episodes || 1)}>
                   <Feather name="skip-forward" size={20} color={C.textOnMedia} style={selectedEpisode >= (item.episodes || 1) ? styles.ctlDisabled : null} />
                 </Pressable>
               ) : null}
               <View style={styles.ctlSpacer} />
+              {!error ? (<>
               <Pressable style={styles.ctlTextBtn} onPress={() => setSheet("subtitles")} accessibilityLabel={t("subtitleLabel")}><Text style={styles.ctlTextSmall}>{t("subtitleLabel")}</Text></Pressable>
               <Pressable style={styles.ctlTextBtn} onPress={() => setSheet("quality")} accessibilityLabel={t("quality")}>
                 <Text style={styles.ctlTextSmall}>{effectiveQuality === "AUTO" ? t("qualityAuto") : effectiveQuality}</Text>
@@ -1230,7 +1272,8 @@ export function PlayerPage({
               <Pressable style={styles.ctlTextBtn} onPress={() => setSheet("speed")} accessibilityLabel={t("speed")}>
                 <Text style={styles.ctlTextSmall}>{formatSpeedLabel(prefs.speed)}</Text>
               </Pressable>
-              {isDrama ? (
+              </>) : null}
+              {isDrama && !error ? (
                 <Pressable
                   style={styles.ctlBtn}
                   onPress={() => {
@@ -1250,20 +1293,40 @@ export function PlayerPage({
                   <Feather name="repeat" size={20} color={C.textOnMedia} />
                 </Pressable>
               ) : null}
+              {landscape && !error ? (
+                <Pressable
+                  style={styles.ctlTextBtn}
+                  accessibilityLabel={`${t("aspectFit")}/${t("aspectFill")}: ${prefs.aspect === "fill" ? t("aspectFill") : t("aspectFit")}`}
+                  accessibilityState={{ selected: prefs.aspect === "fill" }}
+                  onPress={() => setAspect?.(prefs.aspect === "fill" ? "fit" : "fill")}
+                >
+                  <Text style={styles.ctlTextSmall}>{prefs.aspect === "fill" ? t("aspectFill") : t("aspectFit")}</Text>
+                </Pressable>
+              ) : null}
               <Pressable
-                style={styles.ctlBtn}
-                accessibilityLabel={t("fullscreen")}
+                style={styles.ctlBtnWide}
+                accessibilityLabel={desiredLandscape ? t("exitFullscreen") : t("fullscreen")}
+                accessibilityState={{ selected: desiredLandscape }}
                 onPress={toggleLandscape}
               >
-                <Feather name={landscape ? "minimize" : "maximize"} size={20} color={C.textOnMedia} />
+                <Feather name={desiredLandscape ? "minimize" : "maximize"} size={20} color={C.textOnMedia} />
               </Pressable>
             </View>
           </View>
         ) : null}
       </View>
 
-      {/* 视频下方内容区 */}
-      <ScrollView style={[styles.flex, landscape ? styles.belowHidden : null]} contentContainerStyle={styles.content}>
+      {/* 视频下方内容区（L11：横屏卸载省内存，退横按保存偏移恢复） */}
+      {!landscape ? (
+      <ScrollView
+        ref={belowScrollRef}
+        testID="player-below-scroll"
+        style={styles.flex}
+        contentContainerStyle={styles.content}
+        contentOffset={{ x: 0, y: belowOffsetRef.current }}
+        scrollEventThrottle={16}
+        onScroll={(e) => { belowOffsetRef.current = e.nativeEvent.contentOffset.y; }}
+      >
         <Text style={styles.contentTitle} numberOfLines={2}>
           {item.title}
         </Text>
@@ -1342,6 +1405,7 @@ export function PlayerPage({
           </View>
         ) : null}
       </ScrollView>
+      ) : null}
 
       {/* 四个底部抽屉（同时只开一个） */}
       <Sheet visible={sheet === "sources"} title={t("sourceSheetTitle")} closeLabel={t("close")} onClose={() => setSheet(null)}>
@@ -1473,15 +1537,9 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     justifyContent: "center",
     paddingHorizontal: 24,
   },
-  errorBack: { position: "absolute", top: topbarPaddingTop + 2, left: 8 + leftInset, width: 40, height: 40, alignItems: "center", justifyContent: "center" },
-  errorBackText: { color: C.textOnMedia, fontSize: 20 },
-  errorTitle: { color: C.textOnMedia, fontSize: 17, fontWeight: "700" },
-  errorDesc: { color: C.textOnMedia2, fontSize: 13, marginTop: 8, textAlign: "center" },
-  errorActions: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 16, justifyContent: "center" },
-  errorBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 6 },
-  errorBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
-  errorGhost: { borderWidth: 1, borderColor: C.textOnMedia2, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center" },
-  errorGhostText: { color: C.textOnMedia2, fontSize: 14 },
+  errorInner: { width: "100%", maxWidth: 420, alignItems: "center" },
+  errorTitle: { color: C.textOnMedia, fontSize: 17, fontWeight: "700", textAlign: "center" },
+  errorDesc: { color: C.textOnMedia2, fontSize: 13, marginTop: 8, marginBottom: 8, textAlign: "center" },
   topbar: {
     position: "absolute",
     top: 0,
@@ -1495,6 +1553,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     paddingTop: topbarPaddingTop,
     backgroundColor: "rgba(0,0,0,0.35)",
   },
+  topbarLandscape: { paddingTop: 2 },
   topBtn: { width: 40, height: 44, alignItems: "center", justifyContent: "center" },
   topBtnText: { color: C.textOnMedia, fontSize: 20 },
   topTitle: { flex: 1, color: C.textOnMedia, fontSize: 15, fontWeight: "600" },
@@ -1533,6 +1592,11 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   trackThumb: { position: "absolute", width: 14, height: 14, borderRadius: 7, backgroundColor: C.textOnMedia, marginLeft: -7 },
   controls: { flexDirection: "row", alignItems: "center" },
   ctlBtn: { width: 38, height: 44, alignItems: "center", justifyContent: "center" },
+  ctlBtnWide: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  transitionMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.45)", alignItems: "center", justifyContent: "center" },
+  pipIcon: { width: 22, height: 16, borderWidth: 2, borderColor: C.textOnMedia, borderRadius: 3, justifyContent: "flex-end", alignItems: "flex-end", padding: 1 },
+  pipIconInner: { width: 8, height: 6, backgroundColor: C.textOnMedia, borderRadius: 1 },
+  progressRowLandscape: { paddingVertical: 2 },
   ctlText: { color: C.textOnMedia, fontSize: 17 },
   ctlDisabled: { opacity: 0.35 },
   ctlSpacer: { flex: 1 },

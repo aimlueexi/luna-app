@@ -21,11 +21,13 @@ import {
   FEEDBACK_LOG_LIMIT,
   clearFeedbackLogs,
   flushFeedbackLogs,
+  getFeedbackDraft,
   getFeedbackLogs,
   isFeedbackEnabled,
   loadFeedbackState,
   logFeedback,
   redactFeedbackText,
+  setFeedbackDraft,
   setFeedbackEnabled,
   subscribeFeedback,
 } from "./feedbackLog";
@@ -67,13 +69,20 @@ function bytesToBase64(bytes: Uint8Array): string {
 // 后不得立即删；延到下次导出开始时清理旧包（cache 亦会系统回收）
 let pendingSharedZipUri = "";
 
+export const FEEDBACK_DESC_LIMIT = 2000;
+
 export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, showToast } = ctx;
   const [enabled, setEnabled] = useState(isFeedbackEnabled());
   const [logCount, setLogCount] = useState(getFeedbackLogs().length);
-  const [description, setDescription] = useState("");
+  const [description, setDescriptionState] = useState(getFeedbackDraft());
+  const setDescription = (v: string) => {
+    const next = v.slice(0, FEEDBACK_DESC_LIMIT);
+    setFeedbackDraft(next);
+    setDescriptionState(next);
+  };
   const [exporting, setExporting] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const exportingRef = useRef(false);
@@ -94,12 +103,27 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
     return unsub;
   }, []);
 
+  // 包D-10 确认行与主按钮同口径：导出中/零条自动收起确认行
+  useEffect(() => {
+    if (clearDisabled) setConfirmClear(false);
+  }, [clearDisabled]);
+
   const toggleEnabled = () => {
-    setFeedbackEnabled(!isFeedbackEnabled());
+    // 包D-2 关日志先记后关：关闭动作本身落日志，时间线不断环；
+    // 开启先开后记。SettingSwitch 通用日志抑制，防重复/被拦截
+    if (isFeedbackEnabled()) {
+      logFeedback(`操作 设置开关 ${t("feedbackDiagLabel")}=关`);
+      setFeedbackEnabled(false);
+    } else {
+      setFeedbackEnabled(true);
+      logFeedback(`操作 设置开关 ${t("feedbackDiagLabel")}=开`);
+    }
     setEnabled(isFeedbackEnabled());
+    setLogCount(getFeedbackLogs().length);
   };
 
   const doClear = async () => {
+    if (clearDisabled) return;
     setConfirmClear(false);
     await clearFeedbackLogs();
     setLogCount(getFeedbackLogs().length);
@@ -109,6 +133,7 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
   const exportReport = async () => {
     if (exportingRef.current) return;
     logFeedback("操作 帮助与反馈 导出 开始点击");
+    setConfirmClear(false);
     exportingRef.current = true;
     setExporting(true);
     let zipUri = "";
@@ -128,8 +153,9 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
       let shotBytes: Uint8Array | null = null;
       let shotError = "";
       try {
-        // JPEG 降体积：全屏 PNG 常数 MB，jpg q0.6 足够定位且包小一个量级
-        const shot = await captureScreen({ format: "jpg", quality: 0.6, result: "base64" });
+        // 包D-6 JPEG q0.8：描述小字/条数可读，体积仍远小于 PNG；
+        // 截图恒为当前帮助与反馈页，state 明示来源页+最近操作轨迹
+        const shot = await captureScreen({ format: "jpg", quality: 0.8, result: "base64" });
         const b64 =
           typeof shot === "string" && /^(file:|content:)/.test(shot)
             ? await readAsStringAsync(shot, { encoding: EncodingType.Base64 })
@@ -152,7 +178,12 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
         lang: ctx.lang,
         themeMode: ctx.themeMode,
         resolvedTheme: ctx.resolvedTheme,
-        description: redactFeedbackText(description).slice(0, 2000),
+        description: redactFeedbackText(description).slice(0, FEEDBACK_DESC_LIMIT),
+        descriptionLength: description.length,
+        descriptionTruncated: description.length > FEEDBACK_DESC_LIMIT,
+        screenshotPage: "帮助与反馈 feedback",
+        screenshotNote: "截图为导出时的帮助与反馈页，非故障发生页 / Screenshot shows the Help & feedback page at export time, not the faulty page; locate via issue numbers and recentActions/logs",
+        recentActions: logs.filter((l) => l.message.startsWith("操作")).slice(-10).map((l) => l.message),
         feedbackEnabled: isFeedbackEnabled(),
         logCount: logs.length,
         screenshot: shotBytes ? "ok" : `截图失败 screenshot failed: ${shotError}`,
@@ -202,8 +233,12 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
       };
       if (shotBytes) files["screenshot.jpg"] = shotBytes;
       const zip = zipSync(files);
-      const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
-      const uri = `${cacheDirectory ?? ""}luna-feedback-${stamp}.zip`;
+      // 包D-9 文件名毫秒+随机后缀：同秒连导不互相覆盖/串包
+      const iso = new Date().toISOString();
+      const stamp = iso.replace(/[-:T]/g, "").slice(0, 14);
+      const ms = iso.slice(20, 23);
+      const rand = Math.random().toString(36).slice(2, 8).padEnd(6, "0");
+      const uri = `${cacheDirectory ?? ""}luna-feedback-${stamp}-${ms}-${rand}.zip`;
       zipUri = uri;
       await writeAsStringAsync(uri, bytesToBase64(zip), { encoding: EncodingType.Base64 });
       if (await isAvailableAsync()) {
@@ -216,6 +251,8 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
       // 反馈7：shareAsync resolve 无法区分取消/已发送，只记中性口径
       // + 中性 Toast，zip 保留（pendingSharedZipUri 已登记）
       logFeedback("操作 帮助与反馈 导出反馈报告分享面板已关闭，是否发送未知");
+      // 包D-5 导出后清草稿；导出期间新输入的不清（与快照比对）
+      if (getFeedbackDraft() === description) setDescription("");
       showToast(t("feedbackShareClosed"));
       void flushFeedbackLogs();
     } catch (e: any) {
@@ -246,6 +283,7 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
           desc={t("feedbackDiagDesc")}
           on={enabled}
           onToggle={toggleEnabled}
+          suppressLog
         />
       </View>
       <Text style={styles.section}>{t("feedbackDescLabel")}</Text>
@@ -259,8 +297,10 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
           placeholder={t("feedbackDescPh")}
           placeholderTextColor={C.muted}
           accessibilityLabel={t("feedbackDescLabel")}
+          maxLength={FEEDBACK_DESC_LIMIT}
           multiline
         />
+        <Text style={styles.descCount}>{`${description.length}/${FEEDBACK_DESC_LIMIT}`}</Text>
       </View>
       <Text style={styles.count}>{tf("feedbackLogCount", { v0: logCount })}</Text>
       <Pressable
@@ -288,15 +328,19 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
       {confirmClear ? (
         <View style={styles.confirmRow}>
           <Pressable
-            style={styles.cancelBtn}
+            style={[styles.cancelBtn, clearDisabled ? styles.btnDisabled : null]}
             accessibilityLabel={t("cancel")}
-            onPress={() => { logFeedback("操作 帮助与反馈 清空日志 取消"); setConfirmClear(false); }}
+            accessibilityState={{ disabled: clearDisabled }}
+            disabled={clearDisabled}
+            onPress={() => { if (!clearDisabled) { logFeedback("操作 帮助与反馈 清空日志 取消"); setConfirmClear(false); } }}
           >
             <Text style={styles.cancelText}>{t("cancel")}</Text>
           </Pressable>
           <Pressable
-            style={[styles.confirmBtn, { backgroundColor: dangerBg }]}
+            style={[styles.confirmBtn, { backgroundColor: dangerBg }, clearDisabled ? styles.btnDisabled : null]}
             accessibilityLabel={t("feedbackClearConfirm")}
+            accessibilityState={{ disabled: clearDisabled }}
+            disabled={clearDisabled}
             onPress={() => void doClear()}
           >
             <Text style={styles.confirmText}>{t("feedbackClearConfirm")}</Text>
@@ -325,6 +369,7 @@ const makeStyles = (C: ThemeTokens) =>
       textAlignVertical: "top",
     },
     count: { color: C.muted, fontSize: 13, marginTop: 14, marginBottom: 10 },
+    descCount: { color: C.muted, fontSize: 12, marginTop: 6, textAlign: "right" },
     exportBtn: {
       backgroundColor: C.purple,
       borderRadius: 12,

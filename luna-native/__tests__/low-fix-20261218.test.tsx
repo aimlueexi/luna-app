@@ -27,6 +27,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { BackHandler, Share, StyleSheet, Text } from "react-native";
 import * as ScreenOrientation from "expo-screen-orientation";
 import App from "../App";
+import { __resetOrientationControllerForTest } from "../src/orientation";
 import { Harness } from "./harness";
 import { installFetch, unwrapProxyUrl } from "./mock-fetch";
 import { I18N } from "../src/i18n";
@@ -218,6 +219,7 @@ const pressBack = async (): Promise<boolean> => {
 };
 
 beforeEach(async () => {
+  __resetOrientationControllerForTest();
   searchRequests = [];
   await AsyncStorage.clear();
   await AsyncStorage.setItem("luna-language", "zh-CN");
@@ -308,11 +310,12 @@ const iconCount = (utils: any, name: string): number => {
   return count;
 };
 const enterLandscape = async (utils: any) => {
-  await fireEvent.press(utils.getByLabelText("全屏"));
+  await fireEvent.press(fullscreenBtn(utils));
   await waitFor(() => expect(belowHidden(utils)).toBe(true), { timeout: 3000 });
   expect(lockCalls()).toEqual([5]);
 };
 
+const fullscreenBtn = (utils: any) => utils.queryByLabelText("退出全屏") || utils.getByLabelText("全屏");
 describe("L11 骨架池空：切换最快源禁用 + noOtherSource 说明（共享池判定）", () => {
   it("noOtherSource 三语齐全：zh-CN/zh-TW/en 均有非空译文且互不相同", () => {
     const zh = (I18N["zh-CN"] as any).noOtherSource;
@@ -452,10 +455,10 @@ describe("L02 横屏单飞串行泵：连点合并最后意图", () => {
     const utils = await openPlayer();
     const { gates, maxInFlight } = gatedLocks();
     // 意图序列：横（在途）-> 竖 -> 横 -> 竖（最后意图竖屏）
-    await fireEvent.press(utils.getByLabelText("全屏"));
-    await fireEvent.press(utils.getByLabelText("全屏"));
-    await fireEvent.press(utils.getByLabelText("全屏"));
-    await fireEvent.press(utils.getByLabelText("全屏"));
+    await fireEvent.press(fullscreenBtn(utils));
+    await fireEvent.press(fullscreenBtn(utils));
+    await fireEvent.press(fullscreenBtn(utils));
+    await fireEvent.press(fullscreenBtn(utils));
     // 单飞：在途未落定前只发了第一发，不得并发发后续 lock
     expect(lockCalls()).toEqual([5]);
     expect(gates).toHaveLength(1);
@@ -477,9 +480,9 @@ describe("L02 横屏单飞串行泵：连点合并最后意图", () => {
     const utils = await openPlayer();
     const { gates, maxInFlight } = gatedLocks();
     // 意图序列：横（在途）-> 竖 -> 横（最后意图与在途相同）
-    await fireEvent.press(utils.getByLabelText("全屏"));
-    await fireEvent.press(utils.getByLabelText("全屏"));
-    await fireEvent.press(utils.getByLabelText("全屏"));
+    await fireEvent.press(fullscreenBtn(utils));
+    await fireEvent.press(fullscreenBtn(utils));
+    await fireEvent.press(fullscreenBtn(utils));
     expect(lockCalls()).toEqual([5]);
     await act(async () => { gates[0].resolve(); });
     await act(async () => {});
@@ -519,7 +522,7 @@ describe("L03 退横失败回滚 landscape=true：可重试、二次返回逃生
     expect(iconCount(utils, "maximize")).toBe(0);
     utils.getByLabelText("暂停");
     // 可重试：全屏钮再退横，这次成功
-    await fireEvent.press(utils.getByLabelText("全屏"));
+    await fireEvent.press(fullscreenBtn(utils));
     await waitFor(() => expect(lockCalls()).toEqual([5, 3, 3]), { timeout: 3000 });
     await waitFor(() => expect(belowHidden(utils)).toBe(false), { timeout: 3000 });
     expect(iconCount(utils, "maximize")).toBeGreaterThan(0);
@@ -564,10 +567,10 @@ describe("L03 退横失败回滚 landscape=true：可重试、二次返回逃生
     await act(async () => {});
     expect(belowHidden(utils)).toBe(true);
     // 全屏钮重试退横成功
-    await fireEvent.press(utils.getByLabelText("全屏"));
+    await fireEvent.press(fullscreenBtn(utils));
     await waitFor(() => expect(belowHidden(utils)).toBe(false), { timeout: 3000 });
     // 再进横屏
-    await fireEvent.press(utils.getByLabelText("全屏"));
+    await fireEvent.press(fullscreenBtn(utils));
     await waitFor(() => expect(belowHidden(utils)).toBe(true), { timeout: 3000 });
     expect(lockCalls()).toEqual([5, 3, 3, 5]);
     // 返回先退横屏、不关播放器（旧逃生标记不得残留误关）
@@ -575,7 +578,7 @@ describe("L03 退横失败回滚 landscape=true：可重试、二次返回逃生
     await waitFor(() => expect(lockCalls()).toEqual([5, 3, 3, 5, 3]), { timeout: 3000 });
     await waitFor(() => expect(belowHidden(utils)).toBe(false), { timeout: 3000 });
     utils.getByLabelText("暂停");
-    utils.getByLabelText("全屏");
+    fullscreenBtn(utils);
   });
 });
 

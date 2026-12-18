@@ -126,7 +126,7 @@ const NUMERIC_CAMEL_PAIR = new RegExp(
 // 与查询参数同口径，含编码 %23 形解码后）。键前须是边界字符，
 // 防 monkey=/author=/#signal=/#passenger= 等正常词误伤
 const BARE_PAIR = new RegExp(
-  `(^|[\\s?&,{\\[(;#])(${SENSITIVE_KEYS})(\\s*[:=：]\\s*)([^\\s&,;"'）)\\]}]+)`,
+  `(^|[\\s?&,{\\[(;#])(${SENSITIVE_KEYS})(\\s*[:=：]\\s*)(?!(?:Bearer|Basic)\\s+\\*\\*\\*)([^\\s&,;"'）)\\]}]+)`,
   "gim",
 );
 const BARE_CAMEL_PAIR = new RegExp(
@@ -162,30 +162,83 @@ const BARE_JWT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
 // 只解分隔符不解 UTF-8 多字节，中文编码参数不乱码，无秘密参数保留。
 // %25 为编码后的 % 本身：双层编码（%253A）须先剥一层成 %3A 再解
 const ENCODED_SEPARATOR = /%(25|3a|2f|3f|26|3d|40|5f|22|27|7b|7d|5b|5d|2c|3b|20|23|2d|09)/gi;
-function decodeEncodedSeparators(text: string): string {
-  let out = text;
-  for (let i = 0; i < 3; i += 1) {
-    const decoded = out.replace(ENCODED_SEPARATOR, (_m, hex: string) =>
-      String.fromCharCode(parseInt(hex, 16)),
-    );
-    if (decoded === out) break;
-    out = decoded;
+// 包D-8 保真脱敏：百分号解码只用于检测秘密，每个解码字符记住其原文
+// 片段；命中秘密只替换对应段为 ***，其余原文（含 a%20b、%2F 等正常
+// 编码与代理 URL 未命中段的编码形态）原样保留，不再整段改写。
+type RedactChar = { ch: string; orig: string };
+function decodeForDetection(text: string): RedactChar[] {
+  // 码元级切分：joined 与 chars 下标对齐，代理对 orig 拼接还原无损
+  let chars: RedactChar[] = text.split("").map((ch) => ({ ch, orig: ch }));
+  for (let round = 0; round < 3; round += 1) {
+    const joined = chars.map((c) => c.ch).join("");
+    ENCODED_SEPARATOR.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    let changed = false;
+    const out: RedactChar[] = [];
+    let last = 0;
+    while ((m = ENCODED_SEPARATOR.exec(joined)) !== null) {
+      changed = true;
+      for (let i = last; i < m.index; i += 1) out.push(chars[i]);
+      out.push({
+        ch: String.fromCharCode(parseInt(m[1], 16)),
+        orig: chars.slice(m.index, m.index + m[0].length).map((c) => c.orig).join(""),
+      });
+      last = m.index + m[0].length;
+    }
+    if (!changed) break;
+    for (let i = last; i < chars.length; i += 1) out.push(chars[i]);
+    chars = out;
   }
+  return chars;
+}
+// 按模板（$n 保留组 + 字面 ***) 应用一条脱敏规则：保留组取原字符
+// （orig 保真），组间被跳过的秘密段只落 ***。组在匹配内按序定位。
+function applyRedactRule(chars: RedactChar[], rule: RegExp, template: string): RedactChar[] {
+  const text = chars.map((c) => c.ch).join("");
+  rule.lastIndex = 0;
+  const parts = template.split(/(\$\d)/).filter((x) => x !== "");
+  const out: RedactChar[] = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = rule.exec(text)) !== null) {
+    if (m[0].length === 0) { rule.lastIndex += 1; continue; }
+    for (let i = last; i < m.index; i += 1) out.push(chars[i]);
+    let cursor = m.index;
+    const matchEnd = m.index + m[0].length;
+    for (const part of parts) {
+      if (/^\$\d$/.test(part)) {
+        const g = m[Number(part[1])] ?? "";
+        if (!g) continue;
+        const idx = text.indexOf(g, cursor);
+        if (idx < 0 || idx + g.length > matchEnd) {
+          for (const ch of g) out.push({ ch, orig: ch });
+          continue;
+        }
+        for (let i = idx; i < idx + g.length; i += 1) out.push(chars[i]);
+        cursor = idx + g.length;
+      } else {
+        for (const ch of part) out.push({ ch, orig: ch });
+      }
+    }
+    last = matchEnd;
+  }
+  for (let i = last; i < chars.length; i += 1) out.push(chars[i]);
   return out;
 }
 
 export function redactFeedbackText(text: string): string {
-  return decodeEncodedSeparators(String(text))
-    .replace(USERINFO, "$1***$3")
-    .replace(AUTH_SCHEME, "$1$2***")
-    .replace(BARE_JWT, "***")
-    .replace(PATH_LABEL, "$1***")
-    .replace(QUOTED_PAIR, "$1***$3")
-    .replace(QUOTED_CAMEL_PAIR, "$1***$3")
-    .replace(NUMERIC_PAIR, "$1$2***")
-    .replace(NUMERIC_CAMEL_PAIR, "$1$2***")
-    .replace(BARE_PAIR, "$1$2$3***")
-    .replace(BARE_CAMEL_PAIR, "$1$2$3***");
+  let chars = decodeForDetection(String(text));
+  chars = applyRedactRule(chars, USERINFO, "$1***$3");
+  chars = applyRedactRule(chars, AUTH_SCHEME, "$1$2***");
+  chars = applyRedactRule(chars, BARE_JWT, "***");
+  chars = applyRedactRule(chars, PATH_LABEL, "$1***");
+  chars = applyRedactRule(chars, QUOTED_PAIR, "$1***$3");
+  chars = applyRedactRule(chars, QUOTED_CAMEL_PAIR, "$1***$3");
+  chars = applyRedactRule(chars, NUMERIC_PAIR, "$1$2***");
+  chars = applyRedactRule(chars, NUMERIC_CAMEL_PAIR, "$1$2***");
+  chars = applyRedactRule(chars, BARE_PAIR, "$1$2$3***");
+  chars = applyRedactRule(chars, BARE_CAMEL_PAIR, "$1$2$3***");
+  return chars.map((c) => c.orig).join("");
 }
 
 function isSensitiveKey(key: string): boolean {
@@ -284,6 +337,10 @@ let discardStoredLogs = false; // 水合前清空/恢复出厂：旧落盘日志
 let discardStoredEnabled = false; // 水合前恢复出厂：开关回默认
 let earlyLogs: FeedbackLogEntry[] = []; // 水合前生产者写入，水合时与旧日志合并
 let generation = 0; // 恢复出厂递增，作废排队中的旧落盘写
+let logsEpoch = 0; // 清空/恢复出厂递增：后补 handled 不复活已清条目
+// 包D-11：未处理拒绝先落日志保真机可见性，登记条目引用；后补 catch
+// 触发 onHandled 时撤销对应条目，不与真未处理异常混记
+const pendingRejections = new Map<unknown, { entry: FeedbackLogEntry | null; epoch: number }>();
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let dirtySince = 0;
 let writeChain: Promise<void> = Promise.resolve();
@@ -417,8 +474,8 @@ export function setFeedbackEnabled(v: boolean): void {
   void persistEnabled();
 }
 
-export function logFeedback(message: string, data?: unknown): void {
-  if (!enabled) return;
+function appendLog(message: string, data?: unknown): FeedbackLogEntry | null {
+  if (!enabled) return null;
   const entry: FeedbackLogEntry = {
     ts: new Date().toISOString(),
     message: capText(redactFeedbackText(String(message)), FEEDBACK_ENTRY_LIMIT),
@@ -429,6 +486,11 @@ export function logFeedback(message: string, data?: unknown): void {
   if (logs.length > FEEDBACK_LOG_LIMIT) logs.splice(0, logs.length - FEEDBACK_LOG_LIMIT);
   notify();
   schedulePersist();
+  return entry;
+}
+
+export function logFeedback(message: string, data?: unknown): void {
+  appendLog(message, data);
 }
 
 // 滚动等高频操作节流记录：同一 key 在 3s 时间窗内只落一条（首条即记，
@@ -444,11 +506,23 @@ export function logFeedbackThrottled(key: string, message: string, intervalMs = 
   logFeedback(message);
 }
 
+// 包D-5 问题描述草稿：模块级保留（离页不丢、不落盘防敏感面扩大），
+// 导出后由页面清除、恢复出厂在此清除
+let feedbackDraft = "";
+export function getFeedbackDraft(): string {
+  return feedbackDraft;
+}
+export function setFeedbackDraft(v: string): void {
+  feedbackDraft = v;
+}
+
 export function getFeedbackLogs(): FeedbackLogEntry[] {
   return logs.slice(-FEEDBACK_LOG_LIMIT);
 }
 
 export function clearFeedbackLogs(): Promise<void> {
+  logsEpoch += 1;
+  pendingRejections.clear();
   throttledLogAt.clear();
   logs = [];
   earlyLogs = [];
@@ -470,6 +544,9 @@ export function clearFeedbackLogs(): Promise<void> {
 // 之后 flush 只写当前（空/新）日志，不复活旧日志
 export function resetFeedbackState(): Promise<void> {
   generation += 1;
+  logsEpoch += 1;
+  pendingRejections.clear();
+  feedbackDraft = "";
   throttledLogAt.clear();
   logs = [];
   earlyLogs = [];
@@ -509,7 +586,8 @@ let installedWrapper: ((error: unknown, isFatal?: boolean) => void) | null = nul
 let appStateHooked = false;
 let rejectionHooked = false;
 
-function handleUnhandledRejection(reason: unknown): void {
+function handleUnhandledRejection(reason: unknown, id?: unknown): void {
+  if (id !== undefined && pendingRejections.has(id)) return;
   let msg: string;
   if (reason instanceof Error) msg = reason.message || String(reason);
   else if (typeof reason === "string") msg = reason;
@@ -520,11 +598,39 @@ function handleUnhandledRejection(reason: unknown): void {
       msg = String(reason);
     }
   }
-  logFeedback(`异常 unhandled rejection 未处理拒绝: ${msg}`);
+  const entry = appendLog(`异常 unhandled rejection 未处理拒绝: ${msg}`);
+  if (id !== undefined) {
+    pendingRejections.set(id, { entry, epoch: logsEpoch });
+    // 上限防长会话无界增长：超限淘汰最旧登记（其条目按真未处理保留）
+    while (pendingRejections.size > FEEDBACK_LOG_LIMIT) {
+      const oldest = pendingRejections.keys().next().value;
+      if (oldest === undefined) break;
+      pendingRejections.delete(oldest);
+    }
+  }
   // RN 只在 __DEV__ 启用 rejection tracker 并经 ExceptionsManager 弹
   // LogBox；本模块接管 tracker 后 dev 下补 console.error 保可见性，
   // 正式版只记诊断日志不刷控制台
   if (isDevBuild()) console.error(`Uncaught (in promise): ${msg}`);
+}
+
+// 后补 catch：撤销先前误记的异常条目；条目已被环形上限挤出时补记
+// 「后补已处理」留痕；已被清空/恢复出厂（epoch 变）则不复活
+function handleHandledRejection(id: unknown): void {
+  const rec = pendingRejections.get(id);
+  if (!rec) return;
+  pendingRejections.delete(id);
+  if (!rec.entry || rec.epoch !== logsEpoch) return;
+  const idx = logs.indexOf(rec.entry);
+  if (idx >= 0) {
+    logs.splice(idx, 1);
+    const earlyIdx = earlyLogs.indexOf(rec.entry);
+    if (earlyIdx >= 0) earlyLogs.splice(earlyIdx, 1);
+    notify();
+    schedulePersist();
+  } else {
+    logFeedback("异常 unhandled rejection 后补已处理 handled（原条目已被环形上限挤出）");
+  }
 }
 
 // 未处理 Promise 拒绝生产者：只接一种机制防同一拒绝重复记——
@@ -537,8 +643,8 @@ function installUnhandledRejectionHandler(): void {
     if (hermes && typeof hermes.enablePromiseRejectionTracker === "function") {
       hermes.enablePromiseRejectionTracker({
         allRejections: true,
-        onUnhandled: (_id: number, reason: unknown) => handleUnhandledRejection(reason),
-        onHandled: () => undefined,
+        onUnhandled: (id: number, reason: unknown) => handleUnhandledRejection(reason, id),
+        onHandled: (id: number) => handleHandledRejection(id),
       });
       rejectionHooked = true;
       return;
@@ -549,7 +655,10 @@ function installUnhandledRejectionHandler(): void {
   try {
     if (typeof (globalThis as any).addEventListener === "function") {
       (globalThis as any).addEventListener("unhandledrejection", (event: any) =>
-        handleUnhandledRejection(event?.reason ?? event),
+        handleUnhandledRejection(event?.reason ?? event, event?.promise ?? event),
+      );
+      (globalThis as any).addEventListener("rejectionhandled", (event: any) =>
+        handleHandledRejection(event?.promise ?? event),
       );
       rejectionHooked = true;
       return;
@@ -562,8 +671,8 @@ function installUnhandledRejectionHandler(): void {
     if (tracking && typeof tracking.enable === "function") {
       tracking.enable({
         allRejections: true,
-        onUnhandled: (_id: number, reason: unknown) => handleUnhandledRejection(reason),
-        onHandled: () => undefined,
+        onUnhandled: (id: number, reason: unknown) => handleUnhandledRejection(reason, id),
+        onHandled: (id: number) => handleHandledRejection(id),
       });
       rejectionHooked = true;
     }

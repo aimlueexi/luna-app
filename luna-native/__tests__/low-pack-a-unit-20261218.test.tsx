@@ -1,0 +1,131 @@
+// QA 单元契约（包A）：switchPool 截断/hedge分档、PlaybackFailureActions 连点禁用、
+// data onSlotAcquired（hedge计时从拿槽起）、i18n 新键三语。
+import { act, cleanup, fireEvent, render } from "@testing-library/react-native";
+import { afterEach, describe, expect, it, jest } from "@jest/globals";
+import { planSwitchPool, SWITCH_POOL_MAX } from "../src/switchPool";
+import { PlaybackFailureActions, PlayerSkeletonView } from "../src/PlaybackFailure";
+import { StyleSheet } from "react-native";
+import { tr, trf } from "../src/i18n";
+import { fetchJson, searchCmsByTitle } from "../src/data";
+
+afterEach(async () => { await act(async () => { cleanup(); }); });
+
+describe("L2 planSwitchPool", () => {
+  const src = (i: number) => ({ id: `s${i}`, name: `源${i}`, api: `https://s${i}.example.com/api`, enabled: true } as any);
+  it("大池按健康序截断16，waves=2", () => {
+    const pool = Array.from({ length: 62 }, (_, i) => src(i));
+    const plan = planSwitchPool(pool, () => undefined);
+    expect(SWITCH_POOL_MAX).toBe(16);
+    expect(plan.candidates).toHaveLength(16);
+    expect(plan.candidates[0].id).toBe("s0");
+    expect(plan.waves).toBe(2);
+  });
+  it("hedge下限600：实测快也不压到200", () => {
+    const pool = Array.from({ length: 16 }, (_, i) => src(i));
+    expect(planSwitchPool(pool, () => 100).hedgeMs).toBe(600);
+  });
+  it("hedge按实测中位分档，上限1000保末波预算", () => {
+    const pool = Array.from({ length: 16 }, (_, i) => src(i));
+    expect(planSwitchPool(pool, () => 800).hedgeMs).toBe(800);
+    expect(planSwitchPool(pool, () => 5000).hedgeMs).toBe(1000);
+  });
+  it("单波（≤8）不对冲，空池安全", () => {
+    expect(planSwitchPool([src(1)], () => 100).hedgeMs).toBe(0);
+    expect(planSwitchPool([], () => 100).candidates).toHaveLength(0);
+  });
+});
+
+describe("L1/L6/L7/L8 PlaybackFailureActions 组件契约", () => {
+  const labels = { retry: "重试", switchFastest: "切换最快源", back: "返回", noOtherSource: "没有其他可用源可切换" };
+  it("三按钮role=button，连点重试只触发一次且全禁用", async () => {
+    const onRetry = jest.fn(); const onSwitch = jest.fn(); const onBack = jest.fn();
+    const utils = await render(
+      <PlaybackFailureActions labels={labels} switchDisabled={false} onRetry={onRetry} onSwitchFastest={onSwitch} onBack={onBack} />,
+    );
+    const retry = utils.getByLabelText("重试");
+    expect(retry.props.accessibilityRole).toBe("button");
+    await fireEvent.press(retry);
+    await fireEvent.press(utils.getByLabelText("重试"));
+    await fireEvent.press(utils.getByLabelText("切换最快源"));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onSwitch).not.toHaveBeenCalled();
+    expect(utils.getByLabelText("返回").props.accessibilityState?.disabled).toBe(true);
+  });
+  it("池空禁用切换+说明文案", async () => {
+    const utils = await render(
+      <PlaybackFailureActions labels={labels} switchDisabled onRetry={jest.fn()} onSwitchFastest={jest.fn()} onBack={jest.fn()} />,
+    );
+    expect(utils.getByLabelText("切换最快源").props.accessibilityState?.disabled).toBe(true);
+    utils.getByText("没有其他可用源可切换");
+  });
+});
+
+describe("L2 data onSlotAcquired：排队中不回调，拿槽后回调", () => {
+  it("8槽占满时搜索排队不回调，释放一槽后回调", async () => {
+    const ctrls: AbortController[] = [];
+    const hangFetch = jest.fn((_url: string, init?: any) => new Promise((_res, rej) => {
+      init?.signal?.addEventListener("abort", () => rej(Object.assign(new Error("aborted"), { name: "AbortError" })));
+    }));
+    const origFetch = (globalThis as any).fetch;
+    (globalThis as any).fetch = hangFetch;
+    try {
+      for (let i = 0; i < 8; i++) {
+        const c = new AbortController(); ctrls.push(c);
+        void fetchJson(`https://slot${i}.example.com/?ac=list`, "", 60000, c.signal).catch(() => {});
+      }
+      const onSlot = jest.fn();
+      const searchCtrl = new AbortController();
+      const p = searchCmsByTitle("https://target.example.com/api", "片名", 60000, searchCtrl.signal, "interactive", true, onSlot).catch(() => {});
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      expect(onSlot).not.toHaveBeenCalled();
+      ctrls[0].abort();
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      expect(onSlot).toHaveBeenCalledTimes(1);
+      searchCtrl.abort();
+      ctrls.forEach((c) => c.abort());
+      await p;
+    } finally {
+      ctrls.forEach((c) => c.abort());
+      (globalThis as any).fetch = origFetch;
+    }
+  });
+});
+
+describe("L5 i18n 新键三语齐全互不相同", () => {
+  it("skeletonLoadingFrom/switch/slowHint", () => {
+    for (const key of ["skeletonLoadingFrom", "skeletonLoadingSwitch", "skeletonSlowHint"]) {
+      const vals = (["zh-CN", "zh-TW", "en"] as const).map((l) => tr(l as any, key));
+      vals.forEach((v) => { expect(typeof v).toBe("string"); expect(v.length).toBeGreaterThan(0); expect(v).not.toBe(key); });
+      expect(new Set(vals).size).toBe(3);
+    }
+  });
+});
+
+describe("L8/L10 组件级：pressed反馈与集数口径", () => {
+  it("pressIn 后按钮 opacity<1", async () => {
+    const utils = await render(
+      <PlaybackFailureActions labels={{ retry: "重试", switchFastest: "切换最快源", back: "返回", noOtherSource: "无" }} switchDisabled={false} onRetry={jest.fn()} onSwitchFastest={jest.fn()} onBack={jest.fn()} />,
+    );
+    const retry = utils.getByLabelText("重试");
+    const ts = Date.now();
+    await fireEvent(retry, "responderGrant", { persist: () => {},
+      nativeEvent: { locationX: 10, locationY: 10, pageX: 10, pageY: 10, timestamp: ts,
+        touches: [{ identifier: 0, locationX: 10, locationY: 10, pageX: 10, pageY: 10 }],
+        changedTouches: [{ identifier: 0, locationX: 10, locationY: 10, pageX: 10, pageY: 10 }] },
+      touchHistory: { touchBank: [{ touchActive: true, startPageX: 10, startPageY: 10, currentPageX: 10, currentPageY: 10, startTimeStamp: ts, currentTimeStamp: ts }],
+        numberActiveTouches: 1, indexOfSingleActiveTouch: 0, mostRecentTimeStamp: ts },
+    });
+    const st: any = StyleSheet.flatten(utils.getByLabelText("重试").props.style) ?? {};
+    expect(st.opacity).toBeLessThan(1);
+  });
+  it("episodes未知显第1集，单集已知不显", async () => {
+    const base: any = { id: "x", title: "片", poster: "", cmsSourceName: "源A" };
+    const t = (k: string) => tr("zh-CN" as any, k);
+    const tf = (k: string, v: any) => trf("zh-CN" as any, k, v);
+    const u1 = await render(<PlayerSkeletonView item={base} ep={1} status="loading" phase="fetch" startedAt={Date.now()} switchDisabled={false} t={t} tf={tf} onRetry={jest.fn()} onSwitchFastest={jest.fn()} onBack={jest.fn()} />);
+    expect(u1.getByText(/第1集/)).toBeTruthy();
+    await act(async () => { cleanup(); });
+    const u2 = await render(<PlayerSkeletonView item={{ ...base, episodes: 1 }} ep={1} status="loading" phase="fetch" startedAt={Date.now()} switchDisabled={false} t={t} tf={tf} onRetry={jest.fn()} onSwitchFastest={jest.fn()} onBack={jest.fn()} />);
+    expect(u2.queryByText(/第1集/)).toBeNull();
+  });
+});

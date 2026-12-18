@@ -572,13 +572,13 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
 // 不触发整源回落，非首条个别缺字段也不回落。两段共享 timeoutMs
 // 预算，list 段最多占 60% 给回落留时间；回落结果按 vod_id/片名合并
 // 补字段，不丢 list 已有条目。
-export async function searchCmsByTitle(api: string, title: string, timeoutMs: number, signal?: any, priority: FetchPriority = "interactive", allowFallback = true): Promise<any> {
+export async function searchCmsByTitle(api: string, title: string, timeoutMs: number, signal?: any, priority: FetchPriority = "interactive", allowFallback = true, onSlotAcquired?: () => void): Promise<any> {
   const base = `${api.replace(/\/+$/, "")}/`;
   const wd = encodeURIComponent(title);
   const t0 = Date.now();
   let queueWaitMs = 0;
   const listMs = Math.max(1, Math.ceil(timeoutMs * 0.6));
-  const d = await fetchJsonViaProxy(`${base}?ac=list&wd=${wd}`, "", "", listMs, signal, priority, (ms) => { queueWaitMs = ms; });
+  const d = await fetchJsonViaProxy(`${base}?ac=list&wd=${wd}`, "", "", listMs, signal, priority, (ms) => { queueWaitMs = ms; onSlotAcquired?.(); });
   const list = Array.isArray(d?.list) ? d.list : [];
   const norm = (x: any) => String(x || "").toLowerCase().replace(/[\s·・:：\-—_()（）【】\[\]]/g, "");
   const q = norm(title);
@@ -1121,7 +1121,7 @@ export async function fetchDouban(
 // 取 CMS 详情（集数/播放地址）：先 ac=videolist&ids=，无结果时回落 ac=detail&ids=。
 // 总封顶 totalMs（默认详情封顶 8 秒，修复二期）：两腿共享预算，deadline
 // signal 截断在途请求（含直连竞速腿），剩余不足不再发第二腿，禁止无限加载。
-export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL, externalSignal?: any): Promise<any | null> {
+export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL, externalSignal?: any, onSlotAcquired?: () => void): Promise<any | null> {
   const base = `${(item.cmsDetailUrl || item.cmsSourceApi).replace(/\/+$/, "")}/`;
   const id = encodeURIComponent(item.cmsId);
   const t0 = Date.now();
@@ -1137,7 +1137,7 @@ export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL, extern
       // 首腿预算分段（复审 M7）：首腿最多占总预算 60%，挂死快速失败
       // 给 detail 回落留 40%，不再首腿吃满 8 秒无回落时间
       const firstMs = Math.max(1, Math.ceil(totalMs * 0.6));
-      const d = await fetchJsonViaProxy(`${base}?ac=videolist&ids=${id}`, "", "", firstMs, ctrl?.signal);
+      const d = await fetchJsonViaProxy(`${base}?ac=videolist&ids=${id}`, "", "", firstMs, ctrl?.signal, "interactive", () => onSlotAcquired?.());
       const v = Array.isArray(d?.list) && d.list[0];
       if (v) return v;
     } catch {

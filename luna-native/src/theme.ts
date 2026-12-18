@@ -44,8 +44,22 @@ export type ThemeTokens = {
   toastText: string;
   switchOff: string;
   playerBg: string;
+  mediaSurface: string;
   miniBarBg: string;
   heroShade: string;
+  // 网络诊断/禁用态（包C）：成对 token，不用整钮 opacity 表达禁用；
+  // 底/字对比度两主题均 ≥4.5，禁用与可用底字至少一处可分
+  diagBtnBg: string;
+  diagBtnBorder: string;
+  diagBtnText: string;
+  disabledBg: string;
+  disabledBorder: string;
+  disabledText: string;
+  disabledIcon: string;
+  ghostText: string;
+  diagSuccess: string;
+  diagFail: string;
+  dangerBg: string;
 };
 
 export const darkTokens: ThemeTokens = {
@@ -79,8 +93,20 @@ export const darkTokens: ThemeTokens = {
   toastText: "#F1F5F9",
   switchOff: "#334155",
   playerBg: "#000000",
+  mediaSurface: "#1E293B",
   miniBarBg: "rgba(15,23,42,0.92)",
   heroShade: "rgba(11,15,42,0.55)",
+  diagBtnBg: "#7A3BFF",
+  diagBtnBorder: "#7A3BFF",
+  diagBtnText: "#FFFFFF",
+  disabledBg: "#0F172A",
+  disabledBorder: "#334155",
+  disabledText: "#94A3B8",
+  disabledIcon: "#64748B",
+  ghostText: "#CBD5E1",
+  diagSuccess: "#22C55E",
+  diagFail: "#EF4444",
+  dangerBg: "#B91C1C",
 };
 
 export const lightTokens: ThemeTokens = {
@@ -116,8 +142,20 @@ export const lightTokens: ThemeTokens = {
   toastText: "#FFFFFF",
   switchOff: "#D1D1D6",
   playerBg: "#000000",
+  mediaSurface: "#1E293B",
   miniBarBg: "rgba(245,245,247,0.92)",
   heroShade: "rgba(11,15,42,0.55)",
+  diagBtnBg: "#E6F2F8",
+  diagBtnBorder: "#B9D6E8",
+  diagBtnText: "#005A8A",
+  disabledBg: "#ECECF1",
+  disabledBorder: "#D1D1D6",
+  disabledText: "#1F4E79",
+  disabledIcon: "#8E8E93",
+  ghostText: "#48484A",
+  diagSuccess: "#15803D",
+  diagFail: "#B91C1C",
+  dangerBg: "#B91C1C",
 };
 
 // themeMode（存 luna-theme-mode）+ 系统外观 → 实际渲染主题；系统未知时回深色
