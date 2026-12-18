@@ -155,6 +155,13 @@ export const __getSearchDeadlineMsForTest = () => searchDeadlineMs;
 export const __getDoubanDeadlineMsForTest = () => doubanDeadlineMs;
 export const __getCategoryDeadlineMsForTest = () => categoryDeadlineMs;
 export const __getDetailDeadlineMsForTest = () => detailDeadlineMs;
+// 目标集可播判断（P1）：有分集表时只认目标集地址，目标集缺失即不可播，不得拿第 1 集冒充；
+// 无分集表的单片/直播只认 videoUrl，且仅第 1 集可认。
+const hasTargetEpisodeUrl = (item: VideoItem | null | undefined, ep: number): boolean => {
+  const urls = (item && item.episodeUrls) || [];
+  if (urls[ep - 1]) return true;
+  return urls.length === 0 && ep === 1 && !!(item && item.videoUrl);
+};
 type SourceHealth = { fails: number; lastMs?: number; lastFailAt?: number; lastOkAt?: number; unsupportedSearch?: boolean };
 const healthDecayed = (h?: SourceHealth): SourceHealth | undefined =>
   h && h.lastFailAt && Date.now() - h.lastFailAt > 24 * 3600 * 1000 ? { ...h, fails: 0, unsupportedSearch: false } : h;
@@ -302,11 +309,31 @@ function AppContent() {
   // 播放/换源代次：异步取详情/搜目标源期间用户导航（切 tab/开搜索/开新详情/关播放器）
   // 即作废，迟到结果不得抢页面；换源/取播放地址期间显 loading 防重复点按误判无反应
   const sourceSwitchGenRef = useRef(0);
+  const sourceSwitchControllersRef = useRef<Set<AbortController>>(new Set());
   const [sourceSwitching, setSourceSwitching] = useState(false);
+  // 播放器骨架：播放意图点按后立即展示，不等取址完成；loading/failed 两态
+  const [playerSkeleton, setPlayerSkeleton] = useState<{ item: VideoItem; ep: number; resumeSeconds: number; status: "loading" | "failed" } | null>(null);
+  // 作废全部在途换源请求：导航/关播放器/关骨架统一走此入口，迟到结果不抢页面
+  const abortSourceSwitchControllers = useCallback(() => {
+    sourceSwitchControllersRef.current.forEach((c) => {
+      try {
+        c.abort();
+      } catch {}
+    });
+    sourceSwitchControllersRef.current.clear();
+  }, []);
   const invalidateSourceSwitch = useCallback(() => {
     sourceSwitchGenRef.current += 1;
+    abortSourceSwitchControllers();
     setSourceSwitching(false);
-  }, []);
+    // 导航/关播放器作废在途取址并清骨架，迟到结果不抢页面
+    setPlayerSkeleton(null);
+  }, [abortSourceSwitchControllers]);
+  // 关骨架并作废在途取址：loading/failed 态返回、切tab/开搜索等导航都走这里
+  const closeSkeleton = useCallback(() => {
+    setPlayerSkeleton(null);
+    invalidateSourceSwitch();
+  }, [invalidateSourceSwitch]);
   // 回落搜索复用结果带时间戳+源池指纹，过期/源池变化丢弃重查
   const hydrationFailedKeysRef = useRef<Set<string>>(new Set());
   // 显式修改标记（第三轮审查）：读失败键只有用户显式操作（ctx setter/
@@ -712,9 +739,8 @@ function AppContent() {
     (item: VideoItem, episodeNum = 1, resumeSeconds = 0) => {
       invalidateSourceSwitch();
       dismissKeyboardProgrammatic();
-      // 无播放地址不开播放器：提示后直接返回
-      const urls = (item && item.episodeUrls) || [];
-      if (!((item && item.videoUrl) || urls[episodeNum - 1])) {
+      // 无播放地址不开播放器：提示后直接返回（P1：目标集不存在不得拿第 1 集冒充）
+      if (!hasTargetEpisodeUrl(item, episodeNum)) {
         showToast(t("noPlayUrl"));
         return;
       }
@@ -766,21 +792,37 @@ function AppContent() {
         return;
       }
       const gen = ++sourceSwitchGenRef.current;
+      // 播放意图立即进骨架屏，不等取址完成
+      setPlayerSkeleton({ item, ep, resumeSeconds, status: "loading" });
       setSourceSwitching(true);
-      fetchCmsDetail(item, detailDeadlineMs)
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      if (ctrl) sourceSwitchControllersRef.current.add(ctrl);
+      // P3：loading 中返回/作废时 abort 首取址；settled 后从 ref 删除该 ctrl
+      fetchCmsDetail(item, detailDeadlineMs, ctrl?.signal)
         .then((v) => {
           if (gen !== sourceSwitchGenRef.current) return;
           setSourceSwitching(false);
           if (!v) {
-            showToast(t("noPlayUrl"));
+            // 取址空，骨架转失败态（三按钮：重试/换源/返回），不再只 Toast
+            setPlayerSkeleton({ item, ep, resumeSeconds, status: "failed" });
             return;
           }
-          launchPlayer(enrichCmsVod(item, v), ep, resumeSeconds);
+          const enriched = enrichCmsVod(item, v);
+          if (hasTargetEpisodeUrl(enriched, ep)) {
+            setPlayerSkeleton(null);
+            launchPlayer(enriched, ep, resumeSeconds);
+            return;
+          }
+          // 目标集无可播地址，骨架转失败态
+          setPlayerSkeleton({ item, ep, resumeSeconds, status: "failed" });
         })
         .catch(() => {
           if (gen !== sourceSwitchGenRef.current) return;
           setSourceSwitching(false);
-          showToast(t("noPlayUrl"));
+          setPlayerSkeleton({ item, ep, resumeSeconds, status: "failed" });
+        })
+        .finally(() => {
+          if (ctrl) sourceSwitchControllersRef.current.delete(ctrl);
         });
     },
     [launchPlayer, showToast, t],
@@ -794,6 +836,136 @@ function AppContent() {
       launchPlayer(item, ep);
     },
     [playCmsItem, launchPlayer],
+  );
+  // 切换最快源：对其余启用源并发探活/取址，先成功者胜；整体预算 2000ms，
+  // 超时回失败三按钮，慢源挂死不阻塞（外层定时器竞速落定，不单靠 abort）
+  const switchFastestSource = useCallback(
+    (item: VideoItem, ep: number, resumeSeconds: number) => {
+      const gen = ++sourceSwitchGenRef.current;
+      setPlayerSkeleton({ item, ep, resumeSeconds, status: "loading" });
+      setSourceSwitching(true);
+
+      const pool = videoSources.filter((s) => {
+        if (!s.enabled) return false;
+        if ((s.api || "").replace(/\/+$/, "").toLowerCase() === (item.cmsSourceApi || "").replace(/\/+$/, "").toLowerCase()) return false;
+        // 成人源过滤口径同搜索池：(adultFilter||hideAdultSource)&&isAdult 时排除
+        if ((adultFilter || hideAdultSource) && s.isAdult) return false;
+        return true;
+      });
+
+      // 按规范化 api 去重（同 douban 池 seenApi 写法），再健康分区取 ordered 作为换源顺序：
+      // 已知快源 lastMs 小优先进槽，熔断/不支持搜索源被分区跳过，全熔断时给 1 个探活源
+      const seenApi = new Set<string>();
+      const deduped: VideoSource[] = [];
+      for (const s of pool) {
+        const k = (s.api || "").replace(/\/+$/, "").toLowerCase();
+        if (seenApi.has(k)) continue;
+        seenApi.add(k);
+        deduped.push(s);
+      }
+      const { ordered } = partitionSearchPool(deduped);
+      // ordered 为空走现有 pool 空失败分支
+      if (ordered.length === 0) {
+        setPlayerSkeleton({ item, ep, resumeSeconds, status: "failed" });
+        setSourceSwitching(false);
+        return;
+      }
+
+      let settled = false;
+      // 换源总预算 2000ms：满 2 秒落失败态，abort 全部在途（P3）
+      const budgetTimer = setTimeout(() => {
+        if (settled || gen !== sourceSwitchGenRef.current) return;
+        settled = true;
+        abortSourceSwitchControllers();
+        if (gen !== sourceSwitchGenRef.current) return;
+        setPlayerSkeleton({ item, ep, resumeSeconds, status: "failed" });
+        setSourceSwitching(false);
+      }, 2000);
+
+      const finish = (winner: VideoItem) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(budgetTimer);
+        // 先 abort 本轮全部，再 launchPlayer（launchPlayer 内再 invalidateSourceSwitch，gen 已递增，迟到结果不抢）
+        abortSourceSwitchControllers();
+        if (gen !== sourceSwitchGenRef.current) return;
+        setPlayerSkeleton(null);
+        setSourceSwitching(false);
+        launchPlayer(winner, ep, resumeSeconds);
+      };
+
+      // 并发轮转防饿死：cursor + workers，每个 worker 顺序取下一个源 attempt，attempt 落定后再取下一源
+      const workerCount = Math.min(8, ordered.length);
+      let cursor = 0;
+      const waves = Math.ceil(ordered.length / 8);
+      const hedgeMs = waves <= 1 ? 0 : Math.max(200, Math.floor(1600 / waves));
+
+      // 末波起始下标：末波 attempt 不被对冲 abort（跑到总预算）；末波之前的挂死
+      // attempt 到点必 abort 释放全局槽——即使 cursor 已到末尾，末波源也可能还
+      // 排在信号量队列里等槽（其他在途请求占槽时），只看 cursor 会饿死它
+      const lastWaveStart = Math.floor((ordered.length - 1) / 8) * 8;
+      const attempt = (src: VideoSource, startIndex: number): Promise<void> => {
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        if (ctrl) sourceSwitchControllersRef.current.add(ctrl);
+        let hedge: ReturnType<typeof setTimeout> | null = null;
+        const clearHedge = () => { if (hedge) { clearTimeout(hedge); hedge = null; } };
+        const run = (): Promise<void> =>
+          searchCmsByTitle(src.api, item.title, TIMEOUT_SEARCH, ctrl?.signal)
+            .then((d) => {
+              if (settled || gen !== sourceSwitchGenRef.current) return;
+              const list = Array.isArray(d?.list) ? d.list : [];
+              const hit = list.find((v: any) => {
+                const name = String(v?.vod_name || "").trim();
+                return name === item.title.trim() || normalizeTitle(name) === normalizeTitle(item.title);
+              });
+              if (!hit) return;
+              const candidate = mapCmsVod(hit, src.name, src.api, src.detailUrl || "");
+              // P1：目标集不存在不得拿第 1 集冒充
+              if (hasTargetEpisodeUrl(candidate, ep)) {
+                finish(candidate);
+                return;
+              }
+              // 命中条目无目标集地址，补取该源详情再取址 enrich（P3：同信号，可被对冲 abort）
+              return fetchCmsDetail(candidate, detailDeadlineMs, ctrl?.signal).then((detail) => {
+                if (settled || gen !== sourceSwitchGenRef.current) return;
+                const enriched = enrichCmsVod(candidate, detail);
+                if (hasTargetEpisodeUrl(enriched, ep)) finish(enriched);
+              });
+            })
+            .catch(() => {
+              /* 单源失败，交给其他源或预算超时兜底；被对冲 abort 不 recordHealthFail */
+            })
+            .finally(() => {
+              clearHedge();
+              // 每个 attempt 落定后从 ref 删除自己的 ctrl（被对冲 abort 的迟到结果仍受 settled/gen 校验）
+              if (ctrl) sourceSwitchControllersRef.current.delete(ctrl);
+            });
+        // 对冲轮转：hedgeMs > 0 且本 attempt 不在末波时，到点 abort 本 attempt，
+        // worker 随即启动下一源、全局槽随之释放，快源在 2 秒预算内进槽；
+        // 末波 attempt 不 abort，跑到总预算
+        if (hedgeMs > 0 && startIndex < lastWaveStart) {
+          hedge = setTimeout(() => {
+            if (settled || gen !== sourceSwitchGenRef.current) return;
+            {
+              try {
+                ctrl?.abort();
+              } catch {}
+              // attempt 因 abort 落定，迟到结果仍受 settled/gen 校验，不重复 finish
+            }
+          }, hedgeMs);
+        }
+        return run();
+      };
+
+      const worker = async () => {
+        while (cursor < ordered.length && !settled && gen === sourceSwitchGenRef.current) {
+          const startIndex = cursor++;
+          await attempt(ordered[startIndex], startIndex);
+        }
+      };
+      for (let i = 0; i < workerCount; i++) void worker();
+    },
+    [videoSources, adultFilter, hideAdultSource, launchPlayer, partitionSearchPool, abortSourceSwitchControllers],
   );
   const closePlayer = useCallback(() => {
     invalidateSourceSwitch();
@@ -1990,6 +2162,11 @@ function AppContent() {
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
       if (backGuardOpen()) return false; // 抽屉/锁屏先关，不依赖注册顺序
+      // 骨架存在时先关骨架（优先于详情；播放器在骨架下时也先回播放器）
+      if (playerSkeleton) {
+        closeSkeleton();
+        return true;
+      }
       if (activePlayerItem) {
         closePlayer();
         return true;
@@ -2014,7 +2191,7 @@ function AppContent() {
       return false;
     });
     return () => sub.remove();
-  }, [activePlayerItem, activeDetailItem, profilePage, showSearch, closePlayer, closeSearch, tab, switchTab]);
+  }, [activePlayerItem, activeDetailItem, profilePage, showSearch, closePlayer, closeSearch, tab, switchTab, playerSkeleton, closeSkeleton]);
 
   // 搜索键盘返回：IME 先吃返回键只收键盘（keyboardDidHide），此时关搜索页回首页；
   // 程序主动收键盘（提交/点结果/关搜索）已置抑制标记，不误关
@@ -3216,6 +3393,79 @@ function AppContent() {
         />
       ) : null}
 
+      {/* 播放器骨架屏（全屏绝对定位，盖住首页/详情/播放器，zIndex 置顶）：
+          播放意图点按后立即展示，不等取址完成；loading/failed 两态 */}
+      {playerSkeleton ? (
+        <View testID="player-skeleton" style={styles.skeletonRoot}>
+          <View style={styles.skeletonContent}>
+            <View testID="player-skeleton-poster" style={styles.skeletonPosterWrap}>
+              <PosterImage
+                uri={playerSkeleton.item.poster}
+                sourceApi={playerSkeleton.item.cmsSourceApi}
+                style={styles.skeletonPoster}
+                fallback={
+                  <View style={styles.skeletonPosterFallback}>
+                    <Feather name="play" size={22} color={C.muted} />
+                  </View>
+                }
+              />
+            </View>
+            {/* M2 片名带集数：多集/非首集时同行显「· 第N集」，单集影片不显 */}
+            <View style={styles.skeletonTitleRow}>
+              <Text style={styles.skeletonTitle} numberOfLines={1}>
+                {playerSkeleton.item.title}
+              </Text>
+              {playerSkeleton.ep > 1 || (playerSkeleton.item.episodes || 1) > 1 ? (
+                <Text style={styles.skeletonTitleEp}>{tf("epSuffixDot", { v0: playerSkeleton.ep })}</Text>
+              ) : null}
+            </View>
+            {playerSkeleton.status === "loading" ? (
+              <View testID="source-switch-loading" style={styles.skeletonLoadingWrap}>
+                <ActivityIndicator testID="player-skeleton-spinner" color={C.purpleBright} />
+                {/* M1 loading 文案：转圈下显「正在加载…」，不只转圈无说明 */}
+                <Text style={styles.skeletonLoadingText}>{t("loading")}</Text>
+                <Pressable
+                  style={styles.skeletonBackBtn}
+                  accessibilityLabel={t("back")}
+                  accessibilityState={{ disabled: false }}
+                  onPress={closeSkeleton}
+                >
+                  <Text style={styles.skeletonBackText}>{t("back")}</Text>
+                </Pressable>
+              </View>
+            ) : (
+              <View style={styles.skeletonFailedWrap}>
+                <Text style={styles.skeletonFailedText}>{t("noPlayUrl")}</Text>
+                <Text style={styles.skeletonFailedDesc}>{t("playFailedDesc")}</Text>
+                <View style={styles.skeletonBtnRow}>
+                  <Pressable
+                    style={styles.skeletonBtn}
+                    accessibilityLabel={t("retry")}
+                    onPress={() => playCmsItem(playerSkeleton.item, playerSkeleton.ep, playerSkeleton.resumeSeconds)}
+                  >
+                    <Text style={styles.skeletonBtnText}>{t("retry")}</Text>
+                  </Pressable>
+                  <Pressable
+                    style={styles.skeletonBtn}
+                    accessibilityLabel={t("switchFastestSource")}
+                    onPress={() => switchFastestSource(playerSkeleton.item, playerSkeleton.ep, playerSkeleton.resumeSeconds)}
+                  >
+                    <Text style={styles.skeletonBtnText}>{t("switchFastestSource")}</Text>
+                  </Pressable>
+                  <Pressable
+                    style={styles.skeletonBtn}
+                    accessibilityLabel={t("back")}
+                    onPress={closeSkeleton}
+                  >
+                    <Text style={styles.skeletonBtnText}>{t("back")}</Text>
+                  </Pressable>
+                </View>
+              </View>
+            )}
+          </View>
+        </View>
+      ) : null}
+
       {/* 访问密码验证层 */}
       <Sheet visible={lockVerifyOpen} title={t("verifyAccessPwd")} closeLabel={t("close")} onClose={() => setLockVerifyOpen(false)}>
         <TextInput
@@ -3269,7 +3519,10 @@ function AppContent() {
         )}
       </Sheet>
 
-      {sourceSwitching ? (
+      {/* 旧 source-switch-loading 小浮层仅保留给非骨架路径的源切换（详情换源/播放器换源搜索阶段），
+          与全屏骨架互斥，避免双转圈；testID 保留。骨架 loading 态的转圈同上方 player-skeleton
+          内的 source-switch-loading View */}
+      {sourceSwitching && !playerSkeleton ? (
         <View testID="source-switch-loading" pointerEvents="none" style={styles.doubanOpening}>
           <ActivityIndicator color={C.purpleBright} />
           <Text style={styles.toastText}>{t("loadingText")}</Text>
@@ -3698,6 +3951,88 @@ const makeStyles = (C: ThemeTokens) =>
     alignItems: "center",
     gap: 8,
   },
+  // 播放器骨架屏样式
+  skeletonRoot: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    zIndex: 1000,
+    backgroundColor: C.bg,
+  },
+  skeletonContent: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 16 },
+  skeletonPosterWrap: {
+    width: 110,
+    height: 150,
+    borderRadius: 14,
+    backgroundColor: C.surface2,
+    overflow: "hidden",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  skeletonPoster: { width: "100%", height: "100%" },
+  skeletonPosterFallback: {
+    width: "100%",
+    height: "100%",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: C.surface2,
+  },
+  skeletonTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    maxWidth: "100%",
+    marginTop: 12,
+  },
+  // 片名可收缩截断，集数后缀不被挤出屏
+  skeletonTitle: { color: C.text, fontSize: 16, fontWeight: "600", textAlign: "center", flexShrink: 1 },
+  skeletonTitleEp: { color: C.text, fontSize: 16, fontWeight: "600", flexShrink: 0 },
+  skeletonLoadingWrap: {
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    alignSelf: "stretch",
+    width: "100%",
+    gap: 10,
+    marginTop: 16,
+  },
+  skeletonLoadingText: { color: C.text, fontSize: 14, textAlign: "center" },
+  skeletonBackBtn: {
+    minHeight: 44,
+    width: "100%",
+    alignSelf: "stretch",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: C.surface2,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+  },
+  // B2 深色对比度：C.purple #7A3BFF 对 surface2 仅 2.71，改 C.text 深/浅均 ≥4.5
+  skeletonBackText: { color: C.text, fontSize: 14, textAlign: "center" },
+  skeletonFailedWrap: { alignItems: "center", alignSelf: "stretch", width: "100%", gap: 8, marginTop: 16 },
+  skeletonFailedText: { color: C.text, fontSize: 15 },
+  skeletonFailedDesc: { color: C.muted, fontSize: 13, textAlign: "center" },
+  // B1 三按钮竖排全宽：英文长文案（Switch to fastest source）不再横排溢出
+  skeletonBtnRow: {
+    flexDirection: "column",
+    alignSelf: "stretch",
+    width: "100%",
+    gap: 10,
+    marginTop: 16,
+  },
+  skeletonBtn: {
+    minHeight: 44,
+    width: "100%",
+    alignSelf: "stretch",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: C.surface2,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+  },
+  skeletonBtnText: { color: C.text, fontSize: 14, textAlign: "center" },
   toastDot: { width: 8, height: 8, borderRadius: 4 },
   toastDotOk: { backgroundColor: "#34D399" },
   toastDotErr: { backgroundColor: "#F87171" },

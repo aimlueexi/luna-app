@@ -1121,13 +1121,18 @@ export async function fetchDouban(
 // 取 CMS 详情（集数/播放地址）：先 ac=videolist&ids=，无结果时回落 ac=detail&ids=。
 // 总封顶 totalMs（默认详情封顶 8 秒，修复二期）：两腿共享预算，deadline
 // signal 截断在途请求（含直连竞速腿），剩余不足不再发第二腿，禁止无限加载。
-export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL): Promise<any | null> {
+export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL, externalSignal?: any): Promise<any | null> {
   const base = `${(item.cmsDetailUrl || item.cmsSourceApi).replace(/\/+$/, "")}/`;
   const id = encodeURIComponent(item.cmsId);
   const t0 = Date.now();
   const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), totalMs) : null;
+  const onExternalAbort = () => { ctrl?.abort(); };
   try {
+    if (externalSignal) {
+      if (externalSignal.aborted) ctrl?.abort();
+      else externalSignal.addEventListener?.("abort", onExternalAbort);
+    }
     try {
       // 首腿预算分段（复审 M7）：首腿最多占总预算 60%，挂死快速失败
       // 给 detail 回落留 40%，不再首腿吃满 8 秒无回落时间
@@ -1144,6 +1149,7 @@ export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL): Promi
     return (Array.isArray(d2?.list) && d2.list[0]) || null;
   } finally {
     if (timer) clearTimeout(timer);
+    externalSignal?.removeEventListener?.("abort", onExternalAbort);
   }
 }
 
