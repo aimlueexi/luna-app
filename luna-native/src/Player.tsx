@@ -5,7 +5,7 @@
 // 移植自 luna-prototype 播放器（hls.js 部分由 expo-video 原生 HLS 对应）。
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, BackHandler, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, BackHandler, PanResponder, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -34,7 +34,8 @@ import {
 import type { LangCode } from "./i18n";
 import { PosterCard } from "./PosterCard";
 import { fastestOtherSource, type ProbeResult } from "./probe";
-import { Sheet, pushBackGuard } from "./Sheet";
+import { Sheet, backGuardOpen, pushBackGuard, pushLandscapeBackGuard } from "./Sheet";
+import { logFeedback } from "./feedbackLog";
 import { SourcesSheetBody } from "./SourcesSheet";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
@@ -125,7 +126,10 @@ export function PlayerPage({
 }) {
   const C = useThemeTokens();
   const insets = useSafeAreaInsets();
-  const styles = useMemo(() => makeStyles(C, 6 + insets.top, insets.bottom + 6), [C, insets.top, insets.bottom]);
+  const styles = useMemo(
+    () => makeStyles(C, 6 + insets.top, insets.bottom + 6, insets.left, insets.right),
+    [C, insets.top, insets.bottom, insets.left, insets.right],
+  );
   const player = useVideoPlayer(null, (p: any) => {
     p.timeUpdateEventInterval = 0.5;
   });
@@ -149,7 +153,8 @@ export function PlayerPage({
   const [scrubTime, setScrubTime] = useState(0);
   const [seekIndicator, setSeekIndicator] = useState<any>(null);
   const [fastForward, setFastForward] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
+  // 页内横屏（方案A）：全屏钮 toggle 方向锁 + 沉浸隐藏下方，不走原生全屏层
+  const [landscape, setLandscape] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
   const [sheet, setSheet] = useState<null | "quality" | "speed" | "episodes" | "sources" | "subtitles">(null);
   const [subtitlesOn, setSubtitlesOn] = useState(prefs.subtitles);
@@ -198,6 +203,7 @@ export function PlayerPage({
     locked,
     isPlaying,
     sheet,
+    landscape,
     scrubbing,
     qosEnabled,
     onQosEvent,
@@ -211,7 +217,7 @@ export function PlayerPage({
       [hideTimerRef, tapTimerRef, longPressTimerRef, seekClearRef, slowBufferTimerRef].forEach((r) => {
         if (r.current) clearTimeout(r.current);
       });
-      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch((e: any) => logFeedback(`异常 播放器 卸载恢复竖屏失败: ${e?.message || e || ""}`));
       const s = stateRef.current;
       if (s.isLive || !(s.duration > 0)) return;
       const pct = Math.min(100, Math.round((s.currentTime / s.duration) * 100));
@@ -235,6 +241,47 @@ export function PlayerPage({
     const sub = BackHandler.addEventListener("hardwareBackPress", () => true);
     return () => { release(); sub.remove(); };
   }, [locked]);
+
+  // 方向锁切换代次：迟到的 lockAsync 失败只回滚自己那次切换，不覆盖后续 toggle
+  const orientationGenRef = useRef(0);
+  // 切横/竖：先乐观切沉浸态再调方向锁（连点序列确定），不崩溃。
+  // 进横屏失败回滚沉浸态；退横屏失败不回滚（下方恢复/图标 maximize，
+  // 物理方向没转回来只 Toast + 诊断日志），不得困死在横屏退不出去
+  const setLandscapeMode = (next: boolean) => {
+    const gen = ++orientationGenRef.current;
+    setLandscape(next);
+    setControlsVisible(true);
+    resetHideTimer();
+    ScreenOrientation.lockAsync(
+      next ? ScreenOrientation.OrientationLock.LANDSCAPE : ScreenOrientation.OrientationLock.PORTRAIT_UP,
+    ).catch((e: any) => {
+      logFeedback(`异常 播放器 方向锁切换失败: ${next ? "横屏 LANDSCAPE" : "竖屏 PORTRAIT_UP"} ${e?.message || e || ""}`);
+      if (orientationGenRef.current === gen) {
+        if (next) setLandscape(false);
+        showToast(t("noFullscreen"));
+      }
+    });
+  };
+  const toggleLandscape = () => setLandscapeMode(!stateRef.current.landscape);
+  // 返回（顶栏钮/错误层）：横屏先退横屏，再返回才关播放器
+  const handleBackPress = () => {
+    if (stateRef.current.landscape) setLandscapeMode(false);
+    else onClose();
+  };
+  // 横屏中硬件返回先退横屏：仅横屏时注册，并 push 横屏守卫让 App 页面层
+  // 返回让行（不依赖注册顺序，换源/骨架关闭后 App 重注册也不抢先关播放器）；
+  // 抽屉/锁屏守卫打开时本处理让行（backGuardOpen），先关抽屉不顺带退横屏
+  useEffect(() => {
+    if (!landscape) return;
+    const release = pushLandscapeBackGuard();
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (backGuardOpen()) return false;
+      setLandscapeMode(false);
+      return true;
+    });
+    return () => { release(); sub.remove(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [landscape]);
 
   const resetHideTimer = () => {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
@@ -904,8 +951,10 @@ export function PlayerPage({
 
   return (
     <View style={styles.layer} accessibilityLabel={t("playerSection")}>
+      {/* 横屏沉浸隐藏状态栏，退横屏/卸载（本组件移除）恢复 App 层显示 */}
+      <StatusBar hidden={landscape} />
       {/* 视频区：手势层 + 覆盖层 */}
-      <View style={styles.videoZone} onLayout={(e) => setZoneWidth(e.nativeEvent.layout.width)} {...gestureResponder.panHandlers}>
+      <View style={[styles.videoZone, landscape ? styles.videoZoneLandscape : null]} onLayout={(e) => setZoneWidth(e.nativeEvent.layout.width)} {...gestureResponder.panHandlers}>
         {/* pointerEvents=none：原生视频面不吞触摸，点按/手势落到父层手势区（暂停/返回可达） */}
         <VideoView
           testID="player-video-view"
@@ -916,22 +965,24 @@ export function PlayerPage({
           contentFit="contain"
           nativeControls={false}
           allowsPictureInPicture={pipSupported}
-          onFullscreenEnter={() => {
-            setFullscreen(true);
-            // 全屏锁横屏（对齐参考版 orientation.lock("landscape")）
-            ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => {});
-          }}
-          onFullscreenExit={() => {
-            setFullscreen(false);
-            ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
-          }}
         />
         {/* 亮度遮罩（RN 无系统亮度 API：<1 黑色遮罩、>1 白色提亮近似） */}
         {brightness > 1 ? <View pointerEvents="none" style={[styles.brightnessMask, { backgroundColor: C.onPurple, opacity: (brightness - 1) * 0.25 }]} /> : null}
 
-        {/* 外挂字幕覆盖层：控制栏可见时上移到控制行上方，控制栏隐藏时回到底部默认位置 */}
+        {/* 外挂字幕覆盖层：控制栏可见时上移到控制行上方，控制栏隐藏时回到底部默认位置；
+            左右避安全区（刘海/挖孔），横屏底边即屏底再垫 bottom inset */}
         {activeCue ? (
-          <View pointerEvents="none" style={[styles.subtitleWrap, { bottom: showUi ? 108 : 40 }]}>
+          <View
+            pointerEvents="none"
+            style={[
+              styles.subtitleWrap,
+              {
+                left: 16 + insets.left,
+                right: 16 + insets.right,
+                bottom: (showUi ? 108 : 40) + (landscape ? insets.bottom : 0),
+              },
+            ]}
+          >
             <Text style={styles.subtitleText}>{activeCue.text}</Text>
           </View>
         ) : null}
@@ -1016,7 +1067,7 @@ export function PlayerPage({
         {/* 播放失败错误层：重试 + 一键切最快源 + 返回 */}
         {error ? (
           <View style={styles.errorMask}>
-            <Pressable style={styles.errorBack} onPress={onClose} accessibilityLabel={t("back")}>
+            <Pressable style={styles.errorBack} onPress={handleBackPress} accessibilityLabel={t("back")}>
               <Feather name="arrow-left" size={22} color={C.textOnMedia} />
             </Pressable>
             <Text style={styles.errorTitle}>{t("playbackFailed")}</Text>
@@ -1048,7 +1099,7 @@ export function PlayerPage({
         {/* 顶栏：返回 + 标题 + 音量/投屏/画中画（带微标签） */}
         {showUi ? (
           <View style={styles.topbar} pointerEvents="box-none">
-            <Pressable style={styles.topBtn} onPress={onClose} accessibilityLabel={t("back")}>
+            <Pressable style={styles.topBtn} onPress={handleBackPress} accessibilityLabel={t("back")}>
               <Feather name="arrow-left" size={22} color={C.textOnMedia} />
             </Pressable>
             <Text style={styles.topTitle} numberOfLines={1}>
@@ -1172,16 +1223,9 @@ export function PlayerPage({
               <Pressable
                 style={styles.ctlBtn}
                 accessibilityLabel={t("fullscreen")}
-                onPress={() => {
-                  try {
-                    if (fullscreen) videoViewRef.current?.exitFullscreen?.();
-                    else videoViewRef.current?.enterFullscreen?.();
-                  } catch {
-                    showToast(t("noFullscreen"));
-                  }
-                }}
+                onPress={toggleLandscape}
               >
-                <Feather name={fullscreen ? "minimize" : "maximize"} size={20} color={C.textOnMedia} />
+                <Feather name={landscape ? "minimize" : "maximize"} size={20} color={C.textOnMedia} />
               </Pressable>
             </View>
           </View>
@@ -1189,7 +1233,7 @@ export function PlayerPage({
       </View>
 
       {/* 视频下方内容区 */}
-      <ScrollView style={styles.flex} contentContainerStyle={styles.content}>
+      <ScrollView style={[styles.flex, landscape ? styles.belowHidden : null]} contentContainerStyle={styles.content}>
         <Text style={styles.contentTitle} numberOfLines={2}>
           {item.title}
         </Text>
@@ -1342,11 +1386,14 @@ export function PlayerPage({
   );
 }
 
-const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: number) =>
+const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: number, leftInset: number, rightInset: number) =>
   StyleSheet.create({
   layer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.bg, zIndex: 30 },
   flex: { flex: 1 },
   videoZone: { width: "100%", aspectRatio: 16 / 9, backgroundColor: C.playerBg, position: "relative" },
+  // 横屏沉浸：视频区撑满整屏（去掉 16/9 定高），下方内容区隐藏
+  videoZoneLandscape: { flex: 1, aspectRatio: undefined },
+  belowHidden: { display: "none" },
   video: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
   brightnessMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
   subtitleWrap: { position: "absolute", left: 16, right: 16, bottom: 64, alignItems: "center" },
@@ -1396,7 +1443,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     justifyContent: "center",
     paddingHorizontal: 24,
   },
-  errorBack: { position: "absolute", top: topbarPaddingTop + 2, left: 8, width: 40, height: 40, alignItems: "center", justifyContent: "center" },
+  errorBack: { position: "absolute", top: topbarPaddingTop + 2, left: 8 + leftInset, width: 40, height: 40, alignItems: "center", justifyContent: "center" },
   errorBackText: { color: C.textOnMedia, fontSize: 20 },
   errorTitle: { color: C.textOnMedia, fontSize: 17, fontWeight: "700" },
   errorDesc: { color: C.textOnMedia2, fontSize: 13, marginTop: 8, textAlign: "center" },
@@ -1412,7 +1459,9 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     right: 0,
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 6,
+    // 左右垫安全区：横屏刘海/挖孔不遮返回/音量钮（竖屏 inset 为 0 不变）
+    paddingLeft: 6 + leftInset,
+    paddingRight: 6 + rightInset,
     paddingTop: topbarPaddingTop,
     backgroundColor: "rgba(0,0,0,0.35)",
   },
@@ -1424,7 +1473,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   topIconLabel: { color: C.textOnMedia, fontSize: 11, marginTop: 1 },
   lockBtn: {
     position: "absolute",
-    right: 8,
+    right: 8 + rightInset,
     top: "36%",
     width: 40,
     height: 40,
@@ -1435,7 +1484,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   },
   lockedBadge: {
     position: "absolute",
-    right: 8,
+    right: 8 + rightInset,
     top: "36%",
     width: 40,
     height: 40,
@@ -1445,7 +1494,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     justifyContent: "center",
   },
   lockBtnText: { fontSize: 15 },
-  bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.35)", paddingHorizontal: 10, paddingBottom: bottomPadding },
+  bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.35)", paddingLeft: 10 + leftInset, paddingRight: 10 + rightInset, paddingBottom: bottomPadding },
   progressRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 },
   timeText: { color: C.textOnMedia, fontSize: 13, minWidth: 40, textAlign: "center" },
   track: { flex: 1, height: 24, justifyContent: "center" },

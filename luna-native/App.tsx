@@ -21,6 +21,7 @@ import {
 import { Feather, Ionicons } from "@expo/vector-icons";
 import { GradientFill } from "./src/GradientFill";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
+import * as ScreenOrientation from "expo-screen-orientation";
 import {
   DEFAULT_DOUBAN_ENDPOINT,
   DEFAULT_DOUBAN_MOVIE_TAGS,
@@ -79,7 +80,7 @@ import { installFeedbackErrorHandlers, logFeedback, logFeedbackThrottled, resetF
 // 全局异常生产者：启动即链式包装 ErrorUtils（记诊断日志不吞异常）
 installFeedbackErrorHandlers();
 import { DEFAULT_FILTER_RULES, DataPage } from "./src/DataConfig";
-import { Sheet, backGuardOpen } from "./src/Sheet";
+import { Sheet, backGuardOpen, landscapeBackGuardOpen } from "./src/Sheet";
 import { loadLockFail, lockRemainingMs, recordLockFail, resetLockFail } from "./src/lockFail";
 import { ThemeContext, getTokens, resolveTheme, useSystemColorScheme, useThemeTokens, type ThemeTokens } from "./src/theme";
 import type { AdRule, AppCtx, NetworkProxy, TvboxSub } from "./src/ctx";
@@ -264,6 +265,13 @@ function SectionTitle({
 }
 
 function AppContent() {
+  // 全局锁竖兜底：app.json orientation=default 放行横屏后，非播放页（首页等）仍锁竖；
+  // 仅播放器全屏钮手动切横屏，退出/卸载恢复 PORTRAIT_UP。失败记诊断日志不崩溃。
+  useEffect(() => {
+    ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch((e: any) =>
+      logFeedback(`异常 全局锁竖失败: ${e?.message || e || ""}`),
+    );
+  }, []);
   // 继续观看分页大卡宽：约 85% 屏宽，下一张露边提示可横滑（组件内计算，旋转/分屏时随窗口变化）
   const { width: windowWidth } = useWindowDimensions();
   const continueCardWidth = Math.round(windowWidth * 0.85);
@@ -2167,6 +2175,9 @@ function AppContent() {
         closeSkeleton();
         return true;
       }
+      // 横屏播放器先退横屏（守卫让行，不依赖注册顺序：换源/骨架关闭后
+      // 本处理重注册也不抢先关播放器）；骨架在上时已先关骨架回播放器
+      if (landscapeBackGuardOpen()) return false;
       if (activePlayerItem) {
         closePlayer();
         return true;

@@ -3,7 +3,7 @@
     "name": "luna",
     "slug": "luna",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
@@ -19,7 +19,9 @@
     },
     "plugins": [
       "expo-video",
-      "expo-font"
+      "expo-font",
+      "expo-sharing",
+      "expo-screen-orientation"
     ],
     "extra": {
       "eas": {
