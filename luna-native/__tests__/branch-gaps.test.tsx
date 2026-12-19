@@ -352,7 +352,7 @@ describe("applyImportedConfig 异常输入", () => {
   it("空数组/原始值：ok=false、计数全零、不写任何源", () => {
     for (const bad of [[], "纯文本", 42, true]) {
       const ctx = makeCtx();
-      expect(applyImportedConfig(ctx, bad)).toEqual({ ok: false, video: 0, live: 0, fav: 0, hist: 0 });
+      expect(applyImportedConfig(ctx, bad)).toEqual({ ok: false, video: 0, live: 0, fav: 0, hist: 0, rejectedHttp: 0 });
       expect(ctx.setVideoSources).not.toHaveBeenCalled();
       expect(ctx.setLiveSources).not.toHaveBeenCalled();
     }
@@ -360,7 +360,7 @@ describe("applyImportedConfig 异常输入", () => {
 
   // 回归守卫：parsed=null（导入 JSON "null"）曾因 parsed.live 未判空抛 TypeError，已修。
   it("null 输入回 ok=false 而非抛错", () => {
-    expect(applyImportedConfig(makeCtx(), null)).toEqual({ ok: false, video: 0, live: 0, fav: 0, hist: 0 });
+    expect(applyImportedConfig(makeCtx(), null)).toEqual({ ok: false, video: 0, live: 0, fav: 0, hist: 0, rejectedHttp: 0 });
   });
 
   it("settings 字段类型全错：逐项不生效，密码哈希与代理绝不导入", () => {
@@ -385,7 +385,7 @@ describe("applyImportedConfig 异常输入", () => {
         hlsProxyBaseUrl: "https://proxy.example.com",
       },
     });
-    expect(out).toEqual({ ok: true, video: 0, live: 0, fav: 0, hist: 0 });
+    expect(out).toEqual({ ok: true, video: 0, live: 0, fav: 0, hist: 0, rejectedHttp: 0 });
     expect(ctx.setThemeMode).not.toHaveBeenCalled();
     expect(ctx.setLangSetting).not.toHaveBeenCalled();
     expect(ctx.setAutoPlay).not.toHaveBeenCalled();

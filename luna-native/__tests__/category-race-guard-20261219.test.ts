@@ -324,11 +324,12 @@ describe("applyImportedConfig（导入不静默改默认/代理）", () => {
     expect(out.find((s) => s.id === "cur")?.isDefault).toBe(false);
     expect(out.find((s) => s.api === "https://imp.example.com/api")?.isDefault).toBe(true);
   });
-  it("无现有默认且导入 http isDefault：http 不为默认，补 https 默认", () => {
+  it("无现有默认且导入 http isDefault：http 源拒绝不落账（CR-20261219-import-http-reject），补 https 默认", () => {
     const ctx: any = makeCtx({ videoSources: [src("cur")] as any });
-    applyImportedConfig(ctx, importJson([{ name: "导入http源", api: "http://imp.example.com/api", enabled: true, isDefault: true }]));
+    const r = applyImportedConfig(ctx, importJson([{ name: "导入http源", api: "http://imp.example.com/api", enabled: true, isDefault: true }]));
+    expect(r.rejectedHttp).toBe(1);
     const out = lastVideoSources(ctx);
-    expect(out.find((s) => s.api === "http://imp.example.com/api")?.isDefault).toBe(false);
+    expect(out.some((s) => s.api === "http://imp.example.com/api")).toBe(false);
     expect(out.filter((s) => s.isDefault).map((s) => s.id)).toEqual(["cur"]);
   });
   it("无现有默认且导入成人 https isDefault：成人不为默认，补现有常规 https", () => {

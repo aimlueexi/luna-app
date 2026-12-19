@@ -14,6 +14,7 @@ import {
   fetchWithTimeout,
   getGeneralProxyBase,
   isHttpsApi,
+  isHttpApi,
   pickDiagnosticDefault,
   parseEpgXml,
   proxyFetchUrl,
@@ -331,9 +332,17 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
     }
     try {
       const parsed = parseImportJson(raw);
-      const found = extractVideoSources(parsed);
-      if (found.length === 0) {
+      const foundAll = extractVideoSources(parsed);
+      // http 视频源导入拒绝（CR-20261219-import-http-reject）：逐源拒绝计数报错
+      const found = foundAll.filter((it) => !isHttpApi(it.api));
+      const rejectedHttp = foundAll.length - found.length;
+      if (foundAll.length === 0) {
         showToast(t("noVideoRecognized"));
+        return;
+      }
+      if (found.length === 0) {
+        logFeedback(`操作 视频源 导入${via}: 全部为http源拒绝${rejectedHttp}个`);
+        showToast(tf("httpImportRejected", { v0: rejectedHttp }), "error");
         return;
       }
       // 导入默认保护（CR-20261219 v2，同 DataConfig）：有有效现有默认不被
@@ -374,10 +383,12 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
       const normalizeInvalid = importedClaimedDefault || merged.some((s) => s.isDefault && !isHttpsApi(s.api));
       ensureDefaultSource(merged, normalizeInvalid);
       setVideoSources(merged);
-      logFeedback(`操作 视频源 导入${via}: 新增${added}个 共${found.length}个`);
+      logFeedback(`操作 视频源 导入${via}: 新增${added}个 共${found.length}个 拒绝http源${rejectedHttp}个`);
       setImportText("");
       setShowImport(false);
-      showToast(added > 0 ? tf("importedVideo", { v0: added }) : t("videoAllExist"));
+      if (rejectedHttp > 0 && added === 0) showToast(tf("httpImportRejected", { v0: rejectedHttp }), "error");
+      else if (rejectedHttp > 0) showToast(tf("importedWithHttpRejected", { v0: added, v1: rejectedHttp }), "error");
+      else showToast(added > 0 ? tf("importedVideo", { v0: added }) : t("videoAllExist"));
     } catch (e: any) {
       showToast(tf("importFail", { v0: e.message || t("parseFail") }));
     }
@@ -1179,14 +1190,18 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
   const [deleteId, setDeleteId] = useState<string | null>(null);
 
   // 合并导入：按 api / m3u 去重，保留已有启停状态
-  const mergeSources = (video: Array<{ name: string; api: string; enabled: boolean }>, live: Array<{ name: string; m3u: string; epg: string; enabled: boolean }>) => {
+  const mergeSources = (videoIn: Array<{ name: string; api: string; enabled: boolean }>, live: Array<{ name: string; m3u: string; epg: string; enabled: boolean }>) => {
+    // http 视频源导入拒绝（CR-20261219-import-http-reject，导入/同步同口径）
     const seenV = new Set(videoSources.map((x) => normalizeUrlKey(x.api)));
+    const video = videoIn.filter((s) => !isHttpApi(s.api));
+    // 存量已有同址 http 不重复计拒绝（同步重复操作不反复报错，L3）
+    const rejectedHttp = videoIn.filter((s) => isHttpApi(s.api) && !seenV.has(normalizeUrlKey(s.api))).length;
     const newVideo = video.filter((s) => { const k = normalizeUrlKey(s.api); if (seenV.has(k)) return false; seenV.add(k); return true; });
     const seenL = new Set(liveSources.map((x) => normalizeUrlKey(x.m3u)));
     const newLive = live.filter((s) => { const k = normalizeUrlKey(s.m3u); if (seenL.has(k)) return false; seenL.add(k); return true; });
     if (newVideo.length > 0) setVideoSources([...videoSources, ...newVideo.map((s) => ({ id: newId("video"), name: s.name, api: s.api, enabled: s.enabled }))]);
     if (newLive.length > 0) setLiveSources([...liveSources, ...newLive.map((s) => ({ id: newId("live"), name: s.name, m3u: s.m3u, epg: s.epg, enabled: s.enabled }))]);
-    return { addedVideo: newVideo.length, addedLive: newLive.length };
+    return { addedVideo: newVideo.length, addedLive: newLive.length, rejectedHttp };
   };
 
   const importFromText = (rawText: string, recordSub?: { url: string; name: string }, via = "粘贴") => {
@@ -1207,13 +1222,15 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
         return;
       }
       const mergedCounts = mergeSources(video, live);
-      logFeedback(`操作 TVBox 导入${via}: 视频源${video.length}个 直播源${live.length}个 新增视频${mergedCounts.addedVideo}个 新增直播${mergedCounts.addedLive}个`);
+      logFeedback(`操作 TVBox 导入${via}: 视频源${video.length}个 直播源${live.length}个 新增视频${mergedCounts.addedVideo}个 新增直播${mergedCounts.addedLive}个 拒绝http源${mergedCounts.rejectedHttp}个`);
       if (recordSub) {
         setTvboxSubs((prev) => (prev.some((s) => normalizeUrlKey(s.url) === normalizeUrlKey(recordSub.url)) ? prev : [...prev, { id: `sub-${Date.now()}`, url: recordSub.url, name: recordSub.name, addedAt: new Date().toISOString() }]));
       }
       setPaste("");
       setImportOpen(false);
-      showToast(tf("importedVideoLive", { v0: video.length, v1: live.length > 0 ? tf("liveSuffix", { v0: live.length }) : "" }));
+      if (mergedCounts.rejectedHttp > 0 && mergedCounts.addedVideo === 0) showToast(tf("httpImportRejected", { v0: mergedCounts.rejectedHttp }) + (mergedCounts.addedLive > 0 ? tf("liveSuffix", { v0: mergedCounts.addedLive }) : ""), "error");
+      else if (mergedCounts.rejectedHttp > 0) showToast(tf("importedWithHttpRejected", { v0: mergedCounts.addedVideo, v1: mergedCounts.rejectedHttp }) + (mergedCounts.addedLive > 0 ? tf("liveSuffix", { v0: mergedCounts.addedLive }) : ""), "error");
+      else showToast(tf("importedVideoLive", { v0: mergedCounts.addedVideo, v1: mergedCounts.addedLive > 0 ? tf("liveSuffix", { v0: mergedCounts.addedLive }) : "" }));
     } catch (e: any) {
       showToast(tf("importFail", { v0: e.message || t("parseFail") }));
     }
@@ -1270,9 +1287,11 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
       }
       const parsed = parseImportJson(await res.text());
       const { video, live } = extractTvboxSources(parsed);
-      const { addedVideo, addedLive } = mergeSources(video, live);
-      logFeedback(`操作 TVBox 同步订阅 完成: ${sub.name} ${sub.url} 新增视频${addedVideo}个 新增直播${addedLive}个`);
-      showToast(addedVideo > 0 || addedLive > 0 ? tf("syncedVideoLive", { v0: addedVideo, v1: addedLive > 0 ? tf("liveSuffix", { v0: addedLive }) : "" }) : t("alreadyLatestNoNew"));
+      const { addedVideo, addedLive, rejectedHttp } = mergeSources(video, live);
+      logFeedback(`操作 TVBox 同步订阅 完成: ${sub.name} ${sub.url} 新增视频${addedVideo}个 新增直播${addedLive}个 拒绝http源${rejectedHttp}个`);
+      if (rejectedHttp > 0 && addedVideo === 0) showToast(tf("httpImportRejected", { v0: rejectedHttp }) + (addedLive > 0 ? tf("liveSuffix", { v0: addedLive }) : ""), "error");
+      else if (rejectedHttp > 0) showToast(tf("importedWithHttpRejected", { v0: addedVideo, v1: rejectedHttp }) + (addedLive > 0 ? tf("liveSuffix", { v0: addedLive }) : ""), "error");
+      else showToast(addedVideo > 0 || addedLive > 0 ? tf("syncedVideoLive", { v0: addedVideo, v1: addedLive > 0 ? tf("liveSuffix", { v0: addedLive }) : "" }) : t("alreadyLatestNoNew"));
     } catch (e: any) {
       showToast(tf("syncFail", { v0: e.message || t("cannotReadLink") }));
     }

@@ -17,6 +17,7 @@ import {
   extractVideoSources,
   fetchWithTimeout,
   isHttpsApi,
+  isHttpApi,
   resolveWatchlistItems,
   mapImportedVideo,
   normalizeQuality,
@@ -106,10 +107,10 @@ export function buildExportJson(ctx: AppCtx) {
 
 // ---- 导入兼容（Luna v2 / TVBox / 外部配置）----
 
-export type ImportResult = { ok: boolean; video: number; live: number; fav: number; hist: number };
+export type ImportResult = { ok: boolean; video: number; live: number; fav: number; hist: number; rejectedHttp: number };
 
 export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
-  const counts = { video: 0, live: 0, fav: 0, hist: 0 };
+  const counts = { video: 0, live: 0, fav: 0, hist: 0, rejectedHttp: 0 };
   const isLuna = typeof parsed?.version === "number";
   const hasTopSources = Array.isArray(parsed?.sources);
   const st = parsed?.settings;
@@ -210,8 +211,33 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
   // 现有默认且导入源可为默认时采纳（首个采纳者胜），其余降为非默认保留。
   const hadValidDefault = mergedVideo.some((s) => s.isDefault && canBeDefaultSource(s));
   let importedClaimedDefault = false;
+  const rejectedHttpKeys = new Set<string>();
+  // 抑制仅当无任何显式视频容器（live.sources 被 extract 当视频源扫描时）；
+  // 有显式容器时同址 http 是真视频源，照常计拒绝（终审 Low）
+  const hasExplicitVideoContainer = ["videoSources", "sources", "sites", "list", "vodSources", "apiSources", "api_site"].some(
+    (k) => parsed?.[k] && typeof parsed[k] === "object" && Object.keys(parsed[k]).length > 0,
+  );
+  const liveImportKeys = new Set<string>(
+    (!hasExplicitVideoContainer && Array.isArray(parsed?.live?.sources) ? parsed.live.sources : [])
+      .map((x: any) => (typeof x?.m3u === "string" ? x.m3u.trim() : typeof x?.url === "string" ? x.url.trim() : ""))
+      .filter((u: string) => isHttpUrl(u))
+      .map((u: string) => normalizeUrlKey(u)),
+  );
   let adoptedImportedDefault = false;
   const addImportedVideo = (it: any) => {
+    // http 视频源导入拒绝（CR-20261219-import-http-reject）：明文直连被系统
+    // 拦截必成死源，逐源拒绝计数、不落账不设默认；存量 http 源不删。
+    if (isHttpApi(it.api)) {
+      // live.sources 条目双重解释：同址已作直播源导入的不计视频拒绝（L4）
+      if (liveImportKeys.has(normalizeUrlKey(it.api))) return;
+      // 同一源经 extract 段与 TVBox 段重复进入只计一次（按 api 去重）
+      const rk = normalizeUrlKey(it.api);
+      if (!rejectedHttpKeys.has(rk)) {
+        rejectedHttpKeys.add(rk);
+        counts.rejectedHttp += 1;
+      }
+      return;
+    }
     const existing = mergedVideo.find((s) => normalizeUrlKey(s.api) === normalizeUrlKey(it.api));
     if (existing) {
       if (it.isDefault) {
@@ -405,7 +431,15 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
   if (videoChanged) ctx.setVideoSources(mergedVideo);
   if (liveChanged) ctx.setLiveSources(mergedLive);
 
-  const ok = isLuna || hasTopSources || found.length > 0 || Array.isArray(parsed?.searchHistory) || Array.isArray(parsed?.favorites) || Array.isArray(parsed?.history) || !!st;
+  const ok =
+    found.length > 0 ||
+    counts.rejectedHttp > 0 ||
+    counts.live > 0 ||
+    Array.isArray(parsed?.searchHistory) ||
+    Array.isArray(parsed?.favorites) ||
+    Array.isArray(parsed?.history) ||
+    !!st ||
+    (isLuna && !hasTopSources);
   return { ok, ...counts };
 }
 
@@ -438,13 +472,18 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
         showToast(t("unknownConfigFormat"), "error");
         return;
       }
-      logFeedback(`操作 数据与配置 导入${via}: 视频源${r.video}个 直播源${r.live}个 收藏${r.fav}个 历史${r.hist}个`);
+      logFeedback(`操作 数据与配置 导入${via}: 视频源${r.video}个 直播源${r.live}个 收藏${r.fav}个 历史${r.hist}个 拒绝http源${r.rejectedHttp}个`);
       setPaste("");
       setShowImport(false);
       // 导入计数反馈（对齐参考版）
       const favPart = r.fav > 0 ? tf("favCountSuffix", { v0: r.fav }) : "";
       const histPart = r.hist > 0 ? tf("histCountSuffix", { v0: r.hist }) : "";
-      if (r.video > 0 || r.live > 0) {
+      if (r.rejectedHttp > 0 && r.video === 0) {
+        const extra = (r.live > 0 ? tf("liveSuffix", { v0: r.live }) : "") + favPart + histPart;
+        showToast(tf("httpImportRejected", { v0: r.rejectedHttp }) + extra, "error");
+      } else if (r.rejectedHttp > 0) {
+        showToast(tf("importedWithHttpRejected", { v0: r.video, v1: r.rejectedHttp }) + (r.live > 0 ? tf("liveSuffix", { v0: r.live }) : "") + favPart + histPart, "error");
+      } else if (r.video > 0 || r.live > 0) {
         showToast(tf("importedVideoLive", { v0: r.video, v1: (r.live > 0 ? tf("liveSuffix", { v0: r.live }) : "") + favPart + histPart }), "success");
       } else if (r.fav > 0 || r.hist > 0) {
         showToast((favPart + histPart).replace(/^ · /, ""), "success");

@@ -105,6 +105,8 @@ export function extractVideoSources(parsed: any): Array<{ name: string; api: str
     const api = raw.trim();
     if (!api) return "";
     if (/^https?:\/\//i.test(api)) return api;
+    // 非标准 http 写法（http:host）也收录，交导入层拒绝计数，不静默丢弃
+    if (/^http:/i.test(api)) return api;
     if (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/\S*)?$/.test(api)) return "https://" + api;
     return "";
   };
@@ -202,7 +204,7 @@ export function extractVideoSources(parsed: any): Array<{ name: string; api: str
         // 顶层已有 sources 时不进 live 分支，避免把直播源当视频源
         if (hasTopSources && k === "live") return;
         // 订阅与设置分支不是视频源（订阅的 url 是配置地址，不是 CMS 接口）
-        if (k === "tvboxSubscriptions" || k === "settings") return;
+        if (k === "tvboxSubscriptions" || k === "settings" || k === "lives") return;
         walk(v, name || ctxName);
       });
     };
@@ -1001,6 +1003,13 @@ export function isHttpsApi(api: any): boolean {
   } catch {
     return false;
   }
+}
+
+// http 绝对地址判定（CR-20261219-import-http-reject）：导入视频源时 http 打头
+// 逐源拒绝（Android 明文拦截直连必失败）；URL 解析判 protocol，大小写/空白安全。
+export function isHttpApi(api: any): boolean {
+  // 前缀判定（含畸形 http://、http:写法）：导入层一律拒绝，不给绕过口
+  return typeof api === "string" && /^http:/i.test(api.trim());
 }
 
 // 可为默认源：启用 + https + 非成人 + 非测试源（自动/诊断/导入采纳共用口径）

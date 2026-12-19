@@ -402,7 +402,7 @@ describe("TvboxPage 交互分支", () => {
       }),
     );
     await fireEvent.press(ui.getByLabelText("导入 JSON"));
-    ui.getByText("已导入 2 个视频源 · 1 个直播源");
+    ui.getByText("已导入 1 个视频源 · 1 个直播源");
     // URL 导入失败两路
     await fireEvent.press(ui.getByLabelText("导入 TVBox 配置"));
     await fireEvent.changeText(ui.getByLabelText("配置 URL"), "https://bad.example.com/t.json");
