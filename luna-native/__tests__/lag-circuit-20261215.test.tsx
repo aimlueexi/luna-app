@@ -247,8 +247,8 @@ describe("B方案：分类竞速/封顶", () => {
   const classesOf = (id: number) => [{ type_id: id, type_name: "动作片" }];
   const typeIdOf = (u: string) => /(?:^|[?&])t=(\d+)(?:&|$)/.exec(u)?.[1];
 
-  it("C5 具体签并行竞速3源：最快非空胜出、空不胜出、第4源不参与、输家迟到不覆盖", async () => {
-    await seed([src(1, { isDefault: true }), src(2), src(3), src(4)]);
+  it("C5 具体签并行竞速4源（CR-20261219 v2）：最快非空胜出、空不胜出、第5源不参与、输家迟到不覆盖", async () => {
+    await seed([src(1, { isDefault: true }), src(2), src(3), src(4), src(5)]);
     const gateA = deferred<any>();
     rule = (u) => {
       if (u.includes("search_subjects")) return jsonRes({ subjects: [] });
@@ -256,13 +256,15 @@ describe("B方案：分类竞速/封顶", () => {
         if (u.startsWith(api(1))) return jsonRes({ class: classesOf(6) });
         if (u.startsWith(api(2))) return jsonRes({ class: classesOf(66) });
         if (u.startsWith(api(3))) return jsonRes({ class: classesOf(76) });
-        return jsonRes({ class: classesOf(86) });
+        if (u.startsWith(api(4))) return jsonRes({ class: classesOf(86) });
+        return jsonRes({ class: classesOf(96) });
       }
       const t = typeIdOf(u);
       if (t === "6") return gateA.promise; // 甲源挂起（竞速输家）
       if (t === "66") return jsonRes({ list: [], pagecount: 1 }); // 乙源空，不胜出
       if (t === "76") return jsonRes({ list: [vod(7601, "丙动作")], pagecount: 1 });
-      if (t === "86") return jsonRes({ list: [vod(8601, "丁动作")], pagecount: 1 });
+      if (t === "86") return jsonRes({ list: [], pagecount: 1 }); // 丁源（第4源）参与竞速但空，不胜出
+      if (t === "96") return jsonRes({ list: [vod(9601, "戊动作")], pagecount: 1 }); // 第5源不参与
       if (u.includes("pg=")) return jsonRes({ list: [vod(101, "甲全部")], pagecount: 1 });
       return jsonRes({ list: [vod(100, "甲最新")], class: classesOf(6), pagecount: 1 });
     };
@@ -277,7 +279,8 @@ describe("B方案：分类竞速/封顶", () => {
     expect(tReq.some((x) => x.startsWith(api(1)) && typeIdOf(x) === "6")).toBe(true);
     expect(tReq.some((x) => x.startsWith(api(2)) && typeIdOf(x) === "66")).toBe(true);
     expect(tReq.some((x) => x.startsWith(api(3)) && typeIdOf(x) === "76")).toBe(true);
-    expect(tReq.some((x) => x.startsWith(api(4)))).toBe(false);
+    expect(tReq.some((x) => x.startsWith(api(4)) && typeIdOf(x) === "86")).toBe(true); // 第4源参与
+    expect(tReq.some((x) => x.startsWith(api(5)))).toBe(false); // 竞速池封顶4源
     // 输家迟到返回不得覆盖胜出内容
     await act(async () => { gateA.resolve(jsonRes({ list: [vod(601, "甲动作")], pagecount: 1 })); });
     await act(async () => {});

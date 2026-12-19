@@ -79,6 +79,25 @@ const mockFetch = makeFetchMock(async (u) => {
     if (isList) return jsonRes({ class: classesA });
     if (u.includes("ac=videolist")) return jsonRes({ list: [vod(100, "甲最新")], class: classesA, pagecount: 1 });
   }
+  if (scenario === "h1-fallback-all-fail") {
+    // H1：甲具体签确切空、乙无同名签回落「全部」又失败 -> 必须失败态，
+    // 不得把回落失败吞成空态（假空态）
+    if (isA && isList) return jsonRes({ class: classesA });
+    if (isB && isList) return jsonRes({ class: [{ type_id: 88, type_name: "喜剧片" }] });
+    if (isA && isCatPage && t === "6") return jsonRes({ list: [], pagecount: 1 });
+    if (isA && isCatPage) return jsonRes({ list: [vod(101, "甲全部")], pagecount: 1 });
+    if (isB && isCatPage) throw new Error("down");
+    if (isB && u.includes("ac=videolist")) { await delay(600); return jsonRes({ list: [], class: [], pagecount: 1 }); }
+    if (u.includes("ac=videolist")) return jsonRes({ list: [vod(100, "甲最新")], class: classesA, pagecount: 1 });
+  }
+  if (scenario === "m3-null-list") {
+    // M3：甲分类 list:[null] 畸形不得永久 loading，须落失败/换乙源上屏
+    if (isA && isList) return jsonRes({ class: classesA });
+    if (isB && isList) return jsonRes({ class: classesB });
+    if (isA && isCatPage) return jsonRes({ list: [null], pagecount: 1 });
+    if (isB && isCatPage) return jsonRes({ list: [vod(200, "乙全部")], pagecount: 1 });
+    if (u.includes("ac=videolist")) return jsonRes({ list: [vod(100, "甲最新")], class: classesA, pagecount: 1 });
+  }
   if (scenario === "empty-first") {
     if (isA && isList) return jsonRes({ class: classesA });
     if (isB && isList) return jsonRes({ class: classesB });
@@ -226,6 +245,34 @@ describe("分类兜底方案A（2026-12-12）", () => {
     await waitFor(() => u.getByText(/加载失败/), { timeout: 8000 });
     expect(requested.some((x) => x.startsWith(C) && x.includes("pg="))).toBe(false);
     expect(u.queryByText("测试全部")).toBeNull();
+  });
+
+  it("H1 具体签回落全部全失败→失败态非假空态（审查待修）", async () => {
+    scenario = "h1-fallback-all-fail";
+    await seed(srcAB);
+    const u = await render(<App />);
+    await fireEvent.press(u.getByLabelText("分类"));
+    await waitFor(() => u.getByText("甲全部"), { timeout: 8000 });
+    await waitFor(() => u.getByLabelText("动作片"));
+    requested = [];
+    await fireEvent.press(u.getByLabelText("动作片"));
+    // 回落乙源「全部」请求确已发出且失败后：失败态（重试在、空态文案不在）
+    await waitFor(
+      () => {
+        expect(requested.some((x) => x.startsWith(B) && x.includes("pg=") && !/[?&]t=/.test(x))).toBe(true);
+        expect(u.queryByText("该分类下暂无内容")).toBeNull();
+        expect(u.queryByText(/加载失败/)).not.toBeNull();
+      },
+      { timeout: 5000 },
+    );
+  });
+
+  it("M3 分类 list:[null] 畸形不永久 loading，换乙源上屏（审查待修）", async () => {
+    scenario = "m3-null-list";
+    await seed(srcAB);
+    const u = await render(<App />);
+    await fireEvent.press(u.getByLabelText("分类"));
+    await waitFor(() => u.getByText("乙全部"), { timeout: 5000 });
   });
 
   it("无启用源：空态不发分类请求（回归）", async () => {

@@ -19,9 +19,12 @@
 //    __setSearchDeadlineMsForTest(ms|null) / __setDoubanDeadlineMsForTest(ms|null)
 //    注入截止（null 还原生产默认），用例不断言墙钟、不大步推进假定时器。
 // ④ 分类缓存：AsyncStorage 键 `luna-category-cache`，JSON 对象
-//    { [`${api}|${selectedCategory}`]: { list: 原始 vod 数组, pagecount, savedAt } }；
-//    TTL 30 分钟内进签先显缓存、后台刷新，刷新失败保留缓存不整页失败、
-//    不显失败文案；过期缓存不显、走网络。键含源 api，换源不串旧缓存。
+//    { [`${api}|${selectedCategory}`]: { list: 原始 vod 数组, pagecount, savedAt,
+//      meta: { adultFilter, hideAdultSource, proxy } } }；
+//    TTL 30 分钟内且 meta 与当前口径一致才进签先显缓存、后台刷新，刷新
+//    失败保留缓存不整页失败、不显失败文案；过期缓存不显、走网络。键含
+//    源 api，换源不串旧缓存。无 meta 旧缓存口径见 category-race-guard
+//    L-B（成人过滤开时不信任），新鲜缓存种子必须带齐 meta。
 // ⑤ 分类自动重试：单签首请求快速失败先同源重试一次再走换源兜底。
 // 性能：deferred/可控 Promise 逐个放行、条件等待、无固定 sleep 猜时序；
 // mock 延迟差距不作排序断言依据（排序靠健康种子确定性）。
@@ -246,7 +249,12 @@ describe("卡顿批：分类缓存/重试", () => {
   it("L7 新鲜分类缓存先显，网络失败保留缓存不整页失败", async () => {
     await seed([src(1, { isDefault: true })], {
       "luna-category-cache": {
-        [`${api(1)}|全部`]: { list: [vod(601, "缓存片")], pagecount: 1, savedAt: Date.now() },
+        // meta 须与当前口径一致（默认成人过滤开/隐藏成人源关/无代理），
+        // 否则按 L-B 无 meta/口径不符不信任缓存，本用例测的是新鲜缓存路径
+        [`${api(1)}|全部`]: {
+          list: [vod(601, "缓存片")], pagecount: 1, savedAt: Date.now(),
+          meta: { adultFilter: true, hideAdultSource: false, proxy: "" },
+        },
       },
     });
     rule = (u) => {

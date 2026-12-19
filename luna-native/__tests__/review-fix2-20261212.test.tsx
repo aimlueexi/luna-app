@@ -24,15 +24,16 @@ describe("审查整改2", () => {
     await assertion;
   });
 
-  it("H3 默认源优先窗口内成功不被快次源抢占；测试源不参与竞速", async () => {
+  it("H3 v3 最快非空胜出（CR-20261219 去默认 1.2 秒窗口）；测试源不参与竞速", async () => {
     (globalThis as any).fetch = jest.fn(async (url: string) => {
       if (url.includes("cms-0")) { await new Promise((r) => setTimeout(r, 400)); return jsonRes({ list: [vod(1, "默认源片")], class: [] }); }
       if (url.includes("cms-1")) return jsonRes({ list: [vod(2, "快源片")], class: [] });
       return jsonRes({ list: [vod(3, "测试片")], class: [] });
     });
-    const r = await fetchSourceLatest([src(0), src(1), src(2, { name: "测试源" })] as any, true, false);
-    expect(r.source?.id).toBe("s0");
-    expect(r.items[0].title).toBe("默认源片");
+    const r: any = await fetchSourceLatest([src(0), src(1), src(2, { name: "测试源" })] as any, true, false);
+    expect(r.source?.id).toBe("s1");
+    expect(r.items[0].title).toBe("快源片");
+    expect(typeof r.elapsedMs).toBe("number");
   });
 
   it("L3/M1 失败码与源顺序、videolist 胜出不等 ac=list", async () => {

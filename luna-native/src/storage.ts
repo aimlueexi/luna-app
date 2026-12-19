@@ -2,7 +2,7 @@
 // 改为异步；存储键沿用原型的 luna-* 键名，保证导入导出格式兼容）。
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import type { LiveSource, VideoItem, VideoSource } from "./data";
+import { canBeDefaultSource, type LiveSource, type VideoItem, type VideoSource } from "./data";
 
 // ---------------------------------------------------------------------------
 // 本地持久化 key 常量表（与 luna-prototype / Luna TV 一致，全部 luna-* key）
@@ -222,29 +222,51 @@ const finiteNum = (v: any): number | null => (typeof v === "number" && Number.is
 
 // 视频源：api 必须 http(s) 否则丢；按 api 去重（保首条）；id 缺失按 api 生成
 // （确定性，重复净化不漂移）；name 缺失回落 api；enabled 仅显式 false 才停用；
-// isDefault 只留首个为 true 的，其余强制 false。
+// 未知字段保留。默认互斥（CR-20261219 存量迁移+L4）：无效默认（http/
+// 成人/停用/测试）清 flag，多默认时有效默认胜出只留一个；无有效默认但
+// 有无效默认时补首个可为默认的 https 源，无可用则无默认、不补 http。源不删。
 export function sanitizeVideoSources(raw: unknown): VideoSource[] {
   if (!Array.isArray(raw)) return [];
   const seenApi = new Set<string>();
-  let defaultTaken = false;
+  const seenId = new Set<string>();
   const out: VideoSource[] = [];
+  let validDefault: VideoSource | null = null;
+  let hadInvalidDefault = false;
   for (const entry of raw) {
     if (!isRecord(entry)) continue;
     const api = httpUrlField(entry.api);
     if (!api || seenApi.has(api)) continue;
+    // L-D：存量重复 id（trim 后同 id、api 不同）去重保首条，后条丢弃，
+    // 防 id 键控的探活/选中/默认判定互相串扰
+    const id = strField(entry.id) || `video-${api}`;
+    if (seenId.has(id)) continue;
     seenApi.add(api);
-    const isDefault = entry.isDefault === true && !defaultTaken;
-    if (entry.isDefault === true) defaultTaken = true;
-    out.push({
+    seenId.add(id);
+    const clean: VideoSource = {
       ...entry,
-      id: strField(entry.id) || `video-${api}`,
+      id,
       name: strField(entry.name) || api,
       api,
       detailUrl: httpUrlField(entry.detailUrl),
       enabled: entry.enabled !== false,
-      isDefault,
+      isDefault: false,
       isAdult: entry.isAdult === true,
-    });
+    };
+    if (entry.isDefault === true) {
+      // L4：多默认时有效默认（启用 https 非成人非测试）胜出，首个无效
+      // https 默认（成人/停用/测试）不得压住后面的有效默认
+      if (canBeDefaultSource(clean)) {
+        if (!validDefault) validDefault = clean;
+      } else {
+        hadInvalidDefault = true;
+      }
+    }
+    out.push(clean);
+  }
+  if (validDefault) validDefault.isDefault = true;
+  else if (hadInvalidDefault) {
+    const pick = out.find((s) => canBeDefaultSource(s));
+    if (pick) pick.isDefault = true;
   }
   return out;
 }

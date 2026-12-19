@@ -572,14 +572,15 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
 // 不触发整源回落，非首条个别缺字段也不回落。两段共享 timeoutMs
 // 预算，list 段最多占 60% 给回落留时间；回落结果按 vod_id/片名合并
 // 补字段，不丢 list 已有条目。
-export async function searchCmsByTitle(api: string, title: string, timeoutMs: number, signal?: any, priority: FetchPriority = "interactive", allowFallback = true, onSlotAcquired?: () => void): Promise<any> {
+export async function searchCmsByTitle(api: string, title: string, timeoutMs: number, signal?: any, priority: FetchPriority = "interactive", allowFallback = true, onSlotAcquired?: (queueWaitMs: number) => void): Promise<any> {
   const base = `${api.replace(/\/+$/, "")}/`;
   const wd = encodeURIComponent(title);
   const t0 = Date.now();
   let queueWaitMs = 0;
   const listMs = Math.max(1, Math.ceil(timeoutMs * 0.6));
-  const d = await fetchJsonViaProxy(`${base}?ac=list&wd=${wd}`, "", "", listMs, signal, priority, (ms) => { queueWaitMs = ms; onSlotAcquired?.(); });
-  const list = Array.isArray(d?.list) ? d.list : [];
+  // L-A：每腿取槽后回调本腿排队等待，调用方记健康耗时时扣除
+  const d = await fetchJsonViaProxy(`${base}?ac=list&wd=${wd}`, "", "", listMs, signal, priority, (ms) => { queueWaitMs = ms; onSlotAcquired?.(ms); });
+  const list = sanitizeCmsList(d?.list);
   const norm = (x: any) => String(x || "").toLowerCase().replace(/[\s·・:：\-—_()（）【】\[\]]/g, "");
   const q = norm(title);
   const relevant = list.filter((v: any) => {
@@ -607,12 +608,12 @@ export async function searchCmsByTitle(api: string, title: string, timeoutMs: nu
   if (remain <= 0) return d;
   let d2: any;
   try {
-    d2 = await fetchJsonViaProxy(`${base}?ac=videolist&wd=${wd}`, "", "", remain, signal, priority);
+    d2 = await fetchJsonViaProxy(`${base}?ac=videolist&wd=${wd}`, "", "", remain, signal, priority, (ms) => onSlotAcquired?.(ms));
   } catch (e) {
     if (signal?.aborted) throw e;
     return d; // 回落失败保留 list 结果，不把已有结果变失败
   }
-  const list2 = Array.isArray(d2?.list) ? d2.list : [];
+  const list2 = sanitizeCmsList(d2?.list);
   if (list2.length === 0) {
     // videolist 也无结果时保留 list 响应（含不支持搜索 msg 供健康记账）
     return String(d?.msg || "").includes("不支持搜索") ? d : (list.length > 0 ? d : d2);
@@ -805,7 +806,15 @@ export function decodeHtmlEntities(text: string): string {
 }
 export const cleanHtmlText = (text: string): string =>
   decodeHtmlEntities(String(text || "").replace(/<[^>]+>/g, "")).replace(/[ \t]+/g, " ").trim();
-export function mapCmsVod(v: any, sourceName: string, sourceApi: string, sourceDetailUrl = ""): any {
+// CMS 列表净化（M3）：只留带有效片名的对象条目，null/字符串/数字/空对象
+// 等畸形条目过滤，净化后为空按空列表落定，绝不让 mapCmsVod 抛错挂死竞速。
+export function sanitizeCmsList(raw: any): any[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((v: any) => !!v && typeof v === "object" && !Array.isArray(v)
+    && typeof v.vod_name === "string" && v.vod_name.trim().length > 0);
+}
+export function mapCmsVod(v0: any, sourceName: string, sourceApi: string, sourceDetailUrl = ""): any {
+  const v = v0 && typeof v0 === "object" ? v0 : {};
   const pic = validPosterUrl(v.vod_pic, sourceApi || sourceDetailUrl);
   const desc = typeof v.vod_blurb === "string" ? cleanHtmlText(v.vod_blurb) : "";
   // videolist 响应带 vod_play_url 时直接解析集数/地址（与详情 enrich 一致），详情打开即显示真实集数
@@ -977,12 +986,96 @@ export function hashLockPassword(value: string): string {
 
 // 测试源识别：名字带「测试/test」的源通常只有几部演示数据，不该被当作浏览取数源
 export function isTestSource(s: VideoSource): boolean {
-  return /测试|test/i.test(s.name || "");
+  return /测试|test/i.test(s?.name || "");
 }
 
-// 浏览取数排序：默认源 > 第一个启用的常规源（跳过测试源）> 第一个启用源
+// https 绝对地址判定（CR-20261219）：仅 https 且有 host 为 true；
+// http 源会被 Android 明文策略拦截，永不为默认源。
+export function isHttpsApi(api: any): boolean {
+  if (typeof api !== "string") return false;
+  const u = api.trim();
+  if (!u) return false;
+  try {
+    const parsed = new URL(u);
+    return parsed.protocol === "https:" && !!parsed.hostname;
+  } catch {
+    return false;
+  }
+}
+
+// 可为默认源：启用 + https + 非成人 + 非测试源（自动/诊断/导入采纳共用口径）
+export function canBeDefaultSource(s: any): boolean {
+  return !!s && typeof s === "object" && s.enabled !== false && !s.isAdult && !isTestSource(s) && isHttpsApi(s.api);
+}
+
+// 诊断选默认（CR-20261219 v2）：只选启用 https 非成人非测试、至少一腿
+// 成功的最快源，耗时取成功腿 min(直连,代理)，失败/超时/abort 腿不计；
+// 现默认有效且在迟滞内（耗时 ≤ 最快×1.5 或差 <500ms）不换，返回 null；
+// 无可用源不换。条目 id 不在源列表中跳过（无法判成人/测试）。
+export function pickDiagnosticDefault(entries: any[], sources: VideoSource[]): string | null {
+  if (!Array.isArray(entries) || !Array.isArray(sources)) return null;
+  const byId = new Map<string, VideoSource>();
+  sources.forEach((s) => {
+    if (s && typeof s.id === "string" && !byId.has(s.id)) byId.set(s.id, s);
+  });
+  const legMs = (leg: any): number | null =>
+    leg && leg.status === "ok" && typeof leg.ms === "number" && Number.isFinite(leg.ms) && leg.ms >= 0 ? leg.ms : null;
+  const candidates: Array<{ id: string; ms: number; isDefault: boolean }> = [];
+  for (const e of entries) {
+    if (!e || typeof e.id !== "string" || e.enabled === false) continue;
+    const src = byId.get(e.id);
+    if (!src || !canBeDefaultSource(src)) continue;
+    const legs = [legMs(e.direct), legMs(e.proxy)].filter((x): x is number => x !== null);
+    if (legs.length === 0) continue;
+    candidates.push({ id: e.id, ms: Math.min(...legs), isDefault: e.isDefault === true });
+  }
+  if (candidates.length === 0) return null;
+  // 并列最快取条目靠前者（确定性）
+  let fastest = candidates[0];
+  for (const c of candidates) if (c.ms < fastest.ms) fastest = c;
+  const current = candidates.find((c) => c.isDefault);
+  if (current) {
+    if (current.id === fastest.id) return null;
+    if (current.ms <= fastest.ms * 1.5 || current.ms - fastest.ms < 500) return null;
+  }
+  return fastest.id;
+}
+
+// 默认源归一/补位（导入、停用/删除默认后共用）：已有有效默认只清其余
+// flag；无有效默认时清无效 flag 并补首个可为默认的源。normalizeInvalid
+// 为 false 时保留既有无效默认（成人/测试等手动选择不被无关导入静默改掉），
+// 仅无任何默认时补位。原地改 list 条目，返回是否改动。
+export function ensureDefaultSource(list: VideoSource[], normalizeInvalid = true): boolean {
+  if (!Array.isArray(list) || list.length === 0) return false;
+  const valid = list.find((s) => s.isDefault && canBeDefaultSource(s));
+  if (valid) {
+    let changed = false;
+    list.forEach((s) => {
+      if (s !== valid && s.isDefault) { s.isDefault = false; changed = true; }
+    });
+    return changed;
+  }
+  const claimed = list.some((s) => s.isDefault);
+  if (claimed && !normalizeInvalid) return false;
+  let changed = false;
+  list.forEach((s) => {
+    if (s.isDefault) { s.isDefault = false; changed = true; }
+  });
+  const pick = list.find((s) => canBeDefaultSource(s));
+  if (pick) { pick.isDefault = true; changed = true; }
+  return changed;
+}
+
+// 浏览取数排序（CR-20261219）：有效 https 默认 > https 常规 > https 测试
+// > http；无效默认（成人/停用 https、http）降级不优先，http 默认排最后，
+// 源不丢弃；同档保原序（稳定排序），不改入参。
 export function orderSourcesForData(pool: VideoSource[]): VideoSource[] {
-  const rank = (s: VideoSource) => (s.isDefault ? 0 : isTestSource(s) ? 2 : 1);
+  const rank = (s: VideoSource) => {
+    if (!isHttpsApi(s.api)) return s.isDefault ? 5 : 4;
+    if (s.isDefault && canBeDefaultSource(s)) return 0;
+    if (!isTestSource(s)) return s.isDefault ? 2 : 1;
+    return 3;
+  };
   return [...pool].sort((a, b) => rank(a) - rank(b));
 }
 
@@ -1003,6 +1096,8 @@ export type SourceLatestResult = {
   source: VideoSource | null;
   fellBack: boolean;
   failures: SourceFailure[];
+  // 胜出源 videolist 段耗时（全失败为整轮耗时），供 App 记健康账 lastMs
+  elapsedMs: number;
 };
 
 // 逐源失败原因分类：abort/超时、HTTP 状态、空列表、其余连接失败
@@ -1014,8 +1109,61 @@ export function sourceFailureReason(e: any): string {
   return "连接失败";
 }
 
-// 最新上映：多源竞速首成功（并发 4）；默认源 1.2 秒优先窗口防快源抢占全局数据源，
-// 测试源有常规源时不参与竞速；videolist 非空即胜出不等 ac=list；胜出 abort 其余。
+// 分类表净化：只保留 type_id/type_name 有效元素，坏元素丢弃、type_id 去重
+export function sanitizeCmsClasses(raw: any): any[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  return raw.filter((c: any) => {
+    if (!c || typeof c !== "object") return false;
+    const id = String(c.type_id ?? "").trim();
+    const name = typeof c.type_name === "string" ? c.type_name.trim() : "";
+    if (!id || id === "0" || !name || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+export const CMS_CLASSES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+export const CMS_CLASSES_CACHE_MAX = 12;
+export type CmsClassesCacheEntry = { classes: any[]; savedAt: number };
+// 缓存条目兼容旧格式（api -> 数组，无时间戳视为过期）；过期/无效返回空表
+export function freshCachedClasses(entry: any): any[] {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
+  // L-E：savedAt 在未来（时钟回拨/手改）视为无效，防负 age 永不过期
+  const age = typeof entry.savedAt === "number" ? Date.now() - entry.savedAt : NaN;
+  if (!Number.isFinite(age) || age < 0 || age > CMS_CLASSES_CACHE_TTL_MS) return [];
+  return sanitizeCmsClasses(entry.classes);
+}
+// 分类表多源缓存合并（v3）：按 api 合并保留多条，上限 12 按 savedAt 淘汰
+// 最旧；纯函数不改 prev；classes 净化后为空不写入不淘汰。只按本源 api
+// 使用，不跨源套用（调用方以 cand.api 查表）。
+export function mergeCmsClassesCache(
+  prev: Record<string, CmsClassesCacheEntry> | null | undefined,
+  api: string,
+  classes: any[],
+  now: number,
+): Record<string, CmsClassesCacheEntry> {
+  const base: Record<string, CmsClassesCacheEntry> =
+    prev && typeof prev === "object" && !Array.isArray(prev) ? prev : {};
+  const valid = sanitizeCmsClasses(classes);
+  if (!api || valid.length === 0) return { ...base };
+  const out: Record<string, CmsClassesCacheEntry> = { ...base, [api]: { classes: valid, savedAt: now } };
+  const keys = Object.keys(out);
+  if (keys.length > CMS_CLASSES_CACHE_MAX) {
+    keys
+      .sort((a, b) => (out[a]?.savedAt || 0) - (out[b]?.savedAt || 0))
+      .slice(0, keys.length - CMS_CLASSES_CACHE_MAX)
+      .forEach((k) => delete out[k]);
+  }
+  return out;
+}
+
+// 最新上映=启动测速竞速（v3，并发 4）：去默认源 1.2 秒优先窗口，最快
+// 非空源立即胜出成为 active 数据源；默认源经 orderSourcesForData 排竞速
+// 首位进首波并发，快源空/失败时默认及其余源兜底，全失败落失败态+逐源
+// 清单。胜出不改用户默认 flag。测试源有常规源时不参与竞速；videolist
+// 净化后非空即胜出不等 ac=list，净化后空不胜出继续等 ac=list/其余源；
+// 胜出 abort 其余，迟到不覆盖。elapsedMs=胜出源 videolist 段耗时
+// （ac=list 列表回落胜出时为该源总耗时），全失败为整轮耗时。
 export async function fetchSourceLatest(
   videoSources: VideoSource[],
   adultFilter: boolean,
@@ -1025,73 +1173,62 @@ export async function fetchSourceLatest(
   const nonTest = pool0.filter((x) => !isTestSource(x));
   const ordered = orderSourcesForData(nonTest.length > 0 ? nonTest : pool0);
   const failures: SourceFailure[] = [];
-  if (ordered.length === 0) return { items: [], classes: [], source: null, fellBack: false, failures };
+  if (ordered.length === 0) return { items: [], classes: [], source: null, fellBack: false, failures, elapsedMs: 0 };
+  const raceT0 = Date.now();
   return new Promise<SourceLatestResult>((resolve) => {
     let done = false;
     let settled = 0;
     let cursor = 0;
-    let defaultSettled = ordered[0].isDefault ? false : true;
-    let pendingWinner: SourceLatestResult | null = null;
-    let graceTimer: any = null;
     const ctrls = new Set<AbortController>();
     const finish = (r: SourceLatestResult) => {
       if (done) return;
       done = true;
-      if (graceTimer) clearTimeout(graceTimer);
       ctrls.forEach((c) => { try { c.abort(); } catch {} });
       failures.sort((a, b) => a.idx - b.idx);
       resolve({ ...r, failures });
-    };
-    const win = (r: SourceLatestResult, idx: number) => {
-      if (done) return;
-      if (idx > 0 && !defaultSettled && !pendingWinner) {
-        pendingWinner = r;
-        graceTimer = setTimeout(() => { if (pendingWinner) finish(pendingWinner); }, 1200);
-        return;
-      }
-      finish(r);
     };
     const worker = async () => {
       while (cursor < ordered.length && !done) {
         const idx = cursor++;
         const src = ordered[idx];
+        const attemptT0 = Date.now();
         const base = `${src.api.replace(/\/+$/, "")}/`;
         const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
         if (ctrl) ctrls.add(ctrl);
         let dv: any = null, dl: any = null, errV: any = null, errL: any = null;
-        const pV = fetchJsonViaProxy(`${base}?ac=videolist`, "", "", TIMEOUT_LIST, ctrl?.signal, "background").then((d) => { dv = d; }).catch((e) => { errV = e; });
-        const pL = fetchJsonViaProxy(`${base}?ac=list`, "", "", TIMEOUT_LIST, ctrl?.signal, "background").then((d) => { dl = d; }).catch((e) => { errL = e; });
+        // L-A：elapsedMs 记健康账须扣除全局槽排队等待，只算实际网络耗时
+        let queueWaitV = 0, queueWaitL = 0;
+        const pV = fetchJsonViaProxy(`${base}?ac=videolist`, "", "", TIMEOUT_LIST, ctrl?.signal, "background", (ms) => { queueWaitV = ms; }).then((d) => { dv = d; }).catch((e) => { errV = e; });
+        const pL = fetchJsonViaProxy(`${base}?ac=list`, "", "", TIMEOUT_LIST, ctrl?.signal, "background", (ms) => { queueWaitL = ms; }).then((d) => { dl = d; }).catch((e) => { errL = e; });
         await pV;
-        const listV0 = Array.isArray(dv?.list) ? dv.list : [];
-        if (listV0.length === 0) await pL; // videolist 非空即胜出，分类表不等
+        const videolistMs = Math.max(0, Date.now() - attemptT0 - queueWaitV);
+        const listV = sanitizeCmsList(dv?.list);
+        // videolist 净化后非空即胜出，分类表不等（dl 已回则带上，未回为空
+        // 由 App 用缓存表/分类页补取）；畸形全坏按空继续等 ac=list 落定
+        if (listV.length === 0) await pL;
         if (ctrl) ctrls.delete(ctrl);
         settled += 1;
-        if (idx === 0) {
-          defaultSettled = true;
-          if (pendingWinner && listV0.length === 0 && !(Array.isArray(dl?.list) && dl.list.length > 0)) {
-            finish(pendingWinner);
-            return;
-          }
-        }
         if (done) return;
-        const listL = Array.isArray(dl?.list) ? dl.list : [];
-        const list = listV0.length > 0 ? listV0 : listL;
+        const list = listV.length > 0 ? listV : sanitizeCmsList(dl?.list);
         if (list.length > 0) {
-          win({
+          finish({
             items: list.slice(0, 12).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")),
             classes: Array.isArray(dl?.class) ? dl.class : [],
             source: src,
             fellBack: idx > 0,
             failures,
-          }, idx);
+            // 双腿并行排队重叠，扣较大一腿等待，不重复扣
+            elapsedMs: listV.length > 0 ? videolistMs : Math.max(0, Date.now() - attemptT0 - Math.max(queueWaitV, queueWaitL)),
+          });
           return;
         }
         const err = errV || errL;
         const reason = err ? sourceFailureReason(err) : "暂无数据";
         const code = !err ? "empty" : reason === "超时" ? "timeout" : reason.startsWith("HTTP") ? "http" : "conn";
         failures.push({ id: src.id, name: src.name, api: src.api, reason, code: code as any, httpStatus: code === "http" ? Number(reason.replace(/\D/g, "")) : undefined, idx });
-        if (settled >= ordered.length && !pendingWinner) finish({ items: [], classes: [], source: null, fellBack: false, failures });
-        else if (settled >= ordered.length && pendingWinner) finish(pendingWinner);
+        if (settled >= ordered.length) {
+          finish({ items: [], classes: [], source: null, fellBack: false, failures, elapsedMs: Date.now() - raceT0 });
+        }
       }
     };
     const n = Math.min(4, ordered.length);

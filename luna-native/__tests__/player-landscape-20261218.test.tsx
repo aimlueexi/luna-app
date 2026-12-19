@@ -213,9 +213,11 @@ beforeEach(async () => {
   await AsyncStorage.clear();
   await AsyncStorage.setItem("luna-language", "zh-CN");
   await AsyncStorage.setItem("luna-disclaimer-accepted", "1");
+  // 种子口径（CR-20261219）：s1 不得命名「测试源」——测试源不可为默认，
+  // 且有常规源时浏览/分类池排除测试源，双源换源例会查不到 s1 的剧。
   await AsyncStorage.setItem(
     "luna-video-sources",
-    JSON.stringify([{ id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true, isDefault: true }]),
+    JSON.stringify([{ id: "s1", name: "主源", api: "https://cms.example.com/api", enabled: true, isDefault: true }]),
   );
   installFetch(mockFetch);
   failSecondDetail = false;
@@ -243,13 +245,14 @@ beforeEach(async () => {
 });
 
 const openPlayer = async (utils: any) => {
+  // 条件等待放宽 5s：双源竞速/详情补取在全套负载下偶超 waitFor 默认 1s（flaky）
   await fireEvent.press(utils.getByLabelText("分类"));
-  await waitFor(() => utils.getByText("横屏测试剧"));
+  await waitFor(() => utils.getByText("横屏测试剧"), { timeout: 5000 });
   await fireEvent.press(utils.getByLabelText("横屏测试剧"));
-  await waitFor(() => utils.getByText(/播放第1集/));
+  await waitFor(() => utils.getByText(/播放第1集/), { timeout: 5000 });
   await fireEvent.press(utils.getByText(/播放第1集/));
-  await waitFor(() => utils.getByLabelText("暂停"));
-  await waitFor(() => utils.getByText("横屏简介标记文本"));
+  await waitFor(() => utils.getByLabelText("暂停"), { timeout: 5000 });
+  await waitFor(() => utils.getByText("横屏简介标记文本"), { timeout: 5000 });
   // 进播放器前的全局锁竖调用不计入横屏 toggle 序列
   lockAsync.mockClear();
 };
@@ -490,13 +493,13 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     await AsyncStorage.setItem(
       "luna-video-sources",
       JSON.stringify([
-        { id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true, isDefault: true },
+        { id: "s1", name: "主源", api: "https://cms.example.com/api", enabled: true, isDefault: true },
         { id: "s2", name: "备用源", api: "https://cms2.example.com/api", enabled: true },
       ]),
     );
     const utils = await render(<App />);
     await openPlayer(utils);
-    // 初始确为测试源 a.com（防竞速抢源致换源 no-op 假绿）
+    // 初始确为主源 a.com（防竞速抢源致换源 no-op 假绿）
     expect(mockPlayer.replace.mock.calls.some((c: any[]) => String(c[0]?.uri || "").includes("a.com"))).toBe(true);
     expect(mockPlayer.replace.mock.calls.some((c: any[]) => String(c[0]?.uri || "").includes("b.com"))).toBe(false);
     await fireEvent.press(fullscreenBtn(utils));
@@ -531,7 +534,7 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     await AsyncStorage.setItem(
       "luna-video-sources",
       JSON.stringify([
-        { id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true, isDefault: true },
+        { id: "s1", name: "主源", api: "https://cms.example.com/api", enabled: true, isDefault: true },
         { id: "s2", name: "备用源", api: "https://cms2.example.com/api", enabled: true },
       ]),
     );

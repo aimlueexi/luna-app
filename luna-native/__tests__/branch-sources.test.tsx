@@ -692,7 +692,7 @@ describe("applyImportedConfig 设置映射变体", () => {
     expect(hist[0].watchedAt).toBe(1000); // 更旧的不覆盖
     expect(hist[1].title).toBe("新历史");
 
-    // ensureDefault：只有测试源+成人源启用 → 退而选成人源；全禁用 → 不选
+    // ensureDefault（CR-20261219）：只有测试源+成人源启用 → 跳过两者不补默认；全禁用 → 不选
     const ctx2 = makeCtx();
     applyImportedConfig(ctx2, {
       sources: [
@@ -701,7 +701,18 @@ describe("applyImportedConfig 设置映射变体", () => {
       ],
     });
     const v2 = (ctx2.setVideoSources as any).mock.calls[0][0];
-    expect(v2.find((s: any) => s.isDefault)?.name).toBe("成人源");
+    expect(v2.find((s: any) => s.isDefault)).toBeUndefined();
+    // 等价覆盖：混入 https 常规源时补位选常规源（补位逻辑仍活，非一律不选）
+    const ctx2b = makeCtx();
+    applyImportedConfig(ctx2b, {
+      sources: [
+        { name: "CF测试源", api: "https://test.com/api", enabled: true },
+        { name: "成人源", api: "https://adult.com/api", enabled: true, isAdult: true },
+        { name: "常规源", api: "https://normal.com/api", enabled: true },
+      ],
+    });
+    const v2b = (ctx2b.setVideoSources as any).mock.calls[0][0];
+    expect(v2b.find((s: any) => s.isDefault)?.name).toBe("常规源");
     const ctx3 = makeCtx();
     applyImportedConfig(ctx3, { sources: [{ name: "禁用源", api: "https://off.com/api", enabled: false }] });
     const v3 = (ctx3.setVideoSources as any).mock.calls[0][0];

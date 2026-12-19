@@ -2,7 +2,7 @@
 // 导入三路（选文件自动导入 / URL / 粘贴）兼容 Luna v2 / TVBox / 外部配置三种格式；
 // accessPasswordHash/Salt 绝不导入。导出 v2 JSON 用系统分享。分类清除与恢复出厂走校验门。
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Pressable, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
@@ -11,10 +11,12 @@ import * as Clipboard from "expo-clipboard";
 import {
   DEFAULT_DOUBAN_MOVIE_TAGS,
   DEFAULT_DOUBAN_TV_TAGS,
+  canBeDefaultSource,
+  ensureDefaultSource,
   extractTvboxSources,
   extractVideoSources,
   fetchWithTimeout,
-  isTestSource,
+  isHttpsApi,
   resolveWatchlistItems,
   mapImportedVideo,
   normalizeQuality,
@@ -43,18 +45,10 @@ const normWatchId = (raw: any): string => {
   return /^\d+$/.test(s) ? `cms-${s}` : s;
 };
 
-// 导入后若没有任何默认源，自动把第一个启用的常规源（跳过测试源/成人源）设为默认，
-// 避免浏览取数落到只有几部演示数据的测试源上。返回是否改动。
-const ensureDefaultSource = (list: VideoSource[]): boolean => {
-  if (list.length === 0 || list.some((s) => s.isDefault)) return false;
-  const pick =
-    list.find((s) => s.enabled && !s.isAdult && !isTestSource(s)) ||
-    list.find((s) => s.enabled && !isTestSource(s)) ||
-    list.find((s) => s.enabled);
-  if (!pick) return false;
-  pick.isDefault = true;
-  return true;
-};
+// 导入默认源口径（CR-20261219 v2，ensureDefaultSource 在 data.ts）：
+// 已有有效默认（启用 https 非成人非测试）不被导入 isDefault 覆盖，导入源
+// 降为非默认保留；无有效默认才采纳导入的 https 默认（http/成人/停用/测试
+// 不采纳），仍无有效默认时补首个可为默认的 https 源。代理一律不导入（见下）。
 
 // ---- 导出 v2 ----
 
@@ -208,25 +202,57 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
 
   // 视频源/直播源合并累加器：多段合并（Luna/外部配置段 + TVBox 段）共用同一数组，最后统一落盘，
   // 避免后一段用旧 state 重建数组覆盖前一段的结果
-  const mergedVideo: VideoSource[] = [...ctx.videoSources];
+  // 条目克隆：合并/默认归一只改副本，不原地改 ctx 现有源对象
+  const mergedVideo: VideoSource[] = ctx.videoSources.map((s) => ({ ...s }));
   const knownVideo = new Set(ctx.videoSources.map((s) => normalizeUrlKey(s.api)));
   let videoChanged = false;
+  // 导入默认保护：以导入前现有有效默认为准；导入带 isDefault 只在无有效
+  // 现有默认且导入源可为默认时采纳（首个采纳者胜），其余降为非默认保留。
+  const hadValidDefault = mergedVideo.some((s) => s.isDefault && canBeDefaultSource(s));
+  let importedClaimedDefault = false;
+  let adoptedImportedDefault = false;
+  const addImportedVideo = (it: any) => {
+    const existing = mergedVideo.find((s) => normalizeUrlKey(s.api) === normalizeUrlKey(it.api));
+    if (existing) {
+      if (it.isDefault) {
+        importedClaimedDefault = true;
+        // 重复源带默认标记：无有效现有默认时采纳到已有同址源上
+        if (!hadValidDefault && !adoptedImportedDefault && canBeDefaultSource(existing)) {
+          mergedVideo.forEach((m) => (m.isDefault = false));
+          existing.isDefault = true;
+          adoptedImportedDefault = true;
+          videoChanged = true;
+        }
+      }
+      return;
+    }
+    knownVideo.add(normalizeUrlKey(it.api));
+    const candidate: VideoSource = { id: newId("video"), name: it.name, api: it.api, enabled: it.enabled, isDefault: false, isAdult: it.isAdult, detailUrl: it.detailUrl };
+    if (it.isDefault) {
+      importedClaimedDefault = true;
+      if (!hadValidDefault && !adoptedImportedDefault && canBeDefaultSource(candidate)) {
+        mergedVideo.forEach((m) => (m.isDefault = false));
+        candidate.isDefault = true;
+        adoptedImportedDefault = true;
+      }
+    }
+    mergedVideo.push(candidate);
+    videoChanged = true;
+    counts.video += 1;
+  };
+  // 收尾归一：导入带默认标记或存量 http 默认时清无效 flag 并补 https 默认；
+  // 无关导入不静默改既有成人/测试等手动默认（normalizeInvalid=false）
+  const finalizeVideoDefault = () => {
+    const normalizeInvalid = importedClaimedDefault || mergedVideo.some((s) => s.isDefault && !isHttpsApi(s.api));
+    if (ensureDefaultSource(mergedVideo, normalizeInvalid)) videoChanged = true;
+  };
   const mergedLive = [...ctx.liveSources];
   const knownLive = new Set(ctx.liveSources.map((s) => normalizeUrlKey(s.m3u)));
   let liveChanged = false;
 
-  // 视频源合并（按 api 去重，默认源互斥：新默认清旧默认且生效，末个胜出）
+  // 视频源合并（按 api 去重；默认口径见 addImportedVideo，不静默改现有默认）
   const found = extractVideoSources(parsed);
-  if (found.length > 0) {
-    found.forEach((it) => {
-      if (knownVideo.has(normalizeUrlKey(it.api))) return;
-      knownVideo.add(normalizeUrlKey(it.api));
-      if (it.isDefault) mergedVideo.forEach((m) => (m.isDefault = false));
-      mergedVideo.push({ id: newId("video"), name: it.name, api: it.api, enabled: it.enabled, isDefault: !!it.isDefault, isAdult: it.isAdult, detailUrl: it.detailUrl });
-      videoChanged = true;
-      counts.video += 1;
-    });
-  }
+  if (found.length > 0) found.forEach(addImportedVideo);
 
   // live.sources 里的直播源（外部配置与 Luna 新导出同形：带 m3u/url 的项；旧 Luna 导出
   // 把视频源误写在这里，那些项没有 m3u/url，会被自然跳过，视频源由 extractVideoSources 收）
@@ -361,14 +387,7 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
   // TVBox 形状（sites/lives）：并入同一累加器，不覆盖前段合并结果；字段完整带入
   const tvbox = extractTvboxSources(parsed);
   if (tvbox.video.length > 0 || tvbox.live.length > 0) {
-    tvbox.video.forEach((it: any) => {
-      if (knownVideo.has(normalizeUrlKey(it.api))) return;
-      knownVideo.add(normalizeUrlKey(it.api));
-      if (it.isDefault) mergedVideo.forEach((m) => (m.isDefault = false));
-      mergedVideo.push({ id: newId("video"), name: it.name, api: it.api, enabled: it.enabled, isDefault: !!it.isDefault, isAdult: it.isAdult, detailUrl: it.detailUrl });
-      videoChanged = true;
-      counts.video += 1;
-    });
+    tvbox.video.forEach((it: any) => addImportedVideo(it));
     tvbox.live.forEach((it) => {
       if (knownLive.has(normalizeUrlKey(it.m3u))) return;
       knownLive.add(normalizeUrlKey(it.m3u));
@@ -376,13 +395,13 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
       liveChanged = true;
       counts.live += 1;
     });
-    if (ensureDefaultSource(mergedVideo)) videoChanged = true;
+    finalizeVideoDefault();
     if (videoChanged) ctx.setVideoSources(mergedVideo);
     if (liveChanged) ctx.setLiveSources(mergedLive);
     return { ok: true, ...counts };
   }
 
-  if (ensureDefaultSource(mergedVideo)) videoChanged = true;
+  finalizeVideoDefault();
   if (videoChanged) ctx.setVideoSources(mergedVideo);
   if (liveChanged) ctx.setLiveSources(mergedLive);
 
@@ -402,6 +421,9 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
   const [url, setUrl] = useState("");
   const [clearTarget, setClearTarget] = useState<"watch" | "favorites" | "search" | null>(null);
   const [factoryOpen, setFactoryOpen] = useState(false);
+  // M4 同类：异步导入（URL/选文件）回来时用最新 ctx 合并，防旧快照覆盖
+  const ctxRef = useRef(ctx);
+  ctxRef.current = ctx;
 
   const importFromText = (rawText: string, via = "粘贴") => {
     const raw = rawText.trim();
@@ -411,7 +433,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
     }
     try {
       const parsed = parseImportJson(raw);
-      const r = applyImportedConfig(ctx, parsed);
+      const r = applyImportedConfig(ctxRef.current, parsed);
       if (!r.ok) {
         showToast(t("unknownConfigFormat"), "error");
         return;

@@ -3,7 +3,7 @@
 // 避免「接口测速最快但流已 404」的源被推荐/自动切过去。原生端 fetch 直连。
 
 import { useCallback, useRef, useState } from "react";
-import { fetchJsonViaProxy, mapCmsVod, TIMEOUT_CMS, type VideoSource } from "./data";
+import { fetchJsonViaProxy, mapCmsVod, orderSourcesForData, sanitizeCmsList, TIMEOUT_CMS, type VideoSource } from "./data";
 
 export type ProbeResult = {
   status: "probing" | "ok" | "notfound" | "fail" | "streamfail";
@@ -119,7 +119,9 @@ export function useSourceProbes(videoSources: VideoSource[], adultFilter: boolea
         setProbes((p) => ({ ...p, [id]: result }));
       };
       const pool = videoSources.filter((s) => s.enabled && !((adultFilter || hideAdultSource) && s.isAdult));
-      const ordered = [...pool].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
+      // L-F：同 orderSourcesForData 口径（canBeDefaultSource），http/测试/
+      // 成人/停用默认不裸 isDefault 优先抢首波并发槽
+      const ordered = orderSourcesForData(pool);
       ordered.forEach((s) => {
         // 已有结果（含 probing 中）不重复探：报错时 probe() 再调用若重探，
         // 会把已落定的 ok 覆盖回 probing 并以新 ms 重排，最快源判定被竞速翻转
@@ -138,7 +140,7 @@ export function useSourceProbes(videoSources: VideoSource[], adultFilter: boolea
               undefined,
               "background",
             );
-            const list = Array.isArray(d?.list) ? d.list : [];
+            const list = sanitizeCmsList(d?.list);
             const hit = list.find((v: any) => (v.vod_name || "").trim() === title.trim());
             if (!hit) {
               setProbe(s.id, { status: "notfound", ms: Date.now() - t0 });

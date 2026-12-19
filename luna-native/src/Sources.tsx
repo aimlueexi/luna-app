@@ -6,11 +6,15 @@ import { Pressable, Share, StyleSheet, Switch, Text, TextInput, View } from "rea
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
 import {
+  canBeDefaultSource,
+  ensureDefaultSource,
   extractTvboxSources,
   extractVideoSources,
   fetchLiveChannels,
   fetchWithTimeout,
   getGeneralProxyBase,
+  isHttpsApi,
+  pickDiagnosticDefault,
   parseEpgXml,
   proxyFetchUrl,
   parseImportJson,
@@ -207,6 +211,9 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
   // 本实例正在跑的诊断轮次（卸载 abort 用）；已诊断列表签名（变更作废用）
   const diagCtrlRef = useRef<AbortController | null>(null);
   const diagSigRef = useRef<string | null>(null);
+  // 最新源列表（诊断完成选默认时判用户是否已手动改默认/启停，防串账）
+  const videoSourcesRef = useRef(videoSources);
+  videoSourcesRef.current = videoSources;
   // 影响结果对应关系的签名：源 id/名/api。启停/设默认不改变签名，
   // 结果保留；增/删/改名/改地址/导入新增都会改变签名。
   const sourceSig = useMemo(
@@ -279,7 +286,18 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
       showToast(t("apiUrlScheme"));
       return;
     }
+    // http 永不为默认（Android 明文拦截）：新增/编辑设 http 默认拦截不保存
+    if (isDefault && !isHttpsApi(a)) {
+      logFeedback(`操作 视频源 设默认拦截 http源: ${n} ${a}`);
+      showToast(t("httpDefaultBlocked"), "error");
+      return;
+    }
     const du = detailUrl.trim();
+    // L6：编辑源同样查重 api（排除自身），与新增口径一致
+    if (videoSourcesRef.current.some((x) => x.id !== editingId && normalizeUrlKey(x.api) === normalizeUrlKey(a))) {
+      showToast(t("apiAlreadyExists"));
+      return;
+    }
     if (editingId) {
       setVideoSources((prev) =>
         prev.map((s) => {
@@ -290,7 +308,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
       logFeedback(`操作 视频源 编辑修改 保存: ${videoSources.find((x) => x.id === editingId)?.name || ""} -> ${n} ${a}`);
       showToast(t("videoSourceUpdated"));
     } else {
-      if (videoSources.some((s) => normalizeUrlKey(s.api) === normalizeUrlKey(a))) {
+      if (videoSourcesRef.current.some((s) => normalizeUrlKey(s.api) === normalizeUrlKey(a))) {
         showToast(t("apiAlreadyExists"));
         return;
       }
@@ -318,16 +336,43 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
         showToast(t("noVideoRecognized"));
         return;
       }
-      const known = new Set(videoSources.map((s) => s.api));
-      const merged = [...videoSources];
+      // 导入默认保护（CR-20261219 v2，同 DataConfig）：有有效现有默认不被
+      // 导入 isDefault 覆盖；无有效默认才采纳导入 https 默认，否则补 https
+      // 默认（跳停用/成人/测试/http）。条目克隆不原地改现有源对象。
+      // M4：异步导入（URL/选文件）回来时用最新源列表合并，防旧快照
+      // 覆盖等待期间的增删/启停/换默认
+      const merged = videoSourcesRef.current.map((s) => ({ ...s }));
+      const hadValidDefault = merged.some((s) => s.isDefault && canBeDefaultSource(s));
+      let importedClaimedDefault = false;
+      let adoptedImportedDefault = false;
       let added = 0;
       found.forEach((it) => {
-        if (known.has(it.api)) return;
-        known.add(it.api);
-        if (it.isDefault) merged.forEach((m) => (m.isDefault = false));
-        merged.push({ id: newId("video"), name: it.name, api: it.api, enabled: it.enabled, isDefault: it.isDefault, isAdult: it.isAdult, detailUrl: it.detailUrl });
+        const existing = merged.find((s) => normalizeUrlKey(s.api) === normalizeUrlKey(it.api));
+        if (existing) {
+          if (it.isDefault) {
+            importedClaimedDefault = true;
+            if (!hadValidDefault && !adoptedImportedDefault && canBeDefaultSource(existing)) {
+              merged.forEach((m) => (m.isDefault = false));
+              existing.isDefault = true;
+              adoptedImportedDefault = true;
+            }
+          }
+          return;
+        }
+        const candidate: VideoSource = { id: newId("video"), name: it.name, api: it.api, enabled: it.enabled, isDefault: false, isAdult: it.isAdult, detailUrl: it.detailUrl };
+        if (it.isDefault) {
+          importedClaimedDefault = true;
+          if (!hadValidDefault && !adoptedImportedDefault && canBeDefaultSource(candidate)) {
+            merged.forEach((m) => (m.isDefault = false));
+            candidate.isDefault = true;
+            adoptedImportedDefault = true;
+          }
+        }
+        merged.push(candidate);
         added += 1;
       });
+      const normalizeInvalid = importedClaimedDefault || merged.some((s) => s.isDefault && !isHttpsApi(s.api));
+      ensureDefaultSource(merged, normalizeInvalid);
       setVideoSources(merged);
       logFeedback(`操作 视频源 导入${via}: 新增${added}个 共${found.length}个`);
       setImportText("");
@@ -454,6 +499,28 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
           })(),
         ),
       );
+      // 诊断整轮完成选默认（CR-20261219 v2）：未 abort 才选；迟滞内/无可用
+      // 不换不打扰（只记日志）；切换 Toast 明示非静默。用户诊断期间手动
+      // 改过默认、或胜出源已被停用/删除时不串账切换。
+      if (!controller.signal.aborted) {
+        const entries = results.filter((r): r is DiagEntry => r !== null);
+        const pickId = entries.length === targets.length ? pickDiagnosticDefault(entries, targets) : null;
+        if (pickId) {
+          const latest = videoSourcesRef.current;
+          const snapshotDefaultId = targets.find((s) => s.isDefault)?.id ?? null;
+          const latestDefaultId = latest.find((s) => s.isDefault)?.id ?? null;
+          const pick = latest.find((s) => s.id === pickId);
+          if (pick && canBeDefaultSource(pick) && latestDefaultId === snapshotDefaultId) {
+            setVideoSources((prev) => prev.map((x) => ({ ...x, isDefault: x.id === pickId })));
+            logFeedback(`操作 视频源 网络诊断 切换默认源: ${pick.name}`);
+            showToast(tf("diagDefaultSwitched", { v0: pick.name }), "success");
+          } else {
+            logFeedback(`操作 视频源 网络诊断 选默认跳过(列表已变): ${pickId}`);
+          }
+        } else {
+          logFeedback("操作 视频源 网络诊断 选默认不换(迟滞内或无可用源)");
+        }
+      }
     } catch {
       // worker/testDiagLeg 已逐源兜底；此处只保证 finally 恢复状态
     } finally {
@@ -602,6 +669,12 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                   style={styles.iconBtn}
                   accessibilityLabel={t("setAsDefault")}
                   onPress={() => {
+                    // http 永不为默认（Android 明文拦截），星标拦截明示
+                    if (!isHttpsApi(s.api)) {
+                      logFeedback(`操作 视频源 设默认拦截 http源: ${s.name}`);
+                      showToast(t("httpDefaultBlocked"), "error");
+                      return;
+                    }
                     logFeedback(`操作 视频源 设为默认: ${s.name}`);
                     setVideoSources((prev) => prev.map((x) => ({ ...x, isDefault: x.id === s.id })));
                     showToast(t("defaultSet"));
@@ -620,7 +693,15 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                 </Pressable>
                 <Switch
                   value={!!s.enabled}
-                  onValueChange={() => { logFeedback(`操作 视频源 ${!s.enabled ? "启用" : "停用"}启停: ${s.name}=${!s.enabled ? "开" : "关"}`); setVideoSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, enabled: !x.enabled } : x))); }}
+                  onValueChange={() => {
+                    logFeedback(`操作 视频源 ${!s.enabled ? "启用" : "停用"}启停: ${s.name}=${!s.enabled ? "开" : "关"}`);
+                    setVideoSources((prev) => {
+                      const next = prev.map((x) => (x.id === s.id ? { ...x, enabled: !x.enabled } : { ...x }));
+                      // 停用默认源后清 flag 并补 https 默认（跳停用/成人/测试/http）
+                      if (s.enabled && s.isDefault) ensureDefaultSource(next, true);
+                      return next;
+                    });
+                  }}
                   trackColor={{ false: C.switchOff, true: C.purple }}
                   thumbColor={C.onPurple}
                   accessibilityLabel={tf("enableAria", { v0: s.name })}
@@ -688,7 +769,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
           accessibilityLabel={t("confirmDelete")}
           onPress={() => {
             if (diagnosing) return; // M2：诊断期间删除禁用（入口已 disabled，此为旁路兜底）
-            if (deleteTarget) { const idx = videoSources.findIndex((s) => s.id === deleteTarget.id); const removed = deleteTarget; logFeedback(`操作 视频源 删除确认: ${removed.name}`); setVideoSources((prev) => prev.filter((s) => s.id !== removed.id)); showToast(t("videoDeleted"), "info", { label: t("undoAction"), onPress: () => { logFeedback(`操作 视频源 撤销删除 undo: ${removed.name}`); setVideoSources((prev) => restoreAt(prev, removed, idx, (x) => normalizeUrlKey(x.api))); } }); }
+            if (deleteTarget) { const idx = videoSources.findIndex((s) => s.id === deleteTarget.id); const removed = deleteTarget; logFeedback(`操作 视频源 删除确认: ${removed.name}`); setVideoSources((prev) => { const next = prev.filter((s) => s.id !== removed.id).map((x) => ({ ...x })); if (removed.isDefault) ensureDefaultSource(next, true); return next; }); showToast(t("videoDeleted"), "info", { label: t("undoAction"), onPress: () => { logFeedback(`操作 视频源 撤销删除 undo: ${removed.name}`); setVideoSources((prev) => { const restored = restoreAt(prev, removed, idx, (x) => normalizeUrlKey(x.api)); return removed.isDefault ? restored.map((x) => ({ ...x, isDefault: x.id === removed.id })) : restored; }); } }); }
             setDeleteTarget(null);
           }}
         >

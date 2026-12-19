@@ -170,8 +170,11 @@ describe("getDataSource 跳过测试源", () => {
   it("只有测试源时仍取测试源", () => {
     expect(getDataSource([src("cf", "CF测试源")], true, false)?.id).toBe("cf");
   });
-  it("测试源被标默认时尊重默认", () => {
-    expect(getDataSource([src("cf", "CF测试源", { isDefault: true }), src("bf", "暴风资源")], true, false)?.id).toBe("cf");
+  it("测试源被标默认时 https 常规源优先（CR-20261219：测试源不作有效默认）", () => {
+    expect(getDataSource([src("cf", "CF测试源", { isDefault: true }), src("bf", "暴风资源")], true, false)?.id).toBe("bf");
+    // 等价覆盖：无常规源时测试默认仍可取（不丢弃），有效 https 默认仍优先于常规源
+    expect(getDataSource([src("cf", "CF测试源", { isDefault: true })], true, false)?.id).toBe("cf");
+    expect(getDataSource([src("bf", "暴风资源"), src("hy", "虎牙资源", { isDefault: true })], true, false)?.id).toBe("hy");
   });
 });
 
