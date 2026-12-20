@@ -780,7 +780,8 @@ describe("我的页操作日志", () => {
     await press(ui, "深色");
     await fireEvent.changeText(ui.getByLabelText("默认字幕 URL"), "https://x.com/new.vtt");
     await press(ui, "保存");
-    await waitFor(() => ui.getByText("字幕地址已保存"), { timeout: 5000 });
+    // Toast 2.4s 过期：同步断言（原 5s 轮询预算大于 Toast 寿命无意义）
+    ui.getByText("字幕地址已保存");
     await press(ui, "https://x.com/old.vtt");
     expectLogs([
       { label: "连播开关", all: [/播放与外观|设置|开关/, /自动连播/, /开|关|切换|true|false/] },

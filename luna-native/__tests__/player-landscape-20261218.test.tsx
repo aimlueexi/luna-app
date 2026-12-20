@@ -69,6 +69,15 @@ jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
 );
 
+// 等待预算（CR-20261220）：全量 731 条串行负载下渲染/定时器被拉伸，
+// openPlayer 原四段各 5s 已在 CI #34 与本地冷缓存单跑复发超时（标记迟到、
+// 非永不出现），waitFor 默认 ~1s 更不够。统一 10s：依据 low-fix 同链 6s、
+// p0-autoswitch 同链 15s、套件普遍 8s，5s 已被证伪取 10s；换源骨架链
+// 保留 15s（WAIT_LONG）。预算只决定真失败时多久报错，成功即返回不拖慢；
+// 多段链的 it 另给 40000 per-it 上限（换源两条先例）防撞 jest 30s。
+const WAIT = { timeout: 10000 };
+const WAIT_LONG = { timeout: 15000 };
+
 // 方向锁 mock（moduleNameMapper 指向 __mocks__/screen-orientation.js，jest.fn 可断言）
 const lockAsync = (ScreenOrientation as any).lockAsync as jest.Mock<any>;
 const LOCK = (ScreenOrientation as any).OrientationLock;
@@ -147,6 +156,11 @@ const detail2 = {
 };
 // 置 true 时备用源详情取址为空 -> 换源骨架转失败态（beforeEach 复位）
 let failSecondDetail = false;
+// 备用源列表门控（CR-20261220 去竞争）：原 300ms 固定延迟定竞速顺序，
+// 全量负载下抖动可翻序。改 deferred：备用源首页/分类列表挂起，openPlayer
+// 等主源落定进播放器后才放行，顺序由测试控制不靠墙钟（beforeEach 重建）。
+let releaseSecondSourceList: () => void = () => {};
+let secondSourceListGate = new Promise<void>((r) => { releaseSecondSourceList = r; });
 const mockFetch = makeFetchMock(async (u) => {
   if (u.includes("subs.example.com")) {
     return {
@@ -161,11 +175,11 @@ const mockFetch = makeFetchMock(async (u) => {
     if (u.includes("ids=602")) {
       return { ok: true, status: 200, json: async () => ({ list: failSecondDetail ? [] : [detail2] }), text: async () => "" };
     }
-    // 分类/首页列表慢返且不返卡（防竞速抢成初始源、换源变 no-op 假绿；
-    // 空列表即时返回也会抢成当前源致分类空，故延迟让默认源先赢）；
-    // 只有按标题搜索（探活/换源）才即时命中同片
+    // 分类/首页列表挂起门控且不返卡（防竞速抢成初始源、换源变 no-op 假绿；
+    // 空列表即时返回也会抢成当前源致分类空，故等主源落定后由 openPlayer
+    // 放行）；只有按标题搜索（探活/换源）才即时命中同片
     const isSearch = u.includes("wd=");
-    if (!isSearch) await new Promise((r) => setTimeout(r, 300));
+    if (!isSearch) await secondSourceListGate;
     return {
       ok: true, status: 200,
       json: async () => ({ list: isSearch ? [detail2] : [], class: [{ type_id: 2, type_name: "电视剧" }], pagecount: 1 }),
@@ -221,6 +235,7 @@ beforeEach(async () => {
   );
   installFetch(mockFetch);
   failSecondDetail = false;
+  secondSourceListGate = new Promise<void>((r) => { releaseSecondSourceList = r; });
   mockInsets.top = 0;
   mockInsets.left = 0;
   mockInsets.bottom = 0;
@@ -245,14 +260,25 @@ beforeEach(async () => {
 });
 
 const openPlayer = async (utils: any) => {
-  // 条件等待放宽 5s：双源竞速/详情补取在全套负载下偶超 waitFor 默认 1s（flaky）
+  // 去竞争（CR-20261220）：先等挂载竞速落定（首页卡上屏=主源已胜出、
+  // 全局锁竖已发）再点分类，不与挂载期取源/渲染抢跑
+  await waitFor(() => {
+    utils.getByText("横屏测试剧");
+    expect(lockCalls()).toContain(3);
+  }, WAIT);
   await fireEvent.press(utils.getByLabelText("分类"));
-  await waitFor(() => utils.getByText("横屏测试剧"), { timeout: 5000 });
+  await waitFor(() => utils.getByText("横屏测试剧"), WAIT);
   await fireEvent.press(utils.getByLabelText("横屏测试剧"));
-  await waitFor(() => utils.getByText(/播放第1集/), { timeout: 5000 });
+  await waitFor(() => utils.getByText(/播放第1集/), WAIT);
   await fireEvent.press(utils.getByText(/播放第1集/));
-  await waitFor(() => utils.getByLabelText("暂停"), { timeout: 5000 });
-  await waitFor(() => utils.getByText("横屏简介标记文本"), { timeout: 5000 });
+  // 合并等待段：一个 waitFor 同时等落定状态（暂停钮+下方简介标记），
+  // 不再四段串行各烧一份预算、末段等附带文本（#34 超时点）
+  await waitFor(() => {
+    utils.getByLabelText("暂停");
+    utils.getByText("横屏简介标记文本");
+  }, WAIT);
+  // 主源已落定，放行备用源列表（空列表迟到不得抢源）并 flush 落定
+  await act(async () => { releaseSecondSourceList(); });
   // 进播放器前的全局锁竖调用不计入横屏 toggle 序列
   lockAsync.mockClear();
 };
@@ -352,7 +378,7 @@ describe("播放器横屏方案A（页内横屏）", () => {
 
   it("全局锁竖：App 挂载（首页）即 lockAsync(PORTRAIT_UP=3)，不锁横屏", async () => {
     await render(<App />);
-    await waitFor(() => expect(lockCalls()).toContain(3));
+    await waitFor(() => expect(lockCalls()).toContain(3), WAIT);
     expect(lockCalls()).not.toContain(5);
   });
 
@@ -362,7 +388,7 @@ describe("播放器横屏方案A（页内横屏）", () => {
     expectBelowVisible(utils);
     expect(iconCount(utils, "maximize")).toBeGreaterThan(0);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expect(lockCalls()).toContain(5));
+    await waitFor(() => expect(lockCalls()).toContain(5), WAIT);
     // 双向横屏 LANDSCAPE=5，不是单向 LANDSCAPE_LEFT=6 / LANDSCAPE_RIGHT=7
     expect(lockCalls()).not.toContain(6);
     expect(lockCalls()).not.toContain(7);
@@ -372,33 +398,33 @@ describe("播放器横屏方案A（页内横屏）", () => {
     utils.getByLabelText("暂停");
     fullscreenBtn(utils);
     utils.getByLabelText("返回");
-  });
+  }, 40000);
 
   it("横屏沉浸：视频区撑满（flex/height:100% 等效），不再 16/9 定高", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expect(lockCalls()).toContain(5));
+    await waitFor(() => expect(lockCalls()).toContain(5), WAIT);
     const zone = utils.getByTestId("player-video-view").parent;
     expect(zone).not.toBeNull();
     const st = StyleSheet.flatten(zone!.props?.style) || {};
     const immersive = st.flex >= 1 || st.flexGrow >= 1 || st.height === "100%";
     expect(immersive).toBe(true);
-  });
+  }, 40000);
 
   it("再点全屏钮 toggle 退横屏：lock PORTRAIT_UP=3，不走原生 exitFullscreen，下方恢复、图标 maximize", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expectBelowHidden(utils));
+    await waitFor(() => expectBelowHidden(utils), WAIT);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expect(lockCalls()).toEqual([5, 3]));
+    await waitFor(() => expect(lockCalls()).toEqual([5, 3]), WAIT);
     expect(mockExitFullscreen).not.toHaveBeenCalled();
     expect(mockEnterFullscreen).not.toHaveBeenCalled();
     expectBelowVisible(utils);
     expect(iconCount(utils, "maximize")).toBeGreaterThan(0);
     expect(iconCount(utils, "minimize")).toBe(0);
-  });
+  }, 40000);
 
   it("反复 toggle 三次方向锁序列 LANDSCAPE→PORTRAIT_UP→LANDSCAPE 不卡死", async () => {
     const utils = await render(<App />);
@@ -406,73 +432,73 @@ describe("播放器横屏方案A（页内横屏）", () => {
     await fireEvent.press(fullscreenBtn(utils));
     await fireEvent.press(fullscreenBtn(utils));
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expect(lockCalls()).toEqual([5, 3, 5]));
+    await waitFor(() => expect(lockCalls()).toEqual([5, 3, 5]), WAIT);
     expectBelowHidden(utils);
-  });
+  }, 40000);
 
   it("横屏中硬件返回先退横屏不关播放器，第二次返回才关", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expectBelowHidden(utils));
+    await waitFor(() => expectBelowHidden(utils), WAIT);
     expect(await pressBack()).toBe(true);
-    await waitFor(() => expect(lockCalls()).toEqual([5, 3]));
+    await waitFor(() => expect(lockCalls()).toEqual([5, 3]), WAIT);
     // 仍在播放器、下方恢复
     utils.getByLabelText("暂停");
     fullscreenBtn(utils);
     expectBelowVisible(utils);
     expect(await pressBack()).toBe(true);
-    await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull());
-  });
+    await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull(), WAIT);
+  }, 40000);
 
   it("横屏中顶栏返回钮先退横屏不关播放器，第二次返回才关", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expectBelowHidden(utils));
+    await waitFor(() => expectBelowHidden(utils), WAIT);
     await fireEvent.press(utils.getByLabelText("返回"));
-    await waitFor(() => expect(lockCalls()).toEqual([5, 3]));
+    await waitFor(() => expect(lockCalls()).toEqual([5, 3]), WAIT);
     utils.getByLabelText("暂停");
     expectBelowVisible(utils);
     await fireEvent.press(utils.getByLabelText("返回"));
-    await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull());
-  });
+    await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull(), WAIT);
+  }, 40000);
 
   it("竖屏硬件返回直接关播放器（包B L07：从未横屏不发多余锁竖）", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     expect(await pressBack()).toBe(true);
-    await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull());
+    await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull(), WAIT);
     expect(lockCalls()).toEqual([]);
-  });
+  }, 40000);
 
   it("横屏中开选集抽屉，硬件返回先关抽屉不退横屏，再返回才退横屏", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expectBelowHidden(utils));
+    await waitFor(() => expectBelowHidden(utils), WAIT);
     await fireEvent.press(utils.getByLabelText("选集"));
-    await waitFor(() => utils.getByText("选集"));
+    await waitFor(() => utils.getByText("选集"), WAIT);
     expect(await pressBack()).toBe(true);
     // 抽屉已关（标题消失）、仍横屏（下方仍隐藏、未 lock 竖屏）
-    await waitFor(() => expect(utils.queryByText("选集")).toBeNull());
+    await waitFor(() => expect(utils.queryByText("选集")).toBeNull(), WAIT);
     expectBelowHidden(utils);
     expect(lockCalls()).toEqual([5]);
     expect(await pressBack()).toBe(true);
-    await waitFor(() => expect(lockCalls()).toEqual([5, 3]));
+    await waitFor(() => expect(lockCalls()).toEqual([5, 3]), WAIT);
     expectBelowVisible(utils);
-  });
+  }, 40000);
 
   it("横屏中播放器卸载恢复 PORTRAIT_UP，不残留全局横屏", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expect(lockCalls()).toEqual([5]));
+    await waitFor(() => expect(lockCalls()).toEqual([5]), WAIT);
     await act(async () => {
       utils.unmount();
     });
     expect(lockCalls()).toEqual([5, 3]);
-  });
+  }, 40000);
 
   it("异常场景：lockAsync 拒绝时点全屏不崩溃、控制行仍可达", async () => {
     const utils = await render(<App />);
@@ -481,11 +507,11 @@ describe("播放器横屏方案A（页内横屏）", () => {
       throw new Error("orientation lock denied");
     });
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expect(lockCalls()).toContain(5));
+    await waitFor(() => expect(lockCalls()).toContain(5), WAIT);
     utils.getByLabelText("暂停");
     fullscreenBtn(utils);
     expect(mockEnterFullscreen).not.toHaveBeenCalled();
-  });
+  }, 40000);
 });
 
 describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安全区/状态栏/抽屉方向/字幕）", () => {
@@ -503,31 +529,31 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     expect(mockPlayer.replace.mock.calls.some((c: any[]) => String(c[0]?.uri || "").includes("a.com"))).toBe(true);
     expect(mockPlayer.replace.mock.calls.some((c: any[]) => String(c[0]?.uri || "").includes("b.com"))).toBe(false);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expectBelowHidden(utils));
+    await waitFor(() => expectBelowHidden(utils), WAIT);
     // 横屏中开资源抽屉选备用源：骨架取址后以新源重开同一集
     await fireEvent.press(utils.getByLabelText("资源"));
-    await waitFor(() => utils.getByText("资源与测速"));
+    await waitFor(() => utils.getByText("资源与测速"), WAIT);
     await fireEvent.press(utils.getByLabelText("备用源"));
     await waitFor(
       () =>
         expect(
           mockPlayer.replace.mock.calls.some((c: any[]) => String(c[0]?.uri || "").includes("b.com")),
         ).toBe(true),
-      { timeout: 15000 },
+      WAIT_LONG,
     );
-    await waitFor(() => expect(utils.queryByTestId("player-skeleton")).toBeNull());
+    await waitFor(() => expect(utils.queryByTestId("player-skeleton")).toBeNull(), WAIT);
     // 换源完成仍横屏：下方仍隐藏、未 lock 竖屏、控制行在
     expectBelowHidden(utils);
     expect(lockCalls()).toEqual([5]);
     utils.getByLabelText("暂停");
     // 硬件返回先退横屏（不得被换源后重注册的 App 层返回抢先关播放器）
     expect(await pressBack()).toBe(true);
-    await waitFor(() => expect(lockCalls()).toEqual([5, 3]));
+    await waitFor(() => expect(lockCalls()).toEqual([5, 3]), WAIT);
     utils.getByLabelText("暂停");
     fullscreenBtn(utils);
     expectBelowVisible(utils);
     expect(await pressBack()).toBe(true);
-    await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull());
+    await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull(), WAIT);
   }, 40000);
 
   it("横屏换源失败骨架返回回播放器仍横屏，再返回先退横屏不关播放器", async () => {
@@ -543,38 +569,38 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     expect(mockPlayer.replace.mock.calls.some((c: any[]) => String(c[0]?.uri || "").includes("a.com"))).toBe(true);
     expect(mockPlayer.replace.mock.calls.some((c: any[]) => String(c[0]?.uri || "").includes("b.com"))).toBe(false);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expectBelowHidden(utils));
+    await waitFor(() => expectBelowHidden(utils), WAIT);
     failSecondDetail = true;
     await fireEvent.press(utils.getByLabelText("资源"));
-    await waitFor(() => utils.getByText("资源与测速"));
+    await waitFor(() => utils.getByText("资源与测速"), WAIT);
     await fireEvent.press(utils.getByLabelText("备用源"));
     // 骨架失败态出现（重试钮为证），硬件返回先关骨架回播放器
-    await waitFor(() => utils.getByTestId("player-skeleton"), { timeout: 15000 });
-    await waitFor(() => utils.getByLabelText("重试"), { timeout: 15000 });
+    await waitFor(() => utils.getByTestId("player-skeleton"), WAIT_LONG);
+    await waitFor(() => utils.getByLabelText("重试"), WAIT_LONG);
     expect(await pressBack()).toBe(true);
-    await waitFor(() => expect(utils.queryByTestId("player-skeleton")).toBeNull());
+    await waitFor(() => expect(utils.queryByTestId("player-skeleton")).toBeNull(), WAIT);
     // 回到播放器仍横屏，再返回先退横屏（骨架关闭后 App 层返回重注册不得抢先关播放器）
     expectBelowHidden(utils);
     expect(lockCalls()).toEqual([5]);
     expect(await pressBack()).toBe(true);
-    await waitFor(() => expect(lockCalls()).toEqual([5, 3]));
+    await waitFor(() => expect(lockCalls()).toEqual([5, 3]), WAIT);
     utils.getByLabelText("暂停");
     expectBelowVisible(utils);
     expect(await pressBack()).toBe(true);
-    await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull());
+    await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull(), WAIT);
   }, 40000);
 
   it("异常场景：退横屏 lockAsync(PORTRAIT_UP) 拒绝回滚横屏态（L03），二次返回关闭逃生不困死", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expectBelowHidden(utils));
+    await waitFor(() => expectBelowHidden(utils), WAIT);
     // 只让退横屏的锁竖失败（进横屏已成功）
     lockAsync.mockImplementation(async (v: number) => {
       if (v === 3) throw new Error("orientation lock denied");
     });
     expect(await pressBack()).toBe(true);
-    await waitFor(() => expect(lockCalls()).toEqual([5, 3]));
+    await waitFor(() => expect(lockCalls()).toEqual([5, 3]), WAIT);
     // L03 回滚 landscape=true：下方仍隐藏、图标 minimize，仍在播放器
     await act(async () => {});
     expectBelowHidden(utils);
@@ -583,8 +609,8 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     utils.getByLabelText("暂停");
     // 二次返回关闭播放器逃生，不困死在横屏（卸载清理至多再补一发锁竖）
     expect(await pressBack()).toBe(true);
-    await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull());
-  });
+    await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull(), WAIT);
+  }, 40000);
 
   it("横屏左右安全区：顶栏/底栏控件避开刘海（左 inset 44 / 右 inset 34 不对称防写死）", async () => {
     mockInsets.left = 44;
@@ -593,32 +619,32 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     const utils = await render(<App />);
     await openPlayer(utils);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expectBelowHidden(utils));
+    await waitFor(() => expectBelowHidden(utils), WAIT);
     expect(cumulativeInset(utils.getByLabelText("返回"), "left")).toBeGreaterThanOrEqual(44);
     expect(cumulativeInset(utils.getByLabelText("音量"), "right")).toBeGreaterThanOrEqual(34);
     expect(cumulativeInset(utils.getByLabelText("暂停"), "left")).toBeGreaterThanOrEqual(44);
     expect(cumulativeInset(fullscreenBtn(utils), "right")).toBeGreaterThanOrEqual(34);
-  });
+  }, 40000);
 
   it("横屏隐藏状态栏，退横屏恢复显示", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     expect(statusBarHidden()).toBe(false);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expectBelowHidden(utils));
-    await waitFor(() => expect(statusBarHidden()).toBe(true), { timeout: 2000 });
+    await waitFor(() => expectBelowHidden(utils), WAIT);
+    await waitFor(() => expect(statusBarHidden()).toBe(true), WAIT);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expectBelowVisible(utils));
-    await waitFor(() => expect(statusBarHidden()).toBe(false), { timeout: 2000 });
-  });
+    await waitFor(() => expectBelowVisible(utils), WAIT);
+    await waitFor(() => expect(statusBarHidden()).toBe(false), WAIT);
+  }, 40000);
 
   it("横屏开抽屉 Modal supportedOrientations 含 portrait + landscape（不被拽回竖屏）", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expectBelowHidden(utils));
+    await waitFor(() => expectBelowHidden(utils), WAIT);
     await fireEvent.press(utils.getByLabelText("选集"));
-    await waitFor(() => utils.getByText("选集"));
+    await waitFor(() => utils.getByText("选集"), WAIT);
     const props = visibleModalProps(utils);
     expect(props).not.toBeNull();
     const orientations: string[] = props.supportedOrientations || [];
@@ -627,7 +653,7 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
       orientations.includes("landscape") ||
         (orientations.includes("landscape-left") && orientations.includes("landscape-right")),
     ).toBe(true);
-  });
+  }, 40000);
 
   it("横屏字幕避左右/底安全区（left>=inset+8、right>=inset+8、bottom>=inset+16）", async () => {
     mockInsets.left = 44;
@@ -636,14 +662,14 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     await AsyncStorage.setItem("luna-subtitle-url", "https://subs.example.com/s.vtt");
     const utils = await render(<App />);
     await openPlayer(utils);
-    await waitFor(() => utils.getByText("字幕标记文本"));
+    await waitFor(() => utils.getByText("字幕标记文本"), WAIT);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expectBelowHidden(utils));
+    await waitFor(() => expectBelowHidden(utils), WAIT);
     const cue = utils.getByText("字幕标记文本");
     expect(cumulativeInset(cue, "left")).toBeGreaterThanOrEqual(44 + 8);
     expect(cumulativeInset(cue, "right")).toBeGreaterThanOrEqual(34 + 8);
     expect(cumulativeInset(cue, "bottom")).toBeGreaterThanOrEqual(21 + 16);
-  });
+  }, 40000);
 
   it("横屏抽屉安全区：选集抽屉标题/关闭钮/内容避左右刘海与底安全区（左 inset 44 / 右 inset 34 / 底 inset 21 不对称防写死）", async () => {
     mockInsets.left = 44;
@@ -652,9 +678,9 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     const utils = await render(<App />);
     await openPlayer(utils);
     await fireEvent.press(fullscreenBtn(utils));
-    await waitFor(() => expectBelowHidden(utils));
+    await waitFor(() => expectBelowHidden(utils), WAIT);
     await fireEvent.press(utils.getByLabelText("选集"));
-    await waitFor(() => utils.getByText("选集"));
+    await waitFor(() => utils.getByText("选集"), WAIT);
     const title = utils.getByText("选集");
     // 关闭钮与遮罩同 label「关闭」，靠 x 图标区分；集数钮下方内容区也有同名，限定 Modal 内
     const closeBtn = findInVisibleModal(
@@ -673,5 +699,5 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
       内容右: cumulativeInset(epBtn, "right") >= 34,
       内容底: cumulativeInset(epBtn, "bottom") >= 21,
     }).toEqual({ 标题左: true, 关闭钮右: true, 内容左: true, 内容右: true, 内容底: true });
-  });
+  }, 40000);
 });

@@ -114,8 +114,11 @@ describe("异常场景：首页数据源失败自动切下一个源", () => {
       return { ok: true, status: 200, json: async () => ({ subjects: [{ id: "d1", title: "豆瓣热片一", cover: "", url: "https://movie.douban.com/subject/1" }] }), text: async () => "" };
     };
     const { getByText } = await render(<App />);
-    await waitFor(() => getByText("源B片"), { timeout: 8000 });
+    // Toast 2.4s 过期（CR-20261220 整改 Low-2）：render 后立即单独等
+    // Toast（轮询始于窗口内），再等稳定列表标记；不要求同轮同时出现，
+    // 消除列表晚于 Toast >2.4s 时错过窗口的残留（预算保留 8s）
     await waitFor(() => getByText("已切换到测试源B"), { timeout: 8000 });
+    await waitFor(() => getByText("源B片"), { timeout: 8000 });
   });
 });
 
@@ -137,7 +140,7 @@ describe("异常场景：导入非法 JSON / 空字符串 / 截断 JSON", () => 
     const utils = await render(<App />);
     await openImportSheet(utils);
     await pasteAndPress(utils, "{invalid json");
-    await waitFor(() => utils.getByText(/导入失败：/));
+    utils.getByText(/导入失败：/); // Toast 2.4s 过期：press flush 后同步断言（文案本 it 首次出现）
     await waitFor(async () => {
       const list = JSON.parse((await AsyncStorage.getItem("luna-video-sources")) || "[]");
       expect(list.some((s: any) => s.name === "保留源")).toBe(true);
@@ -149,7 +152,7 @@ describe("异常场景：导入非法 JSON / 空字符串 / 截断 JSON", () => 
     const utils = await render(<App />);
     await openImportSheet(utils);
     await pasteAndPress(utils, '{"sources":[{"name":"断","api":"');
-    await waitFor(() => utils.getByText(/导入失败：/));
+    utils.getByText(/导入失败：/); // Toast 2.4s 过期：press flush 后同步断言（文案本 it 首次出现）
     await waitFor(async () => {
       const list = JSON.parse((await AsyncStorage.getItem("luna-video-sources")) || "[]");
       expect(list.some((s: any) => s.name === "保留源")).toBe(true);
@@ -161,7 +164,7 @@ describe("异常场景：导入非法 JSON / 空字符串 / 截断 JSON", () => 
     const utils = await render(<App />);
     await openImportSheet(utils);
     await pasteAndPress(utils, "");
-    await waitFor(() => utils.getByText("请先粘贴 JSON 内容"));
+    utils.getByText("请先粘贴 JSON 内容"); // Toast 同步断言（同上）
     await waitFor(async () => {
       const list = JSON.parse((await AsyncStorage.getItem("luna-video-sources")) || "[]");
       expect(list.some((s: any) => s.name === "保留源")).toBe(true);

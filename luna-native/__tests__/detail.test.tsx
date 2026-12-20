@@ -7,6 +7,9 @@ import { installFetch, makeFetchMock } from "./mock-fetch";
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
 );
+// 等待预算与横屏套件对齐（CR-20261220）：全量负载下 waitFor 默认 ~1s
+// 不够（同款 openPlayer 链 5s 已在 CI 复发超时），helper 统一 10s。
+const WAIT = { timeout: 10000 };
 
 // mock CMS：源 A 有《测试剧》65 集（详情含演员/评分/长简介），源 B 同名 10 集（测速命中）
 const epsUrl = (n: number, host: string) => Array.from({ length: n }, (_, i) => `第${i + 1}集$https://${host}/${i + 1}.m3u8`).join("#");
@@ -72,10 +75,12 @@ beforeEach(async () => {
 });
 
 const openDetail = async (utils: any) => {
+  // 先等挂载竞速落定（首页卡上屏）再点分类，不与挂载期取源抢跑
+  await waitFor(() => utils.getByText("测试剧"), WAIT);
   await fireEvent.press(utils.getByLabelText("分类"));
-  await waitFor(() => utils.getByText("测试剧"));
+  await waitFor(() => utils.getByText("测试剧"), WAIT);
   await fireEvent.press(utils.getByLabelText("测试剧"));
-  await waitFor(() => utils.getByText("选集 · 共 65 集"));
+  await waitFor(() => utils.getByText("选集 · 共 65 集"), WAIT);
 };
 
 describe("详情页（批次 3）", () => {
@@ -144,9 +149,13 @@ describe("详情页（批次 3）", () => {
     await openDetail(utils);
     const { getAllByText, getByText } = utils;
     await fireEvent.press(getAllByText("追剧").at(-1)!);
-    await waitFor(() => getByText("已加入追剧"));
-    const stored = JSON.parse((await AsyncStorage.getItem("luna-watchlist")) || "[]");
-    expect(stored).toContain("cms-501");
+    // Toast 2.4s 过期：press 的 act flush 后同步断言（文案本 it 首次出现），
+    // 不 waitFor 默认预算轮询；落盘为稳定状态，给足预算等确切值
+    getByText("已加入追剧");
+    await waitFor(async () => {
+      const stored = JSON.parse((await AsyncStorage.getItem("luna-watchlist")) || "[]");
+      expect(stored).toContain("cms-501");
+    }, WAIT);
   });
 
   it("演员 chips 点按跳搜索", async () => {

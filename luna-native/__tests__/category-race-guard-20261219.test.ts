@@ -388,34 +388,63 @@ describe("fetchSourceLatest v3（最快非空胜出/默认兜底/elapsedMs）", 
   });
   const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
   afterEach(() => { jest.useRealTimers(); });
+  // deferred 定序（CR-20261220）：原 delay 120/150/500 + 墙钟 wall<400
+  // 在全量负载下抖动可翻序/超界。改门控控制到达顺序 + 假时钟定 elapsedMs
+  // 量级，语义断言不弱化：不等默认=默认未放行时已落定（强于 wall<400），
+  // 兜底/空不胜出=门控未放行时未落定。
+  const gate = () => {
+    let release!: () => void;
+    const promise = new Promise<void>((r) => { release = r; });
+    return { promise, release: () => release() };
+  };
+  const flushRounds = async (rounds = 60) => {
+    for (let i = 0; i < rounds; i++) await Promise.resolve();
+  };
 
-  it("最快非空立即胜出不等默认（默认 500ms 才回，快源即时回）且带 elapsedMs", async () => {
+  it("最快非空立即胜出不等默认（默认门控未放行已落定，快源即时回）且带 elapsedMs", async () => {
+    jest.useFakeTimers();
+    const dGate = gate();
     installFetch(makeFetchMock(async (u) => {
-      if (u.includes("d.example.com")) { await delay(500); return jsonRes({ list: [vod(1, "默认源片")], class: [] }); }
+      if (u.includes("d.example.com")) { await dGate.promise; return jsonRes({ list: [vod(1, "默认源片")], class: [] }); }
       return jsonRes({ list: [vod(2, "快源片")], class: [] });
     }));
-    const t0 = Date.now();
-    const r: any = await fetchSourceLatest(
+    let settled: any = null;
+    const p = fetchSourceLatest(
       [src("d", { isDefault: true }), src("f")] as any, true, false,
-    );
-    const wall = Date.now() - t0;
-    expect(r.source?.id).toBe("f");
-    expect(r.items[0].title).toBe("快源片");
-    expect(wall).toBeLessThan(400);
-    expect(typeof r.elapsedMs).toBe("number");
-    expect(r.elapsedMs).toBeGreaterThanOrEqual(0);
-    expect(r.elapsedMs).toBeLessThan(400);
+    ).then((r) => { settled = r; return r; });
+    // 假时钟下推进微任务/小步定时器让快源链落定（累计推进 <400ms）
+    for (let i = 0; i < 60 && !settled; i++) await jest.advanceTimersByTimeAsync(1);
+    try {
+      // 默认源仍被门控未返回，结果已落定 = 不等默认（原 wall<400 语义）
+      expect(settled?.source?.id).toBe("f");
+      expect(settled.items[0].title).toBe("快源片");
+      expect(typeof settled.elapsedMs).toBe("number");
+      expect(settled.elapsedMs).toBeGreaterThanOrEqual(0);
+      expect(settled.elapsedMs).toBeLessThan(400);
+    } finally {
+      dGate.release();
+      await p;
+    }
   });
 
   it("快源空/失败时默认源兜底胜出（默认仍在竞速池内）", async () => {
+    jest.useFakeTimers();
+    const dGate = gate();
     installFetch(makeFetchMock(async (u) => {
-      if (u.includes("d.example.com")) { await delay(150); return jsonRes({ list: [vod(1, "默认兜底片")], class: [] }); }
+      if (u.includes("d.example.com")) { await dGate.promise; return jsonRes({ list: [vod(1, "默认兜底片")], class: [] }); }
       if (u.includes("f.example.com")) return jsonRes({ list: [], class: [] });
       return jsonRes({}, 500);
     }));
-    const r: any = await fetchSourceLatest(
+    let settled: any = null;
+    const p = fetchSourceLatest(
       [src("d", { isDefault: true }), src("f"), src("x")] as any, true, false,
-    );
+    ).then((r) => { settled = r; return r; });
+    await flushRounds(); // 快源空/失败链先落定
+    // 默认未放行时不得落定（空/失败不抢先结束，默认仍在池内兜底）
+    expect(settled).toBeNull();
+    await jest.advanceTimersByTimeAsync(150); // 假时钟定 elapsedMs 量级
+    dGate.release();
+    const r: any = await p;
     expect(r.source?.id).toBe("d");
     expect(r.items[0].title).toBe("默认兜底片");
     expect(typeof r.elapsedMs).toBe("number");
@@ -423,14 +452,21 @@ describe("fetchSourceLatest v3（最快非空胜出/默认兜底/elapsedMs）", 
   });
 
   it("空不胜出：即时空源不抢慢的非空源", async () => {
+    const dGate = gate();
     installFetch(makeFetchMock(async (u) => {
       if (u.includes("f.example.com")) return jsonRes({ list: [], class: [] });
-      await delay(120);
+      await dGate.promise;
       return jsonRes({ list: [vod(3, "慢非空片")], class: [] });
     }));
-    const r: any = await fetchSourceLatest(
+    let settled: any = null;
+    const p = fetchSourceLatest(
       [src("d", { isDefault: true }), src("f")] as any, true, false,
-    );
+    ).then((r) => { settled = r; return r; });
+    await flushRounds(); // 即时空源链先落定
+    // 非空源未放行时不得以空落定
+    expect(settled).toBeNull();
+    dGate.release();
+    const r: any = await p;
     // d 慢非空（f 即时空）：胜者必须是 d，不得以空落定
     expect(r.source?.id).toBe("d");
     expect(r.items).toHaveLength(1);

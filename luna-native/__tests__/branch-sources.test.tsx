@@ -21,6 +21,12 @@ jest.mock("@react-native-async-storage/async-storage", () =>
 jest.mock("expo-document-picker", () => ({ getDocumentAsync: jest.fn() }));
 jest.mock("expo-file-system/legacy", () => ({ readAsStringAsync: jest.fn() }));
 
+// Toast 断言口径（CR-20261220 整改 Low-2）：handler 均为微任务链
+// （mock fetch/picker/Share 立即返回），press 的 act flush 后同步断言，
+// 不用 waitFor 默认 ~1s 预算轮询；逐处核对文案在该 it 内首次出现、或
+// 前一 Toast 已被不同文案替换，Harness Toast 常驻亦无陈旧冒充。
+// 稳定标记/落盘的 waitFor 给 8s 预算（成功即返回不拖慢）。
+const WAIT = { timeout: 8000 };
 const picker = DocumentPicker.getDocumentAsync as any;
 const reader = readAsStringAsync as any;
 const realFetch = (globalThis as any).fetch;
@@ -121,12 +127,12 @@ describe("VideoSourcePage 交互分支", () => {
     expect(share).toHaveBeenCalledWith({ message: expect.stringContaining("甲源改") });
     share.mockRejectedValueOnce(new Error("no share target"));
     await fireEvent.press(ui.getByLabelText("导出"));
-    await waitFor(() => ui.getByText("导出失败"));
+    ui.getByText("导出失败");
     // 落盘：乙源已启用
     await waitFor(async () => {
       const saved = JSON.parse((await AsyncStorage.getItem("luna-video-sources")) || "[]");
       expect(saved.find((s: any) => s.name === "乙源")?.enabled).toBe(true);
-    });
+    }, WAIT);
   });
 
   it("导入三路：粘贴空/无源/坏 JSON/全已存在/新增默认源；URL 空/HTTP 失败/网络抛错/成功；选文件取消/失败/成功", async () => {
@@ -150,7 +156,7 @@ describe("VideoSourcePage 交互分支", () => {
     ui.getByText("未识别到视频源");
     await fireEvent.changeText(ui.getByLabelText("粘贴 JSON 文本"), "{broken");
     await fireEvent.press(ui.getByLabelText("导入 JSON"));
-    await waitFor(() => expect(ui.getByText(/导入失败：/)).toBeTruthy());
+    expect(ui.getByText(/导入失败：/)).toBeTruthy();
     await fireEvent.changeText(ui.getByLabelText("粘贴 JSON 文本"), JSON.stringify([{ name: "甲源2", api: "https://a.com/api" }]));
     await fireEvent.press(ui.getByLabelText("导入 JSON"));
     ui.getByText("视频源均已存在");
@@ -169,13 +175,13 @@ describe("VideoSourcePage 交互分支", () => {
     ui.getByText("请输入配置链接");
     await fireEvent.changeText(ui.getByLabelText("配置 URL"), "https://bad.example.com/c.json");
     await fireEvent.press(ui.getByLabelText("从 URL 导入"));
-    await waitFor(() => ui.getByText("导入失败：无法读取该链接"));
+    ui.getByText("导入失败：无法读取该链接");
     await fireEvent.changeText(ui.getByLabelText("配置 URL"), "https://down.example.com/c.json");
     await fireEvent.press(ui.getByLabelText("从 URL 导入"));
-    await waitFor(() => ui.getByText("导入失败：offline"));
+    ui.getByText("导入失败：offline");
     await fireEvent.changeText(ui.getByLabelText("配置 URL"), "https://ok.example.com/c.json");
     await fireEvent.press(ui.getByLabelText("从 URL 导入"));
-    await waitFor(() => ui.getByText("URL源"));
+    await waitFor(() => ui.getByText("URL源"), WAIT);
     // 选文件：取消无事、读取失败 Toast、成功导入
     await fireEvent.press(ui.getByLabelText("导入"));
     picker.mockResolvedValueOnce({ canceled: true, assets: [] });
@@ -183,10 +189,10 @@ describe("VideoSourcePage 交互分支", () => {
     picker.mockResolvedValue({ canceled: false, assets: [{ uri: "file:///v.json" }] });
     reader.mockRejectedValueOnce(new Error("io error"));
     await fireEvent.press(ui.getByLabelText("选择文件导入"));
-    await waitFor(() => ui.getByText("导入失败：io error"));
+    ui.getByText("导入失败：io error");
     reader.mockResolvedValueOnce(JSON.stringify([{ name: "文件源", api: "https://file.com/api" }]));
     await fireEvent.press(ui.getByLabelText("选择文件导入"));
-    await waitFor(() => ui.getByText("文件源"));
+    await waitFor(() => ui.getByText("文件源"), WAIT);
   });
 
   it("空列表空态", async () => {
@@ -255,21 +261,21 @@ describe("LiveSourcePage 交互分支", () => {
     ui.getByText("已取消收藏");
     // 检测：好源成功、坏源失败
     await fireEvent.press(ui.getAllByLabelText("检测")[0]);
-    await waitFor(() => ui.getByText("检测完成：2 个频道"));
+    ui.getByText("检测完成：2 个频道");
     await fireEvent.press(ui.getAllByLabelText("检测")[1]);
-    await waitFor(() => ui.getByText("检测失败，无法读取该订阅"));
+    ui.getByText("检测失败，无法读取该订阅");
     // EPG：坏源无 EPG 地址
     await fireEvent.press(ui.getAllByLabelText("节目单")[1]);
     ui.getByText("该源未配置 EPG 地址");
     // EPG 成功：正在播标记 + 空标题占位
     await fireEvent.press(ui.getAllByLabelText("节目单")[0]);
-    await waitFor(() => ui.getByText("正在播的节目"));
+    await waitFor(() => ui.getByText("正在播的节目"), WAIT);
     ui.getByText("正在播");
     ui.getByText("—");
     await fireEvent.press(ui.getAllByLabelText("关闭").at(-1)!);
     // EPG 空数据
     await fireEvent.press(ui.getAllByLabelText("节目单")[2]);
-    await waitFor(() => expect(ui.getAllByText("暂无节目单数据").length).toBeGreaterThan(0));
+    await waitFor(() => expect(ui.getAllByText("暂无节目单数据").length).toBeGreaterThan(0), WAIT);
     await fireEvent.press(ui.getAllByLabelText("关闭").at(-1)!);
     // 启停新源
     await fireEvent(ui.getByLabelText("启用 新源"), "valueChange", true);
@@ -292,9 +298,9 @@ describe("LiveSourcePage 交互分支", () => {
       </Harness>,
     );
     await fireEvent.press(ui.getByLabelText("节目单"));
-    await waitFor(() => ui.getByText("节目单读取失败"));
+    ui.getByText("节目单读取失败");
     await fireEvent.press(ui.getByLabelText("导出"));
-    await waitFor(() => ui.getByText("导出失败"));
+    ui.getByText("导出失败");
     expect(share).toHaveBeenCalled();
     // 新增直播源成功（含 EPG）
     await fireEvent.press(ui.getByLabelText("添加直播源"));
@@ -359,10 +365,10 @@ describe("LiveSourcePage 交互分支", () => {
     picker.mockResolvedValue({ canceled: false, assets: [{ uri: "file:///l.m3u" }] });
     reader.mockRejectedValueOnce(new Error("io error"));
     await fireEvent.press(ui.getByLabelText("选择文件导入"));
-    await waitFor(() => ui.getByText("导入失败：io error"));
+    ui.getByText("导入失败：io error");
     reader.mockResolvedValueOnce(JSON.stringify({ lives: [{ name: "文件直播", url: "https://live.com/f.m3u" }] }));
     await fireEvent.press(ui.getByLabelText("选择文件导入"));
-    await waitFor(() => ui.getByText("文件直播"));
+    await waitFor(() => ui.getByText("文件直播"), WAIT);
   });
 
   it("空列表空态", async () => {
@@ -407,24 +413,24 @@ describe("TvboxPage 交互分支", () => {
     await fireEvent.press(ui.getByLabelText("导入 TVBox 配置"));
     await fireEvent.changeText(ui.getByLabelText("配置 URL"), "https://bad.example.com/t.json");
     await fireEvent.press(ui.getByLabelText("从 URL 导入"));
-    await waitFor(() => ui.getByText("导入失败：无法读取该链接"));
+    ui.getByText("导入失败：无法读取该链接");
     await fireEvent.changeText(ui.getByLabelText("配置 URL"), "https://down.example.com/t.json");
     await fireEvent.press(ui.getByLabelText("从 URL 导入"));
-    await waitFor(() => ui.getByText("导入失败：offline"));
+    ui.getByText("导入失败：offline");
     // URL 导入成功并记订阅（syncBody 含同步源）
     await fireEvent.changeText(ui.getByLabelText("配置 URL"), "https://cfg.example.com/t.json");
     await fireEvent.press(ui.getByLabelText("从 URL 导入"));
-    await waitFor(() => ui.getByText("cfg.example.com"));
+    await waitFor(() => ui.getByText("cfg.example.com"), WAIT);
     // 同步：已有同步源 → 无新增
     await fireEvent.press(ui.getAllByLabelText("同步订阅")[0]);
-    await waitFor(() => ui.getByText("已是最新，无新增源"));
+    ui.getByText("已是最新，无新增源");
     // 同步：上游新增一源一播
     syncBody = JSON.stringify({
       sites: [{ name: "同步源", api: "https://sync.com/api" }, { name: "更新源", api: "https://upd.com/api" }],
       lives: [{ name: "新直播", url: "https://live.com/new.m3u" }],
     });
     await fireEvent.press(ui.getAllByLabelText("同步订阅")[0]);
-    await waitFor(() => ui.getByText("已同步 1 个视频源 · 1 个直播源"));
+    ui.getByText("已同步 1 个视频源 · 1 个直播源");
     // 删除订阅：取消保留，确认删除（源保留的文案）
     await fireEvent.press(ui.getAllByLabelText("删除订阅")[0]);
     await fireEvent.press(ui.getByLabelText("取消"));
@@ -455,19 +461,19 @@ describe("TvboxPage 交互分支", () => {
       </Harness>,
     );
     await fireEvent.press(ui.getAllByLabelText("同步订阅")[0]);
-    await waitFor(() => ui.getByText("同步失败：无法读取该链接"));
+    ui.getByText("同步失败：无法读取该链接");
     await fireEvent.press(ui.getAllByLabelText("同步订阅")[1]);
-    await waitFor(() => ui.getByText("同步失败：offline"));
+    ui.getByText("同步失败：offline");
     await fireEvent.press(ui.getByLabelText("导入 TVBox 配置"));
     picker.mockResolvedValueOnce({ canceled: true, assets: [] });
     await fireEvent.press(ui.getByLabelText("选择 TVBox 配置文件"));
     picker.mockResolvedValue({ canceled: false, assets: [{ uri: "file:///t.json" }] });
     reader.mockRejectedValueOnce(new Error("io error"));
     await fireEvent.press(ui.getByLabelText("选择 TVBox 配置文件"));
-    await waitFor(() => ui.getByText("导入失败：io error"));
+    ui.getByText("导入失败：io error");
     reader.mockResolvedValueOnce(JSON.stringify({ sites: [{ name: "文件站", api: "https://f.com/api" }] }));
     await fireEvent.press(ui.getByLabelText("选择 TVBox 配置文件"));
-    await waitFor(() => ui.getByText("已导入 1 个视频源"));
+    ui.getByText("已导入 1 个视频源");
 
     const empty = await render(<Harness>{(ctx) => <TvboxPage ctx={ctx} />}</Harness>);
     empty.getByText("暂无订阅");
@@ -760,14 +766,14 @@ describe("DataPage 交互分支", () => {
     ui.getByText("无法识别的配置格式");
     await fireEvent.changeText(ui.getByLabelText("粘贴 JSON 文本"), "{broken");
     await fireEvent.press(ui.getByLabelText("导入 JSON"));
-    await waitFor(() => expect(ui.getByText(/导入失败：/)).toBeTruthy());
+    expect(ui.getByText(/导入失败：/)).toBeTruthy();
     // 仅收藏/历史计数形态
     await fireEvent.changeText(
       ui.getByLabelText("粘贴 JSON 文本"),
       JSON.stringify({ version: 2, favorites: [{ id: "f9", title: "新收藏" }], history: [{ video: { id: "h9", title: "新历史" }, watchedAt: 10 }] }),
     );
     await fireEvent.press(ui.getByLabelText("导入 JSON"));
-    await waitFor(() => ui.getByText("收藏 1 部 · 历史 1 条"));
+    ui.getByText("收藏 1 部 · 历史 1 条");
     // 源+收藏计数形态
     await fireEvent.press(ui.getByLabelText("导入配置"));
     await fireEvent.changeText(
@@ -775,38 +781,39 @@ describe("DataPage 交互分支", () => {
       JSON.stringify({ version: 2, sources: [{ name: "导入源", api: "https://imp.com/api" }], favorites: [{ id: "f10", title: "又收藏" }] }),
     );
     await fireEvent.press(ui.getByLabelText("导入 JSON"));
-    await waitFor(() => ui.getByText("已导入 1 个视频源 · 收藏 1 部"));
+    ui.getByText("已导入 1 个视频源 · 收藏 1 部");
     // 无计数形态
     await fireEvent.press(ui.getByLabelText("导入配置"));
     await fireEvent.changeText(ui.getByLabelText("粘贴 JSON 文本"), JSON.stringify({ version: 2, settings: {} }));
     await fireEvent.press(ui.getByLabelText("导入 JSON"));
-    await waitFor(() => ui.getByText("配置已导入"));
+    ui.getByText("配置已导入");
     // URL 空/HTTP 失败；选文件取消/失败
     await fireEvent.press(ui.getByLabelText("导入配置"));
     await fireEvent.press(ui.getByLabelText("从 URL 导入"));
     ui.getByText("请输入配置链接");
     await fireEvent.changeText(ui.getByLabelText("配置 URL"), "https://bad.example.com/c.json");
     await fireEvent.press(ui.getByLabelText("从 URL 导入"));
-    await waitFor(() => ui.getByText("导入失败：无法读取该链接"));
+    ui.getByText("导入失败：无法读取该链接");
     picker.mockResolvedValueOnce({ canceled: true, assets: [] });
     await fireEvent.press(ui.getByLabelText("选择文件导入"));
     picker.mockResolvedValue({ canceled: false, assets: [{ uri: "file:///c.json" }] });
     reader.mockRejectedValueOnce(new Error("io error"));
     await fireEvent.press(ui.getByLabelText("选择文件导入"));
-    await waitFor(() => ui.getByText("导入失败：io error"));
+    ui.getByText("导入失败：io error");
     await fireEvent.press(ui.getAllByLabelText("关闭").at(-1)!);
     // 导出：复制成功、分享成功
     const share = jest.spyOn(Share, "share").mockResolvedValue({ action: "sharedAction" } as any);
     await fireEvent.press(ui.getByLabelText("导出配置"));
     await fireEvent.press(ui.getByLabelText("复制 JSON"));
-    await waitFor(() => ui.getByText("已复制"));
+    // Toast 2.4s 过期：press 的 act flush 后同步断言，不 waitFor 轮询
+    ui.getByText("已复制");
     await fireEvent.press(ui.getByLabelText("保存文件"));
-    await waitFor(() => expect(share).toHaveBeenCalled());
+    await waitFor(() => expect(share).toHaveBeenCalled(), WAIT);
     // 分享失败
     share.mockRejectedValueOnce(new Error("no"));
     await fireEvent.press(ui.getByLabelText("导出配置"));
     await fireEvent.press(ui.getByLabelText("保存文件"));
-    await waitFor(() => ui.getByText("导出失败"));
+    ui.getByText("导出失败");
   });
 
   it("分类清除三项确认与取消；恢复出厂清 luna- 键并回调", async () => {
@@ -840,7 +847,7 @@ describe("DataPage 交互分支", () => {
     expect(onFactoryReset).not.toHaveBeenCalled();
     await fireEvent.press(ui.getByLabelText("恢复出厂设置"));
     await fireEvent.press(ui.getByLabelText("确认恢复出厂"));
-    await waitFor(() => ui.getByText("已恢复出厂设置"));
+    ui.getByText("已恢复出厂设置");
     expect(onFactoryReset).toHaveBeenCalledTimes(1);
     expect(await AsyncStorage.getItem("other-app-key")).toBe("keep");
   });
@@ -867,9 +874,9 @@ describe("App 启动数据归一（种子）", () => {
       ["luna-tvbox-subs", JSON.stringify([{ id: "s1", url: "https://a.com/t.json", name: "A" }, { id: "s2" }])],
     ]);
     const ui = await render(<App />);
-    await waitFor(() => ui.getByText("首页"));
+    await waitFor(() => ui.getByText("首页"), WAIT);
     // Q6：角标=更新数，无更新不显总数 2
-    await waitFor(() => expect(ui.queryByText("2")).toBeNull());
+    await waitFor(() => expect(ui.queryByText("2")).toBeNull(), WAIT);
   });
 
   it("坏代理 JSON 与坏标签回默认不崩；无源空态", async () => {
@@ -883,6 +890,6 @@ describe("App 启动数据归一（种子）", () => {
       ["luna-qos-enabled", "1"],
     ]);
     const ui = await render(<App />);
-    await waitFor(() => ui.getByText("暂无首页内容"));
+    await waitFor(() => ui.getByText("暂无首页内容"), WAIT);
   });
 });

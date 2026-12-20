@@ -10,6 +10,9 @@ import { fetchWithTimeout } from "../src/data";
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
 );
+// 等待预算与横屏套件对齐（CR-20261220）：全量负载下 waitFor 默认 ~1s
+// 不够（同款 openPlayer 链 5s 已在 CI 复发超时），helper 统一 10s。
+const WAIT = { timeout: 10000 };
 const mockSetBrightness = jest.fn(async (_v: number) => {});
 jest.mock("expo-brightness", () => ({
   getBrightnessAsync: async () => 0.8,
@@ -96,12 +99,14 @@ afterEach(() => {
 });
 
 const openPlayer = async (utils: any) => {
+  // 先等挂载竞速落定（首页卡上屏）再点分类，不与挂载期取源抢跑
+  await waitFor(() => utils.getByText("播放测试剧"), WAIT);
   await fireEvent.press(utils.getByLabelText("分类"));
-  await waitFor(() => utils.getByText("播放测试剧"));
+  await waitFor(() => utils.getByText("播放测试剧"), WAIT);
   await fireEvent.press(utils.getByLabelText("播放测试剧"));
-  await waitFor(() => utils.getByText(/播放第1集/));
+  await waitFor(() => utils.getByText(/播放第1集/), WAIT);
   await fireEvent.press(utils.getByText(/播放第1集/));
-  await waitFor(() => utils.getByLabelText("暂停"));
+  await waitFor(() => utils.getByLabelText("暂停"), WAIT);
 };
 // 手势层 = 带 onResponderGrant 且非进度条（无 accessibilityLabel）的 View
 const gestureZone = (utils: any) => {

@@ -46,7 +46,8 @@ describe("我的/设置（批次 4）", () => {
     // 合法 .vtt 保存并进最近列表
     await fireEvent.changeText(utils.getByLabelText("默认字幕 URL"), "https://x.com/a.vtt");
     await fireEvent.press(utils.getByLabelText("保存"));
-    await waitFor(() => utils.getByText("字幕地址已保存"));
+    // Toast 2.4s 过期：同步断言，不 waitFor 轮询碰运气
+    utils.getByText("字幕地址已保存");
     await waitFor(async () => expect(await AsyncStorage.getItem("luna-subtitle-url")).toBe("https://x.com/a.vtt"));
     await waitFor(async () =>
       expect(JSON.parse((await AsyncStorage.getItem("luna-recent-subtitle-urls")) || "[]")).toContain("https://x.com/a.vtt"),

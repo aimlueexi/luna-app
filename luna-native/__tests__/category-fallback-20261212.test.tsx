@@ -147,11 +147,17 @@ describe("分类兜底方案A（2026-12-12）", () => {
     await seed(srcAB);
     const u = await render(<App />);
     await fireEvent.press(u.getByLabelText("分类"));
+    // Toast 2.4s 过期（CR-20261220 整改第2轮 Low1）：进页「全部」甲源失败、
+    // 乙源兜底已切 active 到乙源并发「已切换数据源：乙源」；点具体签后赢家
+    // 仍乙源、不再发新 Toast，点签后再等 Toast 命中的是陈旧 Toast，
+    // CI 间隔 >2.4s 过期必超时。故进页后立即新鲜捕获 Toast（2.4s 窗口内，
+    // 证明进页兜底切换到乙源），再点具体签；具体签换源由「乙动作」+
+    // t=66 + 无 t=6 证明，断言不弱化（Toast 还收紧到乙源）。
+    await waitFor(() => expect(u.queryByText(/已切换数据源：乙源/)).not.toBeNull(), { timeout: 8000 });
     await waitFor(() => u.getByLabelText("动作片"));
     requested = [];
     await fireEvent.press(u.getByLabelText("动作片"));
     await waitFor(() => u.getByText("乙动作"), { timeout: 8000 });
-    await waitFor(() => expect(u.queryByText(/已切换数据源/)).not.toBeNull());
     expect(requested.some((x) => x.startsWith(B) && /[?&]t=6(?:&|$)/.test(x))).toBe(false);
     expect(requested.some((x) => x.startsWith(B) && x.includes("t=66"))).toBe(true);
   });
@@ -163,9 +169,12 @@ describe("分类兜底方案A（2026-12-12）", () => {
     await fireEvent.press(u.getByLabelText("分类"));
     await waitFor(() => u.getByLabelText("动作片"));
     await fireEvent.press(u.getByLabelText("动作片"));
-    await waitFor(() => u.getByText("乙全部"), { timeout: 8000 });
-    await waitFor(() => u.getByLabelText("喜剧片"));
-    await waitFor(() => expect(u.queryByText(/已切换数据源/)).not.toBeNull());
+    // Toast 同上：先单独捕获 Toast，再等列表/分类签稳定标记
+    await waitFor(() => expect(u.queryByText(/已切换数据源/)).not.toBeNull(), { timeout: 8000 });
+    await waitFor(() => {
+      u.getByText("乙全部");
+      u.getByLabelText("喜剧片");
+    }, { timeout: 8000 });
   });
 
   it("分类表 ac=list 失败→换源取表", async () => {

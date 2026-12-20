@@ -43,7 +43,8 @@ const saveAndReenter = async (u: any, url: string) => {
   const input = await openNetworkPage(u);
   await fireEvent.changeText(input, url);
   await fireEvent.press(u.getByLabelText("保存代理设置"));
-  await waitFor(() => u.getByText("代理设置已保存"));
+  // Toast 2.4s 过期：同步断言，不 waitFor 轮询碰运气
+  u.getByText("代理设置已保存");
   await waitFor(async () => {
     const v = JSON.parse((await AsyncStorage.getItem("luna-network-proxy")) || "null");
     expect(v?.general).toBe(url);
@@ -98,7 +99,7 @@ describe("代理持久化：手动保存重进保留", () => {
     const input = await openNetworkPage(u);
     await fireEvent.changeText(input, "https://m3u8-proxy.mutse.top/");
     await fireEvent.press(u.getByLabelText("保存代理设置"));
-    await waitFor(() => u.getByText("代理设置已保存"));
+    u.getByText("代理设置已保存"); // Toast 同步断言（同上）
     const v = JSON.parse((await AsyncStorage.getItem("luna-network-proxy")) || "null");
     expect(v?.general).toBe("https://m3u8-proxy.mutse.top");
   });

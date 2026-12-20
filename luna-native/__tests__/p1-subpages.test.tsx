@@ -43,10 +43,11 @@ describe("P1：推荐与过滤子页", () => {
     await waitFor(() => utils.getByLabelText("豆瓣接口地址"));
     await fireEvent.changeText(utils.getByLabelText("豆瓣接口地址"), "example.com/api");
     await fireEvent.press(utils.getByLabelText("保存"));
-    await waitFor(() => utils.getByText("接口地址需以 http:// 或 https:// 开头"));
+    utils.getByText("接口地址需以 http:// 或 https:// 开头"); // Toast 同步断言（同 branch-sources 口径，文案首次出现）
     await fireEvent.changeText(utils.getByLabelText("豆瓣接口地址"), "https://db.example.com/j/search_subjects/");
     await fireEvent.press(utils.getByLabelText("保存"));
-    await waitFor(() => utils.getByText("接口地址已保存"));
+    // Toast 2.4s 过期：同步断言（同 branch-sources 口径）
+    utils.getByText("接口地址已保存");
     await waitFor(async () => expect(await AsyncStorage.getItem("luna-douban-endpoint")).toBe("https://db.example.com/j/search_subjects"));
     await fireEvent.changeText(utils.getByLabelText("新标签"), "悬疑佳作");
     await fireEvent.press(utils.getByLabelText("添加"));
@@ -62,7 +63,7 @@ describe("P1：网络与代理子页", () => {
     await fireEvent.changeText(utils.getByLabelText("通用代理"), "https://proxy.example.com");
     await fireEvent.changeText(utils.getByLabelText("HLS 代理"), "https://hls.example.com");
     await fireEvent.press(utils.getByLabelText("保存代理设置"));
-    await waitFor(() => utils.getByText("代理设置已保存"));
+    utils.getByText("代理设置已保存"); // Toast 同步断言（同上）
     await waitFor(async () => {
       const v = await storedJson("luna-network-proxy");
       expect(v.general).toBe("https://proxy.example.com");
@@ -140,10 +141,10 @@ describe("P1：TVBox 配置订阅子页", () => {
     await fireEvent.press(utils.getByLabelText("导入 TVBox 配置"));
     await waitFor(() => utils.getByLabelText("从 URL 导入"));
     await fireEvent.press(utils.getByLabelText("从 URL 导入"));
-    await waitFor(() => utils.getByText("请输入配置链接"));
+    utils.getByText("请输入配置链接"); // Toast 同步断言（同上）
     await fireEvent.changeText(utils.getByLabelText("配置 URL"), "ftp://x.example.com/c.json");
     await fireEvent.press(utils.getByLabelText("从 URL 导入"));
-    await waitFor(() => utils.getByText("配置链接需以 http:// 或 https:// 开头"));
+    utils.getByText("配置链接需以 http:// 或 https:// 开头"); // Toast 同步断言（同上，前一 Toast 文案不同）
     expect(await storedJson("luna-tvbox-subs")).toEqual([]);
   });
 });
@@ -155,14 +156,14 @@ describe("P1：直播源管理子页", () => {
     await fireEvent.press(utils.getByLabelText("添加直播源"));
     await waitFor(() => utils.getByLabelText("源名称"));
     await fireEvent.press(utils.getByLabelText("保存"));
-    await waitFor(() => utils.getByText("请填写源名称与订阅地址"));
+    utils.getByText("请填写源名称与订阅地址"); // Toast 同步断言（同上）
     await fireEvent.changeText(utils.getByLabelText("源名称"), "新直播");
     await fireEvent.changeText(utils.getByLabelText("M3U 订阅地址"), "ftp://live.example.com/all.m3u");
     await fireEvent.press(utils.getByLabelText("保存"));
-    await waitFor(() => utils.getByText("订阅地址需以 http:// 或 https:// 开头"));
+    utils.getByText("订阅地址需以 http:// 或 https:// 开头"); // Toast 同步断言（同上，前一 Toast 文案不同）
     await fireEvent.changeText(utils.getByLabelText("M3U 订阅地址"), "https://live.example.com/all.m3u");
     await fireEvent.press(utils.getByLabelText("保存"));
-    await waitFor(() => utils.getByText("直播源已添加"));
+    utils.getByText("直播源已添加"); // Toast 同步断言（同上，前一 Toast 为订阅地址校验文案）
     await waitFor(async () => {
       const ls = await storedJson("luna-live-sources");
       expect(ls).toHaveLength(1);
