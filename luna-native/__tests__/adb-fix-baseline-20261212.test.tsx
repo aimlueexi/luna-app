@@ -6,10 +6,15 @@
 // 追剧副行泄漏内部 id。本文件只写用例，不改业务代码；失败应为功能缺失。
 //
 // Developer 约定（实现须满足，测试只绑行为不绑内部结构，注明处除外）：
-// 1 超时分级：搜索/详情单请求预算 8 秒，列表（最新/分类）单请求预算 10 秒；
-//   总 deadline 不得把单源慢响应再砍回旧值（搜索总时限 >=8 秒、列表 >=10 秒、
+// 1 超时分级：详情单请求预算 8 秒，列表（最新/分类）单请求预算 10 秒；
+//   总 deadline 不得把单源慢响应再砍回旧值（列表 >=10 秒、
 //   fetchCmsDetail 默认总预算 >=8 秒）。慢源 5 秒响应必须成功（详情/列表用
 //   假定时器推进到 7.5/9.5 秒验分级上限，不花真实时间）。
+//   搜索口径已由搜索预算方案 A（Lu 2026-12-22 确认）取代旧「单请求
+//   5 秒内慢源仍成功」：单源固定 6000ms，list 腿上限
+//   listCap=clamp(effective-1500,3000,4000)（上限 4000ms）；慢源超
+//   listCap 整源失败——单源落失败态（视频源暂时不可用+重新搜索），
+//   多源有成功时落部分态，迟到结果不得上屏（见 1a，断言不弱化）。
 // 2 竞速首成功：首页最新多源并发（至少默认源与次源同时发出），首个非空成功
 //   即上屏，慢首源不阻塞快次源；迟到的慢源结果不得覆盖已上屏的快源结果。
 // 3 缓存兜底：最新上映成功后落盘（键名自定，如 luna-latest-cache，含条目与
@@ -34,7 +39,7 @@
 // 性能/规范：条件等待（waitFor 终态）不用固定 sleep；mock 延迟差距 >=300ms
 // （竞速快源即时 vs 慢源挂起、超时分级假定时器）；组件/函数级优先
 // （详情/列表/心形/未知/tab 直测），App 级仅搜索/竞速/缓存/原因/返回/海报；
-// 唯一真实长等待是搜索慢源 5 秒（终态等待，旧实现 3 秒失败即快速落定）。
+// 唯一真实长等待是搜索慢源 4.6 秒（终态等待，listCap 4000ms 到点落失败态）。
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -183,8 +188,13 @@ afterEach(async () => {
   await act(async () => { cleanup(); });
 });
 
-describe("1 超时分级：搜索单请求 5 秒（B方案）、详情 8 秒、列表 10 秒，慢源仍成功", () => {
-  it("1a 搜索慢源 4.6 秒响应仍出结果（B方案单请求超时 5 秒内）", async () => {
+describe("1 超时分级：搜索 listCap 上限 4000ms（方案A）、详情 8 秒、列表 10 秒", () => {
+  // 方案依据（搜索预算方案 A，Lu 2026-12-22 确认）：list 腿上限
+  // listCap=clamp(effective-1500,3000,4000)，首源 effective=6000 时
+  // listCap=4000ms。4.6 秒慢源超 cap 整源失败，不再等它出结果（旧
+  // B 方案「5 秒内仍成功」口径作废）；单源无成功落失败态而非空态，
+  // 迟到响应不得上屏。断言强度不弱于旧基线：失败态三件套全断。
+  it("1a 搜索慢源 4.6 秒超 listCap 4000ms：整源失败落失败态，迟到结果不上屏", async () => {
     fetchRule = (u, init) => {
       if (u.includes("wd=")) return delayedRes(4600, { list: [vod(11, "长征慢源片")] }, init);
       return homeRule([vod(901, "首页片")])(u);
@@ -193,13 +203,15 @@ describe("1 超时分级：搜索单请求 5 秒（B方案）、详情 8 秒、�
     await waitFor(() => u.getByText("首页片"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("搜索"));
     await fireEvent.changeText(u.getByLabelText(/搜索片名/), "长征");
-    // 终态等待：出结果或全失败任一落定即断言，旧实现约 3 秒快速失败
+    // 终态等待：失败态或（错误地）出结果任一落定即断言，红得快且明确
     await waitFor(
-      () => expect(u.queryByText("长征慢源片") || u.queryByText("重新搜索")).toBeTruthy(),
+      () => expect(u.queryByText("长征慢源片") || u.queryByText("视频源暂时不可用")).toBeTruthy(),
       { timeout: 9000 },
     );
-    expect(u.getByText("长征慢源片")).toBeTruthy();
-    expect(u.queryByText("重新搜索")).toBeNull();
+    expect(u.getByText("视频源暂时不可用")).toBeTruthy();
+    expect(u.getByText("重新搜索")).toBeTruthy(); // 失败态保留重试入口
+    expect(u.queryByText("长征慢源片")).toBeNull(); // 超 cap 迟到结果不上屏
+    expect(u.queryByText("没有找到匹配结果")).toBeNull(); // 失败态≠空态
   });
 
   it("1b 详情总预算 8 秒分段：首腿占60%挂死后 detail 回落仍取到详情（假定时器）", async () => {

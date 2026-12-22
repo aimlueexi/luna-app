@@ -387,12 +387,54 @@ export async function fetchJson(rawUrl: string, authToken = "", timeoutMs?: numb
     releaseFetchSlot();
   }
 }
+// text-first 解析（搜索预算批，整改轮1 M1/M2、整改轮2 Low1/Low2）：
+// 部分源不支持搜索时返回纯文本「暂不支持搜索」，res.json() 直接抛错
+// 被当普通失败、永远标不上 unsupportedSearch。先剥前导空白+BOM 混排
+// （部分源站/PHP 输出形态，如空格后跟 BOM，只剥行首 BOM 不够）尝试
+// JSON.parse：成功返回——合法 JSON 条目字段含「不支持搜索」短语不得
+// 丢弃结果/误标源；msg 是上层标定信号通道，list 非空时清掉 msg 中
+// 的不支持信号（源站提示某分类不支持但同时返回结果，不得误标跳过），
+// list 原样保留；仅解析失败的纯文本含该短语才合成 {msg,list:[]}，
+// 上层现有 msg 检查自动标定跳过（list 空的合法 JSON 信号同样保留）。
+// 文本为空/不可解析时回落 res.json()（兼容只给 json() 的响应形态；
+// 真实 fetch 响应体已消费时 json() 会抛错，此时抛原始解析错误不掩盖）。
+function clearUnsupportedSignalIfListNonEmpty(parsed: any): any {
+  if (
+    parsed && typeof parsed === "object" &&
+    Array.isArray(parsed.list) && parsed.list.length > 0 &&
+    typeof parsed.msg === "string" && parsed.msg.includes("不支持搜索")
+  ) {
+    return { ...parsed, msg: parsed.msg.replace(/不支持搜索/g, "") };
+  }
+  return parsed;
+}
+async function parseJsonResponse(res: any): Promise<any> {
+  if (typeof res?.text !== "function") return clearUnsupportedSignalIfListNonEmpty(await res.json());
+  const raw = await res.text();
+  if (typeof raw === "string") {
+    const text = raw.replace(/^[\s\uFEFF]+/, "");
+    if (text.trim()) {
+      try {
+        return clearUnsupportedSignalIfListNonEmpty(JSON.parse(text));
+      } catch (e) {
+        if (text.includes("不支持搜索")) {
+          return { msg: "暂不支持搜索", list: [] };
+        }
+        if (typeof res.json === "function") {
+          try { return clearUnsupportedSignalIfListNonEmpty(await res.json()); } catch { /* 抛原始解析错误 */ }
+        }
+        throw e;
+      }
+    }
+  }
+  return clearUnsupportedSignalIfListNonEmpty(await res.json());
+}
 async function fetchJsonInner(rawUrl: string, authToken = "", timeoutMs?: number, signal?: any): Promise<any> {
   const ms = timeoutMs ?? 8000;
   if (typeof AbortController === "undefined") {
     const res0 = await fetch(rawUrl, authToken ? { headers: { Authorization: "Bearer " + authToken } } : undefined);
     if (!res0.ok) throw new Error("HTTP " + res0.status);
-    return res0.json();
+    return parseJsonResponse(res0);
   }
   const ctrl = new AbortController();
   // 首个 abort 原因定性（同 fetchWithTimeout）：自身超时给错误打
@@ -411,7 +453,7 @@ async function fetchJsonInner(rawUrl: string, authToken = "", timeoutMs?: number
   try {
     const res = await fetch(rawUrl, { ...(authToken ? { headers: { Authorization: "Bearer " + authToken } } : {}), signal: ctrl.signal });
     if (!res.ok) throw new Error("HTTP " + res.status);
-    return await res.json(); // 定时器保持到响应体消费完，慢 body 同样受超时约束
+    return await parseJsonResponse(res); // 定时器保持到响应体消费完，慢 body 同样受超时约束
   } catch (e: any) {
     if (abortCause === "timeout" && e && typeof e === "object") e.__lunaTimeoutMs = ms;
     throw e;
@@ -475,6 +517,10 @@ function recordSourceRoute(key: string, route: "direct" | "proxy" | null) {
 export type FetchJsonOptions = {
   race?: boolean;
   hedgeMs?: number;
+  // 搜索路径（方案 A）：有路由记忆时先行路拿满腿预算、不再二次切 60%，
+  // rememberedHedgeMs 未回才对冲另一路；无记忆维持 800ms 对冲。
+  // 与豆瓣 hedgeMs（有无记忆都封顶独占时长）语义独立，互不影响。
+  rememberedHedgeMs?: number;
   recordRoute?: boolean;
   isUsable?: (d: any) => boolean;
   onRoute?: (info: { route: "direct" | "proxy"; ms: number }) => void;
@@ -587,12 +633,17 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
           });
       };
       // 有记忆且调用方给了 hedgeMs 上限（豆瓣）：记忆路最多独占
-      // hedgeMs 就对冲，不再独占 60% 预算（代理慢时不卡 4.8 秒）
+      // hedgeMs 就对冲，不再独占 60% 预算（代理慢时不卡 4.8 秒）。
+      // 搜索路径 rememberedHedgeMs：有记忆先行路拿满腿预算，
+      // rememberedHedgeMs 未回才对冲（对冲路拿剩余预算）；
+      // 无记忆维持 800ms 对冲，不受 rememberedHedgeMs 影响。
       const hedgeCap = typeof opts?.hedgeMs === "number" && opts.hedgeMs > 0 ? opts.hedgeMs : null;
-      const raceTimer = fresh && hedgeCap === null
+      const rememberedHedge = fresh && typeof opts?.rememberedHedgeMs === "number" && opts.rememberedHedgeMs > 0
+        ? opts.rememberedHedgeMs : null;
+      const raceTimer = fresh && hedgeCap === null && rememberedHedge === null
         ? null
-        : setTimeout(startSecond, Math.min(hedgeCap ?? ROUTE_RACE_DELAY_MS, Math.max(1, budget - 1)));
-      const firstBudget = fresh && hedgeCap === null ? Math.max(1, Math.ceil(budget * 0.6)) : budget;
+        : setTimeout(startSecond, Math.min(rememberedHedge ?? hedgeCap ?? ROUTE_RACE_DELAY_MS, Math.max(1, budget - 1)));
+      const firstBudget = fresh && hedgeCap === null && rememberedHedge === null ? Math.max(1, Math.ceil(budget * 0.6)) : budget;
       runLeg(first, firstCtrl?.signal, firstBudget)
         .then((d) => {
           firstDone = true;
@@ -626,14 +677,25 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
 // 不触发整源回落，非首条个别缺字段也不回落。两段共享 timeoutMs
 // 预算，list 段最多占 60% 给回落留时间；回落结果按 vod_id/片名合并
 // 补字段，不丢 list 已有条目。
-export async function searchCmsByTitle(api: string, title: string, timeoutMs: number, signal?: any, priority: FetchPriority = "interactive", allowFallback = true, onSlotAcquired?: (queueWaitMs: number) => void): Promise<any> {
+export type SearchCmsOptions = {
+  // 搜索路径（方案 A）：list 腿上限由调用方按有效预算公式给定
+  // listCap=clamp(effective-1500,3000,4000)，不再按总预算 60% 切分；
+  // 不传维持现有 60% 分段（豆瓣匹配/播放取址/探活不受影响）。
+  listCapMs?: number;
+  rememberedHedgeMs?: number;
+};
+export async function searchCmsByTitle(api: string, title: string, timeoutMs: number, signal?: any, priority: FetchPriority = "interactive", allowFallback = true, onSlotAcquired?: (queueWaitMs: number) => void, opts?: SearchCmsOptions): Promise<any> {
   const base = `${api.replace(/\/+$/, "")}/`;
   const wd = encodeURIComponent(title);
   const t0 = Date.now();
   let queueWaitMs = 0;
-  const listMs = Math.max(1, Math.ceil(timeoutMs * 0.6));
+  const listMs = typeof opts?.listCapMs === "number" && opts.listCapMs > 0
+    ? Math.max(1, Math.min(timeoutMs, Math.ceil(opts.listCapMs)))
+    : Math.max(1, Math.ceil(timeoutMs * 0.6));
+  const fetchOpts: FetchJsonOptions | undefined = opts?.rememberedHedgeMs
+    ? { rememberedHedgeMs: opts.rememberedHedgeMs } : undefined;
   // L-A：每腿取槽后回调本腿排队等待，调用方记健康耗时时扣除
-  const d = await fetchJsonViaProxy(`${base}?ac=list&wd=${wd}`, "", "", listMs, signal, priority, (ms) => { queueWaitMs = ms; onSlotAcquired?.(ms); });
+  const d = await fetchJsonViaProxy(`${base}?ac=list&wd=${wd}`, "", "", listMs, signal, priority, (ms) => { queueWaitMs = ms; onSlotAcquired?.(ms); }, fetchOpts);
   const list = sanitizeCmsList(d?.list);
   const norm = (x: any) => String(x || "").toLowerCase().replace(/[\s·・:：\-—_()（）【】\[\]]/g, "");
   const q = norm(title);
@@ -653,8 +715,10 @@ export async function searchCmsByTitle(api: string, title: string, timeoutMs: nu
   const total = Number(d?.total) || 0;
   const wdIgnored = relevant.length === 0 && list.length > 0 && (total > 50 || list.length >= 20);
   // 空结果回落受 allowFallback 控制（搜索仅首源，防真无结果全池双倍
-  // 请求）；假阴性/缺字段回落不受限，任一源都补
-  const needsFallback = (list.length === 0 && allowFallback) || (list.length > 0 && ((relevant.length === 0 && !wdIgnored) || missingFields));
+  // 请求）；假阴性/缺字段回落不受限，任一源都补。msg 已明确不支持
+  // 搜索（整改轮1 M3）不回落 videolist 再问一遍同一结论，只发 1 请求
+  const unsupportedSearch = String(d?.msg || "").includes("不支持搜索");
+  const needsFallback = !unsupportedSearch && ((list.length === 0 && allowFallback) || (list.length > 0 && ((relevant.length === 0 && !wdIgnored) || missingFields)));
   if (!needsFallback) return d;
   // 回落预算不被排队吃（复审 M6）：墙钟扣除 list 段排队等待，
   // 只按实际网络耗时扣预算
@@ -662,7 +726,7 @@ export async function searchCmsByTitle(api: string, title: string, timeoutMs: nu
   if (remain <= 0) return d;
   let d2: any;
   try {
-    d2 = await fetchJsonViaProxy(`${base}?ac=videolist&wd=${wd}`, "", "", remain, signal, priority, (ms) => onSlotAcquired?.(ms));
+    d2 = await fetchJsonViaProxy(`${base}?ac=videolist&wd=${wd}`, "", "", remain, signal, priority, (ms) => onSlotAcquired?.(ms), fetchOpts);
   } catch (e) {
     if (signal?.aborted) throw e;
     return d; // 回落失败保留 list 结果，不把已有结果变失败

@@ -403,19 +403,24 @@ describe("异常场景：豆瓣点按直达详情 / 搜索限流", () => {
     await waitFor(() => utils.getByDisplayValue("豆瓣热片一"), { timeout: 6000 });
   });
 
-  it("11.3 搜索并发跑满 4 且不超过 4 个源（修复二期回退）", async () => {
+  // 方案依据（搜索预算方案 A，Lu 2026-12-22 确认）：搜索并发 4→6，
+  // 旧基线峰值 4 已过时；新口径跑满 6 且不超过 6，双向锁死不弱化。
+  it("11.3 搜索并发跑满 6 且不超过 6 个源（方案A 并发 4→6）", async () => {
     await setSources(
       Array.from({ length: 8 }, (_, i) => ({ id: `s${i}`, name: `源${i}`, api: `https://cms-${i}.example.com/api`, enabled: true, isDefault: i === 0 })),
     );
     let inflight = 0;
     let maxInflight = 0;
     let wdCount = 0;
+    // 闸门挂住首波请求测峰值，不靠固定 sleep 猜启动错峰（CI 慢机稳定）
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((r) => { releaseGate = r; });
     fetchRule = async (u: string) => {
       if (u.includes("wd=")) {
         wdCount += 1;
         inflight += 1;
         maxInflight = Math.max(maxInflight, inflight);
-        await new Promise((r) => setTimeout(r, 30));
+        await gate;
         inflight -= 1;
         return { ok: true, status: 200, json: async () => ({ list: [{ ...listItem, vod_name: "并发片" }] }), text: async () => "" };
       }
@@ -428,10 +433,15 @@ describe("异常场景：豆瓣点按直达详情 / 搜索限流", () => {
     await fireEvent.press(utils.getByLabelText("搜索"));
     const input = await waitFor(() => utils.getByPlaceholderText("搜索片名、演员或热播剧..."), { timeout: 6000 });
     await fireEvent.changeText(input, "并发片");
+    // 首波须同时在途 6 个（<6 即并发回退，超时红）；第 7/8 源不得提前启动
+    await waitFor(() => expect(wdCount).toBe(6), { timeout: 4000 });
+    expect(inflight).toBe(6);
+    expect(maxInflight).toBe(6);
+    releaseGate();
     await waitFor(() => expect(utils.getAllByText("并发片").length).toBeGreaterThan(0), { timeout: 8000 });
-    // 等 8 源全部查完再断峰值：跑满 4（<4 红）且不超 4（>4 红），双向锁死
+    // 等 8 源全部查完再断峰值：跑满 6（<6 红）且不超 6（>6 红），双向锁死
     await waitFor(() => expect(wdCount).toBe(8), { timeout: 8000 });
-    expect(maxInflight).toBe(4);
+    expect(maxInflight).toBe(6);
   });
 });
 

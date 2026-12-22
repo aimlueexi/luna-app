@@ -157,11 +157,19 @@ let searchDebounceMs = 500;
 export const __setSearchDebounceMsForTest = (ms: number) => {
   searchDebounceMs = ms;
 };
-let searchDeadlineMs = 10000;
+// 搜索封顶（方案 A，Lu 确认）：12 秒含防抖、从接受查询起算；
+// 独立落态定时器保证封顶必落态，不依赖 fetch 响应 abort
+let searchDeadlineMs = 12000;
 let doubanDeadlineMs = 8000;
 let categoryDeadlineMs = 8000;
 let detailDeadlineMs = 8000;
-export const __setSearchDeadlineMsForTest = (ms: number | null) => { searchDeadlineMs = ms ?? 10000; };
+export const __setSearchDeadlineMsForTest = (ms: number | null) => { searchDeadlineMs = ms ?? 12000; };
+// 单源固定预算（方案 A）：不再按封顶剩余时间切分；有效预算
+// effective=min(6000,remain)，effective<4000 不启动进 unchecked，
+// list 腿上限 listCap=clamp(effective-1500,3000,4000) 永不切到 400ms 级
+const SEARCH_PER_SOURCE_MS = 6000;
+const SEARCH_MIN_EFFECTIVE_MS = 4000;
+const SEARCH_CONCURRENCY = 6;
 export const __setDoubanDeadlineMsForTest = (ms: number | null) => { doubanDeadlineMs = ms ?? 8000; };
 export const __setCategoryDeadlineMsForTest = (ms: number | null) => { categoryDeadlineMs = ms ?? 8000; };
 export const __setDetailDeadlineMsForTest = (ms: number | null) => { detailDeadlineMs = ms ?? 8000; };
@@ -479,6 +487,18 @@ function AppContent() {
   const recordHealthFail = useCallback((api: string, unsupported = false) => {
     const h = healthDecayed(sourceHealthRef.current.get(api));
     sourceHealthRef.current.set(api, { ...h, fails: (h?.fails || 0) + 1, lastFailAt: Date.now(), ...(unsupported ? { unsupportedSearch: true } : {}) });
+    persistHealth();
+  }, [persistHealth]);
+  // 超时降健康序（方案 A）：整轮无成功时不批量记失败账防代理故障
+  // 误杀，但超时源 lastMs 抬到本次有效预算，下一轮排到快源后面；
+  // 代理整体故障时所有源同等降序、相对顺序不变。不改持久化结构，
+  // 复用 lastMs 字段，不动 fails/lastFailAt（不触发熔断/衰减）。
+  const recordHealthSlow = useCallback((api: string, ms: number) => {
+    const h = sourceHealthRef.current.get(api);
+    const prevMs = sanitizeLastMs(h?.lastMs) ?? 0;
+    const sample = sanitizeLastMs(ms);
+    if (sample === undefined || sample <= prevMs) return;
+    sourceHealthRef.current.set(api, { ...h, fails: h?.fails || 0, lastMs: sample });
     persistHealth();
   }, [persistHealth]);
   const sortByHealth = useCallback((pool: VideoSource[], defaultFirst = true) => [...pool].sort((a, b) => {
@@ -2953,6 +2973,28 @@ function AppContent() {
   const searchUncheckedRef = useRef<VideoSource[]>([]);
   const searchContinueRef = useRef(false);
   const [searchRetryNonce, setSearchRetryNonce] = useState(0);
+  // 提交去重轮次登记（方案 A）：key=规范化关键词+源池指纹，nonce 未变
+  // 且 state 为 loading/done-ok（或 partial 且已有结果）时重复触发
+  // （历史点按/提交/依赖引用变化）不重开一轮；继续查找/重新搜索
+  // bump nonce、源池指纹变化、换词才开新轮；全失败提交 bump nonce 重试。
+  const lastSearchRoundRef = useRef<{
+    key: string;
+    nonce: number;
+    seq: number;
+    state: "loading" | "done-ok" | "done-failed" | "partial";
+    hasResults: boolean;
+    progress: { done: number; total: number };
+    skipped: { circuit: number; unsupported: number };
+    cancel?: () => void;
+  } | null>(null);
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 卸载时取消在途轮次（effect 本身不设 cleanup：依赖变化先经去重
+  // 守卫判定，守卫命中不得 abort 在途轮次，见搜索 effect）
+  useEffect(() => () => {
+    lastSearchRoundRef.current?.cancel?.();
+    searchCtrlRef.current?.abort();
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+  }, []);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchProgress, setSearchProgress] = useState({ done: 0, total: 0 });
   const searchSeqRef = useRef(0);
@@ -2971,6 +3013,21 @@ function AppContent() {
       return next;
     });
   }, [markPersistExplicit, guardedSafeSet]);
+  // 同词提交语义（方案 A D3，Lu 确认；整改轮1 L1 补全空）：有结果
+  // 不重查（去重守卫挡住），全失败/全空（done-ok 无结果）/部分态无
+  // 结果提交=重试——filledQuery 已为 null 时 effect 不会因提交重跑，
+  // 须显式 bump nonce 开新轮（nonce 变化绕过去重守卫）。
+  const maybeRetryFailedSearch = useCallback((keyword: string) => {
+    const q = keyword.trim();
+    const round = lastSearchRoundRef.current;
+    if (!q || !round) return;
+    if (round.state !== "done-failed" && !((round.state === "partial" || round.state === "done-ok") && !round.hasResults)) return;
+    const poolKey = videoSources
+      .filter((s) => s.enabled && !((adultFilter || hideAdultSource) && s.isAdult))
+      .map((x) => x.api).sort().join("|");
+    if (round.key !== `${q.toLowerCase()}|${poolKey}`) return;
+    setSearchRetryNonce((n) => n + 1);
+  }, [videoSources, adultFilter, hideAdultSource]);
   const deleteSearchHistoryItem = useCallback((keyword: string) => {
     logFeedback(`操作 搜索 历史删除: ${keyword}`);
     markPersistExplicit(K_SEARCH_HISTORY);
@@ -3147,14 +3204,28 @@ function AppContent() {
     setSearchSourceCount(contributing);
   }, []);
 
-  // 源站搜索：输入后防抖 500ms，向所有启用源并行发 ac=list&wd=，按片名+年份去重合并；
-  // 相关性排序：标题精确匹配 > 前缀匹配 > 其余；竞态守卫：旧请求结果不覆盖新查询（searchSeqRef）。
+  // 源站搜索（方案 A 2026-12-22，Lu 确认：封顶 12s、并发 6、同词有
+  // 结果不重查/全失败可重试、查全部源、不动 UI）：输入后防抖 500ms，
+  // 向所有启用源并行发 ac=list&wd=，按片名+年份去重合并，相关性排序
+  // 精确 > 前缀 > 其余，先回先显。单源固定 6000ms 不按剩余时间切分，
+  // effective<4000 不启动进 unchecked；独立落态定时器封顶必落态、
+  // 迟到丢弃；同词同源池去重守卫只查一轮。竞态守卫 searchSeqRef。
+  // 本 effect 不设 cleanup：依赖变化时先经去重守卫判定，命中不得
+  // abort 在途轮次/清防抖定时器；真正开新轮/清空时才取消旧轮。
   useEffect(() => {
-    const seq = ++searchSeqRef.current;
     const q = searchQuery.trim();
-    setSearchAllFailed(false);
-    setSearchPartial(false);
+    const continuePending = searchContinueRef.current;
+    const cancelPrevRound = () => {
+      lastSearchRoundRef.current?.cancel?.();
+      searchCtrlRef.current?.abort();
+      if (searchTimerRef.current) { clearTimeout(searchTimerRef.current); searchTimerRef.current = null; }
+    };
     if (!q || q === filledQuery) {
+      ++searchSeqRef.current;
+      cancelPrevRound();
+      searchContinueRef.current = false;
+      setSearchAllFailed(false);
+      setSearchPartial(false);
       setSourceSearchResults([]);
       setSearchSourceCount(0);
       setSearchLoading(false);
@@ -3162,72 +3233,196 @@ function AppContent() {
     }
     const pool = videoSources.filter((s) => s.enabled && !((adultFilter || hideAdultSource) && s.isAdult));
     if (pool.length === 0) {
+      ++searchSeqRef.current;
+      cancelPrevRound();
+      searchContinueRef.current = false;
+      setSearchAllFailed(false);
+      setSearchPartial(false);
       setSourceSearchResults([]);
       setSearchSourceCount(0);
       setSearchLoading(false);
       return;
     }
+    const poolKey = pool.map((x) => x.api).sort().join("|");
+    const roundKey = `${q.toLowerCase()}|${poolKey}`;
+    // 去重守卫：同词同源池、nonce 未变、非继续查找，且上一轮在查/
+    // 已查完有结果（或部分态已有结果）→ 不重开一轮、不发请求、
+    // 不重置进度。loading 命中且轮次仍为当前 seq 时原样返回（在途
+    // worker 继续发布）；已落态命中则恢复发布已查结果（清除/填充
+    // 曾清屏时结果不丢）。loading 但 seq 已被清空/填充作废的，
+    // 落到下面开新轮（旧 worker 已被 abort/seq 守卫丢弃）。
+    const prevRound = lastSearchRoundRef.current;
+    if (
+      !continuePending && prevRound && prevRound.key === roundKey &&
+      prevRound.nonce === searchRetryNonce &&
+      (prevRound.state === "loading" || prevRound.state === "done-ok" ||
+        (prevRound.state === "partial" && prevRound.hasResults))
+    ) {
+      if (prevRound.state === "loading") {
+        if (searchSeqRef.current === prevRound.seq) return;
+      } else {
+        const seq = ++searchSeqRef.current;
+        prevRound.seq = seq;
+        setSearchAllFailed(false);
+        setSearchPartial(prevRound.state === "partial");
+        setSearchSkipped(prevRound.skipped);
+        setSearchProgress(prevRound.progress);
+        publishSearchSettled(searchSettledRef.current, q, seq);
+        setSearchLoading(false);
+        return;
+      }
+    }
+    const seq = ++searchSeqRef.current;
+    cancelPrevRound();
+    searchContinueRef.current = false;
+    const continueOnly = continuePending;
+    setSearchAllFailed(false);
+    setSearchPartial(false);
     // 豆瓣回落复用：同关键词已查结果直接发布，不重复请求（超时源不重查）；
     // 超过 30 秒或源池指纹变化（源增删/启停/成人过滤）则丢弃重查
     const preloaded = preloadedSearchRef.current;
-    const poolKey = pool.map((x) => x.api).sort().join("|");
     if (preloaded && preloaded.query.trim() === q && Date.now() - preloaded.at <= 30000 && preloaded.poolKey === poolKey) {
       preloadedSearchRef.current = null;
+      const uncheckedCount = preloaded.unchecked || 0;
+      const allFailed = uncheckedCount === 0 && preloaded.settled.length > 0 &&
+        preloaded.settled.every((r) => r.status === "rejected");
+      searchSettledRef.current = preloaded.settled;
       setSearchProgress({ done: pool.length, total: pool.length });
       searchUncheckedRef.current = preloaded.uncheckedSources || [];
-      if ((preloaded.unchecked || 0) > 0) setSearchPartial(true);
-      else if (preloaded.settled.length > 0 && preloaded.settled.every((r) => r.status === "rejected")) {
+      if (uncheckedCount > 0) setSearchPartial(true);
+      else if (allFailed) {
         setSearchAllFailed(true);
         showToast(t("searchFailed"));
       }
+      lastSearchRoundRef.current = {
+        key: roundKey, nonce: searchRetryNonce, seq,
+        state: uncheckedCount > 0 ? "partial" : allFailed ? "done-failed" : "done-ok",
+        hasResults: preloaded.settled.some((r) => r.status === "fulfilled" && r.value.length > 0),
+        progress: { done: pool.length, total: pool.length },
+        skipped: { circuit: 0, unsupported: 0 },
+      };
       publishSearchSettled(preloaded.settled, q, seq);
       setSearchLoading(false);
       return;
     }
     if (preloaded && preloaded.query.trim() === q) preloadedSearchRef.current = null;
-    const continueOnly = searchContinueRef.current;
-    searchContinueRef.current = false;
     // 继续查找只查跳过/未查源；无存量时不重查全池（防豆瓣回落整池重跑）
     const basePool = continueOnly ? searchUncheckedRef.current : pool;
     if (continueOnly && basePool.length === 0) {
       setSearchPartial(false);
       setSearchLoading(false);
+      lastSearchRoundRef.current = {
+        key: roundKey, nonce: searchRetryNonce, seq, state: "done-ok",
+        hasResults: searchSettledRef.current.some((r) => r.status === "fulfilled" && r.value.length > 0),
+        progress: { done: pool.length, total: pool.length },
+        skipped: { circuit: 0, unsupported: 0 },
+      };
       return;
     }
-    const { ordered, skippedCircuit, skippedUnsupported } = partitionSearchPool(basePool, continueOnly);
-    setSearchSkipped({ circuit: skippedCircuit.length, unsupported: skippedUnsupported.length });
+    // 纯健康序（与分类竞速 M-B 口径一致）：慢默认源不占首槽，
+    // 结果合并口径不变，默认源结果照样上屏
+    const { ordered, skippedCircuit, skippedUnsupported } = partitionSearchPool(basePool, continueOnly, false);
+    const skipped = { circuit: skippedCircuit.length, unsupported: skippedUnsupported.length };
+    setSearchSkipped(skipped);
     // 防闪：防抖窗口内也算加载中，避免先闪一帧「没有找到匹配结果」再出结果
     setSearchLoading(true);
     setSearchProgress({ done: 0, total: ordered.length });
-    const searchTimer = setTimeout(() => {
+    const round: NonNullable<typeof lastSearchRoundRef.current> = {
+      key: roundKey, nonce: searchRetryNonce, seq, state: "loading",
+      hasResults: false, progress: { done: 0, total: ordered.length }, skipped,
+    };
+    lastSearchRoundRef.current = round;
+    // 封顶从接受查询起算（含防抖）：deadline 与独立落态定时器在此登记，
+    // 不等防抖结束；落态不依赖 fetch 是否响应 abort，迟到结果丢弃
+    const deadline = Date.now() + searchDeadlineMs;
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    searchCtrlRef.current = ctrl;
+    const settled: PromiseSettledResult<any[]>[] = continueOnly ? [...searchSettledRef.current] : [];
+    const publish = () => { searchSettledRef.current = settled; publishSearchSettled(settled, q, seq); };
+    const checkedApis = new Set<string>();
+    const startedEffective = new Map<string, number>();
+    const pendingFails: string[] = [];
+    const slowRecords = new Map<string, number>();
+    let roundOk = 0;
+    let landed = false;
+    let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+    const finishRound = (byDeadline: boolean) => {
+      if (landed) return;
+      landed = true;
+      if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+      if (searchTimerRef.current) { clearTimeout(searchTimerRef.current); searchTimerRef.current = null; }
+      if (byDeadline) ctrl?.abort();
+      // 全轮无成功多为代理/网络故障，不批量熔断；有成功才落失败账。
+      // 超时源（含封顶时仍在途的已启动源）降健康序，下一轮排后
+      if (roundOk > 0) pendingFails.forEach((api) => recordHealthFail(api));
+      if (byDeadline) {
+        startedEffective.forEach((effective, api) => {
+          if (!checkedApis.has(api)) slowRecords.set(api, Math.max(slowRecords.get(api) || 0, effective));
+        });
+      }
+      slowRecords.forEach((ms, api) => recordHealthSlow(api, ms));
+      if (seq !== searchSeqRef.current) return;
+      const unchecked = ordered.filter((x) => !checkedApis.has(x.api));
+      searchUncheckedRef.current = [...unchecked, ...skippedCircuit];
+      const partial = unchecked.length > 0 || skippedCircuit.length > 0;
+      const allFailed = !partial && settled.length > 0 && settled.every((r) => r.status === "rejected");
+      setSearchPartial(partial);
+      setSearchAllFailed(allFailed);
+      if (allFailed) showToast(t("searchFailed"));
+      // 进度定格真实落定数，不伪造查完
+      const progress = { done: checkedApis.size, total: ordered.length };
+      setSearchProgress(progress);
+      publish();
+      if (lastSearchRoundRef.current === round) {
+        round.state = partial ? "partial" : allFailed ? "done-failed" : "done-ok";
+        round.hasResults = settled.some((r) => r.status === "fulfilled" && r.value.length > 0);
+        round.progress = progress;
+      }
+      logFeedback(`操作 搜索 查询加载完成: 关键词=${q} 已查${checkedApis.size}/${ordered.length}个源`);
+      setSearchLoading(false);
+    };
+    round.cancel = () => {
+      landed = true;
+      if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+      if (searchTimerRef.current) { clearTimeout(searchTimerRef.current); searchTimerRef.current = null; }
+    };
+    deadlineTimer = setTimeout(() => finishRound(true), searchDeadlineMs);
+    searchTimerRef.current = setTimeout(() => {
+      searchTimerRef.current = null;
+      if (landed || seq !== searchSeqRef.current) return;
       logFeedback(`操作 搜索 查询加载开始: 关键词=${q} ${ordered.length}个源`);
       setSearchLoading(true);
       setSearchProgress({ done: 0, total: ordered.length });
-      // 限流并发（同时最多 4 个源，修复二期回退）+ 渐进出结果；
-      // 哪个源先回来先合并显示，不等全部查完。ac=list 小响应，首源
-      // list 空回落 videolist（防全池双倍请求），全源假阴性/缺字段
-      // 都回落补字段（审查 H2），两段共享预算
-      const settled: PromiseSettledResult<any[]>[] = continueOnly ? [...searchSettledRef.current] : [];
-      const publish = () => { searchSettledRef.current = settled; publishSearchSettled(settled, q, seq); };
+      if (ordered.length === 0) { finishRound(false); return; }
+      // 并发 6（Lu 确认）+ 渐进出结果：哪个源先回来先合并显示。
+      // 单源固定 6000ms、effective=min(6000,remain)，effective<4000
+      // 不启动进 unchecked（不发注定超时的请求）；list 腿上限
+      // clamp(effective-1500,3000,4000)，竞速腿 rememberedHedgeMs
+      // 1500 不再二次切 60%。ac=list 空回落 videolist 仅首源
+      // （防全池双倍请求），假阴性/缺字段回落任一源，两段共享预算。
       let cursor = 0;
-      const pendingFails: string[] = [];
-      let roundOk = 0;
-      const checkedApis = new Set<string>();
-      const deadline = Date.now() + searchDeadlineMs;
-      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-      searchCtrlRef.current = ctrl;
-      const deadlineTimer = ctrl ? setTimeout(() => ctrl.abort(), searchDeadlineMs) : null;
+      // 启动下限=封顶最后三分之一不启动新源：生产封顶 12000 时
+      // 下限 4000；测试接缝把封顶注入到 700ms 模拟封顶落态时
+      // 下限等比缩小，否则整轮零启动、封顶语义无法被旧用例验证
+      const minEffectiveMs = Math.min(SEARCH_MIN_EFFECTIVE_MS, Math.ceil(searchDeadlineMs / 3));
       const worker = async () => {
         while (cursor < ordered.length) {
-          if (seq !== searchSeqRef.current) return;
+          if (landed || seq !== searchSeqRef.current) return;
           const remain = deadline - Date.now();
-          if (remain <= 0) return;
+          const effective = Math.min(SEARCH_PER_SOURCE_MS, remain);
+          if (effective < minEffectiveMs) return;
           const srcIdx = cursor++;
           const src = ordered[srcIdx];
+          startedEffective.set(src.api, effective);
+          const listCap = Math.min(4000, Math.max(3000, effective - 1500));
           const t0 = Date.now();
           let queueWaitMs = 0;
           try {
-            const d = await searchCmsByTitle(src.api, q, Math.min(TIMEOUT_SEARCH, remain), ctrl?.signal, "interactive", srcIdx === 0, (ms) => { queueWaitMs += ms; });
+            // 单源总预算固定 6000 不切分；effective 只定启动下限与
+            // listCap，墙钟由封顶落态定时器 abort 兜底（在途源进
+            // unchecked 落部分态，与旧封顶 abort 语义一致）
+            const d = await searchCmsByTitle(src.api, q, SEARCH_PER_SOURCE_MS, ctrl?.signal, "interactive", srcIdx === 0, (ms) => { queueWaitMs += ms; }, { listCapMs: listCap, rememberedHedgeMs: 1500 });
+            if (landed || seq !== searchSeqRef.current) return; // 迟到丢弃，不回写不改进度
             if (String(d?.msg || "").includes("不支持搜索")) {
               recordHealthFail(src.api, true);
               settled.push({ status: "fulfilled", value: [] });
@@ -3239,43 +3434,34 @@ function AppContent() {
             }
             checkedApis.add(src.api);
           } catch (e: any) {
-            if (ctrl?.signal.aborted || e?.name === "AbortError") return;
+            if (landed || seq !== searchSeqRef.current) return; // 迟到/作废丢弃
+            // 外部 abort（封顶落态已由 finishRound 处理/换词作废）不计查；
+            // 单源自身超时（AbortError 但外层未 abort）计已查+降健康序
+            if (ctrl?.signal.aborted) return;
+            const timedOut = e?.__lunaTimeoutMs !== undefined || e?.name === "AbortError";
+            if (timedOut) slowRecords.set(src.api, Math.max(slowRecords.get(src.api) || 0, effective));
             if (!isProxyNetworkError(e)) pendingFails.push(src.api);
             checkedApis.add(src.api);
             settled.push({ status: "rejected", reason: e });
           }
-          if (seq === searchSeqRef.current) {
+          if (!landed && seq === searchSeqRef.current) {
             setSearchProgress((pr) => ({ ...pr, done: pr.done + 1 }));
             publish();
           }
         }
       };
-      Promise.all(Array.from({ length: Math.min(4, ordered.length) }, () => worker()))
-        .then(() => {
-          if (deadlineTimer) clearTimeout(deadlineTimer);
-          // 全轮无成功多为代理/网络故障，不批量熔断；有成功才落失败账
-          if (roundOk > 0) pendingFails.forEach((api) => recordHealthFail(api));
-          if (seq !== searchSeqRef.current) return;
-          const unchecked = ordered.filter((x) => !checkedApis.has(x.api));
-          searchUncheckedRef.current = [...unchecked, ...skippedCircuit];
-          if (unchecked.length > 0 || skippedCircuit.length > 0) setSearchPartial(true);
-          else if (settled.length > 0 && settled.every((r) => r.status === "rejected")) {
-            setSearchAllFailed(true);
-            showToast(t("searchFailed"));
-          }
-          publish();
-          logFeedback(`操作 搜索 查询加载完成: 关键词=${q} 已查${checkedApis.size}/${ordered.length}个源`);
-          setSearchLoading(false);
-        })
+      Promise.all(Array.from({ length: Math.min(SEARCH_CONCURRENCY, ordered.length) }, () => worker()))
+        .then(() => finishRound(false))
         .catch(() => {
-          if (seq !== searchSeqRef.current) return;
+          if (landed || seq !== searchSeqRef.current) return;
+          landed = true;
+          if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
           logFeedback(`操作 搜索 查询加载失败: 关键词=${q}`);
           setSourceSearchResults([]);
           setSearchSourceCount(0);
           setSearchLoading(false);
         });
     }, searchDebounceMs);
-    return () => { clearTimeout(searchTimer); searchCtrlRef.current?.abort(); };
   }, [searchQuery, filledQuery, videoSources, adultFilter, hideAdultSource, searchRetryNonce, showToast, t, publishSearchSettled, partitionSearchPool]);
 
   // 搜索页本地结果：已在本地的数据（观看历史 + 最新上映）里按标题匹配（对齐参考版口径，不含追剧池），
@@ -3629,6 +3815,7 @@ function AppContent() {
                       setFilledQuery(null);
                       setSearchQuery(h.keyword);
                       recordSearch(h.keyword);
+                      maybeRetryFailedSearch(h.keyword);
                     }}
                   >
                     <Text style={styles.searchHistText} numberOfLines={1}>
@@ -3671,6 +3858,7 @@ function AppContent() {
                       logFeedback(`操作 搜索 热搜推荐热门 点按提交查询关键词: ${it.title}`);
                       setFilledQuery(null);
                       setSearchQuery(it.title);
+                      maybeRetryFailedSearch(it.title);
                     }}
                   >
                     <Text style={styles.searchChipText} numberOfLines={1}>
@@ -4040,6 +4228,7 @@ function AppContent() {
                   if (searchKeyboardVisibleRef.current) suppressKeyboardHideRef.current = Date.now();
                   setFilledQuery(null);
                   recordSearch(searchQuery);
+                  maybeRetryFailedSearch(searchQuery);
                 }}
                 placeholder={t("searchPlaceholder")}
                 placeholderTextColor={C.muted}

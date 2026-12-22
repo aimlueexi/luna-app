@@ -1,9 +1,9 @@
 // QA 基线（2026-12-15，卡顿修复二期 B 批 + 直连竞速；#28 真机全挂后）。
 // 方案：solution-lag-fix2-20261215.md + direct-first-scheme-20261215.md。
 // 只 QA 改用例，开发只改业务代码。断言即验收标准，不得降标：
-// ① 参数回退：搜索单请求 8 秒（TIMEOUT_SEARCH=8000）、并发上限 4 且能
-//    跑满 4、总封顶 10 秒；搜索用 ac=list 小响应，list 无结果才回落
-//    ac=videolist。5 秒/并发6 已被真机证伪，不得回退到该组参数。
+// ① 参数（2026-12-22 搜索批方案A更新）：搜索单请求 8 秒
+//    （TIMEOUT_SEARCH=8000）、并发上限 6 且能跑满 6、总封顶 12 秒；
+//    搜索用 ac=list 小响应，list 无结果才回落 ac=videolist。
 // ② 队列分级：交互请求（搜索/分类/详情/播放解析）优先于后台
 //    （海报补图/预热/首页竞速）；排队时间不计入单请求网络超时，
 //    只受总封顶约束。接缝：fetchJson/fetchJsonViaProxy 第 5 参
@@ -118,15 +118,15 @@ afterEach(async () => {
 });
 
 describe("修复二期：参数回退/ac=list", () => {
-  it("F1 参数默认值：单请求8秒、搜索封顶10秒、分类8秒、详情8秒", () => {
+  it("F1 参数默认值：单请求8秒、搜索封顶12秒、分类8秒、详情8秒", () => {
     expect(TIMEOUT_SEARCH).toBe(8000);
     const app = appHooks();
-    expect(app.__getSearchDeadlineMsForTest?.()).toBe(10000);
+    expect(app.__getSearchDeadlineMsForTest?.()).toBe(12000);
     expect(app.__getCategoryDeadlineMsForTest?.()).toBe(8000);
     expect(app.__getDetailDeadlineMsForTest?.()).toBe(8000);
   });
 
-  it("F2 搜索并发跑满4且不超过4", async () => {
+  it("F2 搜索并发跑满6且不超过6", async () => {
     await seed([1, 2, 3, 4, 5, 6, 7, 8].map((n) => src(n)));
     const gates = new Map<number, ReturnType<typeof deferred<any>>>();
     let active = 0;
@@ -145,16 +145,16 @@ describe("修复二期：参数回退/ac=list", () => {
     };
     const u = await render(<App />);
     await openSearch(u, "并发回退片");
-    await waitFor(() => expect(wdRequests()).toHaveLength(4), { timeout: 4000 });
+    await waitFor(() => expect(wdRequests()).toHaveLength(6), { timeout: 4000 });
     await act(async () => {});
-    expect(wdRequests()).toHaveLength(4);
-    expect(maxActive).toBe(4);
-    for (let round = 0; round < 3; round += 1) {
+    expect(wdRequests()).toHaveLength(6);
+    expect(maxActive).toBe(6);
+    for (let round = 0; round < 12 && !u.queryByText("没有找到匹配结果"); round += 1) {
       await act(async () => { [...gates.values()].forEach((g) => g.resolve(jsonRes({ list: [] }))); });
       await act(async () => {});
     }
     await waitFor(() => u.getByText("没有找到匹配结果"), { timeout: 4000 });
-    expect(maxActive).toBe(4);
+    expect(maxActive).toBe(6);
   });
 
   it("F3a 搜索用 ac=list 小响应出结果，不发 ac=videolist", async () => {
