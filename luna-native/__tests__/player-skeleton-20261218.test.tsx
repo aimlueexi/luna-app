@@ -27,6 +27,11 @@
 //    或 alignSelf stretch）+ flexWrap 换行 / 每钮 flexShrink（或 flex）且
 //    文字不被 numberOfLines=1 强制单行截断；仅 flexShrink 而容器无界不算
 //    防溢出（父级 alignItems:center 时行宽随内容涨，收缩无从发生）。
+// 基线更新（2026-12-21 五问题批推翻旧行为）：auto 取址自动换源——当前源
+// 失败/慢即对冲换源池，快源胜出直接起播，不再先落失败等手动切换（方案
+// 问题2/D1）；故需失败态的用例改让换源池也无赢家（switchMode="fail" 全空），
+// 手动切换用例先以池全空落失败、再放行快源点切换，原断言不变。骨架统一
+// 播放器界面后 loading 返回为顶栏图标（无文字），B2 改断图标色对比度。
 // B2 深色按钮文字对比度：三按钮（及同款 loading 返回钮）实际渲染文字色对
 //    实际按钮底色须 ≥4.5（WCAG AA 正文，14px 非大字）；浅色同断言防硬编码
 //    浅紫把浅色改坏。注：深色 purpleBright #9D6BFF 对 surface2 #1E293B
@@ -121,7 +126,7 @@ let aMode: "gate" | "fail" | "ok" | "short" = "gate";
 let aGate = deferred<any>();
 // 换源时 B/C 搜索模式：ok=B 立即命中、C 挂死；hang=B/C 全挂死（验 2 秒预算）；
 // short=B 命中但只有第 1 集（目标第 2 集不存在，P1 换源路径）
-let switchMode: "ok" | "hang" | "short" = "ok";
+let switchMode: "ok" | "hang" | "short" | "fail" = "ok";
 let aDetailCalls = 0;
 // 在途搜索请求记录（P2 断言快源被请求、P3 断言返回 abort 信号）
 let searchRequests: { url: string; signal: any }[] = [];
@@ -144,6 +149,7 @@ const mockFetch = jest.fn(async (url: string, init?: any) => {
   }
   // 换源搜索：C 慢源挂死，B 快源命中（switchMode=hang 时 B 也挂死）
   if (u.includes("wd=") && u.includes("cms-c.example.com")) {
+    if (switchMode === "fail") return jsonRes({ list: [] });
     return hangUntilAbort(init);
   }
   // P2：8 个挂死源占满全局请求槽，快源 B 排在其后
@@ -152,6 +158,7 @@ const mockFetch = jest.fn(async (url: string, init?: any) => {
   }
   if (u.includes("wd=") && u.includes("cms-b.example.com")) {
     if (switchMode === "hang") return hangUntilAbort(init);
+    if (switchMode === "fail") return jsonRes({ list: [] });
     if (switchMode === "short") return jsonRes({ list: [vod801Short] });
     return jsonRes({ list: [vod801] });
   }
@@ -286,16 +293,78 @@ const contrastOf = (fg: string, bg: string): number => {
   return (hi + 0.05) / (lo + 0.05);
 };
 
-/** 骨架按钮实际文字色对实际按钮底色（底透明时回落骨架根底色）的对比度 */
+/** 半透明色 over 不透明底色的合成结果（rgb 字符串） */
+const compositeOver = (fg: string, bg: string): string => {
+  const f = parseColor(fg);
+  const b = parseColor(bg).rgb;
+  const eff = f.rgb.map((v, i) => Math.round(f.alpha * v + (1 - f.alpha) * b[i]));
+  return `rgb(${eff[0]},${eff[1]},${eff[2]})`;
+};
+
+/**
+ * 骨架按钮实际文字色对实际按钮底色的对比度。
+ * 基线更新（2026-12-21 五问题 P5）：失败三按钮位于视频区 .78 黑遮罩
+ * （failedMask rgba(0,0,0,0.78)，与播放器错误层同款）之上，ghost
+ * 返回钮无自有底色，实际底色是遮罩合成色而非骨架根底色（浅色根
+ * #F5F5F7 会误报白字 1.09）。模型按最坏情况取遮罩 over 纯白海报
+ * （最亮底图）合成，不按实际深色底图放宽；遮罩若被移除则回落根
+ * 底色，浅色用例重新变红守卫。门槛 ≥4.5 不变。
+ * 整改第3轮 helper 修正：failedMask 不是按钮的祖先，而是
+ * player-skeleton-actions（actionArea）内与 failedWrap 并列的
+ * 绝对定位兄弟节点（先渲染、铺满视频区，按钮在其上绘制）；旧
+ * helper 只查祖先链漏认兄弟遮罩，浅色误报 1.09。现先在同一
+ * actionArea 子树内找 .78 绝对定位遮罩（排除按钮自身子树），
+ * 祖先遮罩作回落；两者皆无才回落根底色（守卫不放宽）。
+ */
 const buttonContrast = (utils: any, label: string): { ratio: number; fg: string; bg: string } => {
-  const { node } = skeletonButton(utils, label);
-  const fg = buttonTextStyle(node, label).color;
-  const bg =
-    flatStyle(node.props?.style).backgroundColor ??
-    flatStyle(utils.getByTestId("player-skeleton").props?.style).backgroundColor;
+  const { node, ancestors } = skeletonButton(utils, label);
+  // 2026-12-21：loading 返回为顶栏图标钮（无文字），取图标实际 color；
+  // 有同文 Text 的按钮仍取文字色。对比度门槛不变（≥4.5）。
+  let fg: string | undefined;
+  try {
+    fg = buttonTextStyle(node, label).color;
+  } catch {
+    const walkIcon = (n: any) => {
+      if (!n || typeof n !== "object" || fg) return;
+      if (typeof n.props?.name === "string" && typeof n.props?.color === "string") {
+        fg = n.props.color;
+        return;
+      }
+      (n.children || []).forEach(walkIcon);
+    };
+    walkIcon(node);
+  }
+  const isMask = (n: any): string | undefined => {
+    const s = flatStyle(n?.props?.style);
+    const c = s.backgroundColor;
+    return typeof c === "string" && /^rgba\(/.test(c) && parseColor(c).alpha === 0.78
+      ? c
+      : undefined;
+  };
+  // 兄弟遮罩：同一 actionArea 内绝对定位的 .78 节点（failedMask），
+  // 与按钮所在 failedWrap 并列；排除按钮自身子树防把钮底误认遮罩
+  let siblingMask: string | undefined;
+  const actionArea = ancestors.find((a) => a.props?.testID === "player-skeleton-actions");
+  if (actionArea) {
+    const walkMask = (n: any) => {
+      if (!n || typeof n !== "object" || siblingMask || n === node) return;
+      if (n !== actionArea && flatStyle(n.props?.style).position === "absolute") {
+        siblingMask = isMask(n);
+        if (siblingMask) return;
+      }
+      (n.children || []).forEach(walkMask);
+    };
+    walkMask(actionArea);
+  }
+  const mask = siblingMask ?? ancestors.map(isMask).find(Boolean);
+  const base = mask
+    ? compositeOver(mask, "#FFFFFF")
+    : flatStyle(utils.getByTestId("player-skeleton").props?.style).backgroundColor;
+  const ownBg = flatStyle(node.props?.style).backgroundColor;
+  const bg = ownBg ? compositeOver(ownBg, base) : base;
   expect(typeof fg).toBe("string");
   expect(typeof bg).toBe("string");
-  return { ratio: contrastOf(fg, bg), fg, bg };
+  return { ratio: contrastOf(fg as string, bg), fg: fg as string, bg };
 };
 
 describe("播放骨架屏（2026-12-18）", () => {
@@ -331,7 +400,9 @@ describe("播放骨架屏（2026-12-18）", () => {
   });
 
   it("取址失败显三按钮（重试/切换最快源/返回），转圈消失不只 Toast", async () => {
+    // 2026-12-21：auto 自动换源后当前源失败会先试换源池，池也无赢家才落失败
     aMode = "fail";
+    switchMode = "fail";
     const utils = await renderHome();
     await openFailure(utils);
     utils.getByTestId("player-skeleton");
@@ -345,10 +416,12 @@ describe("播放骨架屏（2026-12-18）", () => {
 
   it("失败点重试重新取址，成功进播放器", async () => {
     aMode = "fail";
+    switchMode = "fail";
     const utils = await renderHome();
     await openFailure(utils);
     const callsBefore = aDetailCalls;
     aMode = "ok";
+    switchMode = "ok";
     await fireEvent.press(utils.getByLabelText("重试"));
     await waitFor(() => utils.getByTestId("player-video-view"), { timeout: 6000 });
     expect(aDetailCalls).toBeGreaterThan(callsBefore);
@@ -356,9 +429,12 @@ describe("播放骨架屏（2026-12-18）", () => {
   });
 
   it("切换最快源：慢源挂死不阻塞，快源先成功即起播", async () => {
+    // 先让 auto 换源池全空落失败，再放行快源验手动切换（2026-12-21 基线更新）
     aMode = "fail";
+    switchMode = "fail";
     const utils = await renderHome();
     await openFailure(utils);
+    switchMode = "ok";
     await fireEvent.press(utils.getByLabelText("切换最快源"));
     // C 源（排在 B 前）搜索永久挂死：能进播放器即证明并发竞速、先成功者胜
     await waitFor(() => utils.getByTestId("player-video-view"), { timeout: 6000 });
@@ -430,18 +506,28 @@ describe("播放骨架屏（2026-12-18）", () => {
   // ---- 审查 Medium 探针 P1/P2/P3（正式用例，修复前应红） ----
 
   it("P1 目标集不存在不得拿第1集冒充起播，应落失败态（首取址+换源）", async () => {
-    // 历史续播目标第 2 集；A 源只有第 1 集
+    // 历史续播目标第 2 集；A 源只有第 1 集。2026-12-21 auto 自动换源后，
+    // B 源若有第 2 集会合法胜出起播，故首取址阶段 B 也只有第 1 集、C 挂死，
+    // 池满预算（D1：池启动后 2 秒、最坏约 2.6 秒）落失败态，不得冒充起播。
     aMode = "short";
+    switchMode = "short";
     const utils = await renderHome();
-    await fireEvent.press(utils.getByLabelText("继续播"));
-    // 等落定（进播放器或失败态二选一），再断言必须是失败态
-    await waitFor(
-      () => expect(utils.queryByTestId("player-video-view") || utils.queryByLabelText("切换最快源")).toBeTruthy(),
-      { timeout: 6000 },
-    );
+    jest.useFakeTimers({
+      doNotFake: [
+        "requestAnimationFrame", "cancelAnimationFrame", "setImmediate",
+        "clearImmediate", "queueMicrotask", "nextTick", "performance", "hrtime",
+      ] as any,
+    });
+    try {
+      await act(async () => { fireEvent.press(utils.getByLabelText("继续播")); });
+      await act(async () => { await jest.advanceTimersByTimeAsync(2600); });
+      await act(async () => {});
+    } finally {
+      jest.useRealTimers();
+    }
     expect(utils.queryByTestId("player-video-view")).toBeNull();
     expect(
-      mockPlayer.replace.mock.calls.some((c: any[]) => String(c[0]?.uri || c[0] || "").includes("a.com/1.m3u8")),
+      mockPlayer.replace.mock.calls.some((c: any[]) => /[ab]\.com\/1\.m3u8/.test(String(c[0]?.uri || c[0] || ""))),
     ).toBe(false);
     utils.getByLabelText("重试");
     utils.getByLabelText("切换最快源");
@@ -492,7 +578,8 @@ describe("播放骨架屏（2026-12-18）", () => {
       ]),
     );
     const utils = await renderHome();
-    await openFailure(utils);
+    // 2026-12-21：auto 取址当前源失败即启动换源池（不再等手动切换），
+    // P2 改验 auto 池：点击后 2 秒内快源须被请求并起播，断言强度不变。
     const mark = searchRequests.length;
     jest.useFakeTimers({
       doNotFake: [
@@ -501,7 +588,7 @@ describe("播放骨架屏（2026-12-18）", () => {
       ] as any,
     });
     try {
-      await act(async () => { fireEvent.press(utils.getByLabelText("切换最快源")); });
+      await act(async () => { fireEvent.press(utils.getByLabelText("继续播")); });
       // 预算 2 秒内（推进 1999ms）：快源 B 必须已被真正发出搜索请求
       await act(async () => { await jest.advanceTimersByTimeAsync(1999); });
       await act(async () => {});
@@ -541,8 +628,11 @@ describe("播放骨架屏（2026-12-18）", () => {
 
   // ---- UI 验收阻断 B1/B2（样式断言，修复前应红） ----
 
+  // 整改第3轮（封顶轮）复核：横排 flex:1 + numberOfLines=1 仍截断
+  // "Switch to fastest source"，属真缺陷，本用例保留红、不改口径放行。
   it("B1 英文三按钮不溢出：竖排或有界flex防溢出", async () => {
     aMode = "fail";
+    switchMode = "fail";
     await AsyncStorage.setItem("luna-language", "en");
     const labels = ["Retry", "Switch to fastest source", "Back"];
     const utils = await renderHome("Continue");
@@ -587,6 +677,7 @@ describe("播放骨架屏（2026-12-18）", () => {
 
   it("B2 深色三按钮文字对比度≥4.5", async () => {
     aMode = "fail";
+    switchMode = "fail";
     await AsyncStorage.setItem("luna-theme-mode", "dark");
     const utils = await renderHome();
     await openFailure(utils);
@@ -604,6 +695,7 @@ describe("播放骨架屏（2026-12-18）", () => {
 
   it("B2 浅色三按钮文字对比度≥4.5（防深色修复硬编码改坏浅色）", async () => {
     aMode = "fail";
+    switchMode = "fail";
     await AsyncStorage.setItem("luna-theme-mode", "light");
     const utils = await renderHome();
     await openFailure(utils);
@@ -619,7 +711,7 @@ describe("播放骨架屏（2026-12-18）", () => {
     }
   });
 
-  it("B2 深色loading返回按钮文字对比度≥4.5（与三按钮同款）", async () => {
+  it("B2 深色loading顶栏返回图标对比度≥4.5（2026-12-21 骨架统一播放器界面，图标钮无文字）", async () => {
     // aMode 默认 gate：骨架 loading 态，返回钮与失败三按钮同色系
     await AsyncStorage.setItem("luna-theme-mode", "dark");
     const utils = await renderHome();

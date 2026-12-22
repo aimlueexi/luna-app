@@ -179,15 +179,21 @@ describe("播放器（批次 3）", () => {
     mockPlayer.duration = 100;
   });
 
-  it("错误层：播放失败显示重试，点按重试后消失", async () => {
+  it("报错进池无候选落骨架失败：显示重试，点按重试后消失（M1）", async () => {
+    // 基线更新（2026-12-21 五问题整改 M1）：播放报错先走 resolver
+    // 换源池；本套件单源、池无候选，落骨架失败态（标题「无法获取
+    // 播放地址」）而非旧 Player 错误层。说明文案/重试后失败消失
+    // 断言不变，并加严骨架出现与消失。
     const utils = await render(<App />);
     await openPlayer(utils);
-    const { getByText, queryByText } = utils;
+    const { getByText, queryByText, getByTestId, queryByTestId } = utils;
     await emit("statusChange", { status: "error" });
-    await waitFor(() => getByText("播放失败"));
+    await waitFor(() => getByText("无法获取播放地址"), WAIT);
+    getByTestId("player-skeleton");
     getByText("当前源无法播放，可重试或切换到其他源。");
     await fireEvent.press(getByText("重试"));
-    await waitFor(() => expect(queryByText("播放失败")).toBeNull());
+    await waitFor(() => expect(queryByText("无法获取播放地址")).toBeNull(), WAIT);
+    expect(queryByTestId("player-skeleton")).toBeNull();
   });
 
   it("画质 sheet 诚实显示单码率，倍速 sheet 切换倍速", async () => {

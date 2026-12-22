@@ -469,11 +469,22 @@ function recordSourceRoute(key: string, route: "direct" | "proxy" | null) {
   }
 }
 
+// 竞速选项（五问题 P1）：是否竞速由调用方显式声明，不再只靠 URL 猜测；
+// 默认保持现状（带 ac= 的 CMS 请求竞速、interactive 才记路由、记忆路
+// 独占 60% 预算）。豆瓣显式 race+hedgeMs 上限+recordRoute+isUsable。
+export type FetchJsonOptions = {
+  race?: boolean;
+  hedgeMs?: number;
+  recordRoute?: boolean;
+  isUsable?: (d: any) => boolean;
+  onRoute?: (info: { route: "direct" | "proxy"; ms: number }) => void;
+};
+
 // 经通用代理转发（proxyBase 为空时用 App 注入的当前通用代理；都为空则直连）。
-// CMS 请求（带 ac=）在有代理时走直连竞速；非 CMS（豆瓣等）保持原代理路径。
-export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToken = "", timeoutMs?: number, signal?: any, priority: FetchPriority = "interactive", onQueueWait?: (ms: number) => void): Promise<any> {
+export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToken = "", timeoutMs?: number, signal?: any, priority: FetchPriority = "interactive", onQueueWait?: (ms: number) => void, opts?: FetchJsonOptions): Promise<any> {
   const proxy = (proxyBase || currentGeneralProxy || "").trim();
-  if (!proxy || !/[?&]ac=/.test(rawUrl)) {
+  const raceEnabled = opts?.race ?? /[?&]ac=/.test(rawUrl);
+  if (!proxy || !raceEnabled) {
     return fetchJson(proxyFetchUrl(rawUrl, proxy), authToken, timeoutMs, signal, priority, onQueueWait);
   }
   const key = sourceRouteKey(rawUrl);
@@ -505,6 +516,14 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
       let firstErr: any = null;
       let secondErr: any = null;
       let secondStarted = false;
+      // isUsable 为假的成功响应（豆瓣空 subjects/反爬）：不判胜、立即
+      // 对冲另一路；两路都不可用（或一路不可用一路网络失败）返回最后
+      // 一份不可用响应落空态，只有两路都网络失败才抛错
+      let firstDone = false;
+      let secondDone = false;
+      let unusableData: any = undefined;
+      let hasUnusable = false;
+      const recordRoute = opts?.recordRoute ?? priority === "interactive";
       const firstCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
       const secondCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
       const onOuterAbort = () => { firstCtrl?.abort(); secondCtrl?.abort(); };
@@ -519,42 +538,75 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
         done = true;
         cleanup();
         (route === first ? secondCtrl : firstCtrl)?.abort();
-        if (!signal?.aborted && priority === "interactive") recordSourceRoute(key, route);
+        if (!signal?.aborted && recordRoute) recordSourceRoute(key, route);
+        opts?.onRoute?.({ route, ms: Date.now() - t0 });
         resolve(d);
       };
       const fail = () => {
         if (done) return;
         done = true;
         cleanup();
+        if (hasUnusable && !signal?.aborted) { resolve(unusableData); return; }
         // 两路都失败才算源失败；清记忆下次重新竞速（后台不清，复审 M4）
-        if (!signal?.aborted && priority === "interactive") recordSourceRoute(key, null);
+        if (!signal?.aborted && recordRoute) recordSourceRoute(key, null);
         reject(secondErr || firstErr || new Error("连接失败"));
+      };
+      const onUnusable = (d: any, isFirst: boolean) => {
+        if (done) return;
+        unusableData = d;
+        hasUnusable = true;
+        if (signal?.aborted) { fail(); return; }
+        if (isFirst) {
+          startSecond();
+          // C1 反序：对冲路先回不可用（secondDone 且无 secondErr）、
+          // 先行路后回不可用时两路均已落定，须回不可用响应落定，
+          // 只查 secondErr 会无人落定挂死并泄漏全局槽
+          if (secondErr || secondDone) fail();
+        } else if (firstErr || firstDone) fail();
+        // 第二路不可用而第一路仍在途：等第一路落定（胜/不可用/失败）
       };
       const startSecond = () => {
         if (done || secondStarted) return;
         secondStarted = true;
         const remain = budget - (Date.now() - t0);
-        if (remain <= 0) { if (firstErr) fail(); return; }
+        // C1：先行路不可用（空响应）也算已落定，预算耗尽须回不可用
+        // 响应落定，不得只等 firstErr 而悬挂泄漏全局槽
+        if (remain <= 0) { if (firstErr || hasUnusable) fail(); return; }
         runLeg(second, secondCtrl?.signal, remain)
-          .then((d) => win(second, d))
+          .then((d) => {
+            secondDone = true;
+            if (opts?.isUsable && !opts.isUsable(d)) { onUnusable(d, false); return; }
+            win(second, d);
+          })
           .catch((e) => {
+            secondDone = true;
             secondErr = e;
-            if (firstErr || signal?.aborted) fail();
+            // C1：先行路已回不可用响应时对冲路失败/超时即落定（回
+            // 不可用响应）；先行路仍在途时等其胜负，不提前失败
+            if (firstErr || hasUnusable || signal?.aborted) fail();
           });
       };
-      const raceTimer = fresh
+      // 有记忆且调用方给了 hedgeMs 上限（豆瓣）：记忆路最多独占
+      // hedgeMs 就对冲，不再独占 60% 预算（代理慢时不卡 4.8 秒）
+      const hedgeCap = typeof opts?.hedgeMs === "number" && opts.hedgeMs > 0 ? opts.hedgeMs : null;
+      const raceTimer = fresh && hedgeCap === null
         ? null
-        : setTimeout(startSecond, Math.min(ROUTE_RACE_DELAY_MS, Math.max(1, budget - 1)));
-      const firstBudget = fresh ? Math.max(1, Math.ceil(budget * 0.6)) : budget;
+        : setTimeout(startSecond, Math.min(hedgeCap ?? ROUTE_RACE_DELAY_MS, Math.max(1, budget - 1)));
+      const firstBudget = fresh && hedgeCap === null ? Math.max(1, Math.ceil(budget * 0.6)) : budget;
       runLeg(first, firstCtrl?.signal, firstBudget)
-        .then((d) => win(first, d))
+        .then((d) => {
+          firstDone = true;
+          if (opts?.isUsable && !opts.isUsable(d)) { onUnusable(d, true); return; }
+          win(first, d);
+        })
         .catch((e) => {
+          firstDone = true;
           firstErr = e;
           if (done) return;
           if (signal?.aborted) { fail(); return; }
           // 先行路先失败不等 800ms，立即对冲另一路
           startSecond();
-          if (secondErr) fail();
+          if (secondErr || hasUnusable) fail();
         });
     });
   } catch (e) {
@@ -1118,18 +1170,26 @@ export function sourceFailureReason(e: any): string {
   return "连接失败";
 }
 
-// 分类表净化：只保留 type_id/type_name 有效元素，坏元素丢弃、type_id 去重
-export function sanitizeCmsClasses(raw: any): any[] {
+// 分类表规范化（五问题 P4）：输出 {type_id,type_name,type_pid} 全字符串，
+// 保留父子关系 type_pid 供父签聚合；pid 缺失/非法/自指记 ""（未知，
+// 不当父签也不当子签），pid="0" 为源站顶层标记原样保留；多余字段不
+// 透传。旧缓存（数字 id/pid、无 pid）经同一函数读入即规范化兼容。
+export type CmsClass = { type_id: string; type_name: string; type_pid: string };
+export function sanitizeCmsClasses(raw: any): CmsClass[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
-  return raw.filter((c: any) => {
-    if (!c || typeof c !== "object") return false;
+  const out: CmsClass[] = [];
+  for (const c of raw) {
+    if (!c || typeof c !== "object" || Array.isArray(c)) continue;
     const id = String(c.type_id ?? "").trim();
     const name = typeof c.type_name === "string" ? c.type_name.trim() : "";
-    if (!id || id === "0" || !name || seen.has(id)) return false;
+    if (!id || id === "0" || !name || seen.has(id)) continue;
     seen.add(id);
-    return true;
-  });
+    const pidRaw = String(c.type_pid ?? "").trim();
+    const pid = /^\d+$/.test(pidRaw) && pidRaw !== id ? pidRaw : "";
+    out.push({ type_id: id, type_name: name, type_pid: pid });
+  }
+  return out;
 }
 export const CMS_CLASSES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const CMS_CLASSES_CACHE_MAX = 12;
@@ -1250,15 +1310,27 @@ export async function fetchDouban(
   endpoint: string,
   displayType: "movie" | "tv",
   tag: string,
+  signal?: any,
+  onRoute?: (info: { route: "direct" | "proxy"; ms: number }) => void,
 ): Promise<VideoItem[]> {
   const ep = (endpoint || "").trim().replace(/\/+$/, "") || DEFAULT_DOUBAN_ENDPOINT;
+  // P1：豆瓣显式直连+代理竞速（先行路 800ms 对冲、空 subjects 立即
+  // 对冲、background 也记路由）；signal 切标签真中止不占槽
   const d = await fetchJsonViaProxy(
     `${ep}?type=${displayType}&tag=${encodeURIComponent(tag || "热门")}&sort=recommend&page_limit=12&page_start=0`,
     "",
     "",
     TIMEOUT_CMS,
-    undefined,
+    signal,
     "background",
+    undefined,
+    {
+      race: true,
+      hedgeMs: 800,
+      recordRoute: true,
+      isUsable: (x: any) => Array.isArray(x?.subjects) && x.subjects.length > 0,
+      onRoute,
+    },
   );
   const subs = Array.isArray(d?.subjects) ? d.subjects : [];
   return subs.map((s: any) => mapDoubanSubject(s, displayType));
@@ -1267,7 +1339,7 @@ export async function fetchDouban(
 // 取 CMS 详情（集数/播放地址）：先 ac=videolist&ids=，无结果时回落 ac=detail&ids=。
 // 总封顶 totalMs（默认详情封顶 8 秒，修复二期）：两腿共享预算，deadline
 // signal 截断在途请求（含直连竞速腿），剩余不足不再发第二腿，禁止无限加载。
-export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL, externalSignal?: any, onSlotAcquired?: () => void): Promise<any | null> {
+export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL, externalSignal?: any, onSlotAcquired?: () => void, onInterfaceOk?: () => void): Promise<any | null> {
   const base = `${(item.cmsDetailUrl || item.cmsSourceApi).replace(/\/+$/, "")}/`;
   const id = encodeURIComponent(item.cmsId);
   const t0 = Date.now();
@@ -1284,6 +1356,8 @@ export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL, extern
       // 给 detail 回落留 40%，不再首腿吃满 8 秒无回落时间
       const firstMs = Math.max(1, Math.ceil(totalMs * 0.6));
       const d = await fetchJsonViaProxy(`${base}?ac=videolist&ids=${id}`, "", "", firstMs, ctrl?.signal, "interactive", () => onSlotAcquired?.());
+      // M2：接口成功即通知（空 list 是内容缺失不是源失败，健康账记 ok）
+      onInterfaceOk?.();
       const v = Array.isArray(d?.list) && d.list[0];
       if (v) return v;
     } catch {
@@ -1292,6 +1366,7 @@ export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL, extern
     const remain = totalMs - (Date.now() - t0);
     if (remain <= 0) return null;
     const d2 = await fetchJsonViaProxy(`${base}?ac=detail&ids=${id}`, "", "", remain, ctrl?.signal);
+    onInterfaceOk?.();
     return (Array.isArray(d2?.list) && d2.list[0]) || null;
   } finally {
     if (timer) clearTimeout(timer);

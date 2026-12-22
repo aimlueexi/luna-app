@@ -306,7 +306,10 @@ describe("异常场景：海报字段（ac=list 不带 vod_pic）", () => {
   });
 });
 
-describe("异常场景：分类签按源站原样（2026-12-12 新基线：只查自身 type_id）", () => {
+// QA 基线变更（2026-12-21，Lu 选定父签聚合子签，局部推翻 2026-12-12
+// 「只查自身」）：有子签的父签聚合自身+子签合并去重；子签/全部/无
+// type_pid 源站仍只查自身。详见 five-problems-app-20261221.test.tsx P4。
+describe("异常场景：分类签按源站原样（2026-12-21 基线：父签聚合子签，子签只查自身）", () => {
   const classes = [
     { type_id: 20, type_pid: 0, type_name: "电影片" },
     { type_id: 21, type_pid: 20, type_name: "动作片" },
@@ -315,13 +318,17 @@ describe("异常场景：分类签按源站原样（2026-12-12 新基线：只�
   ];
   const mk = (id: number, name: string) => ({ ...listItem, vod_id: id, vod_name: name });
 
-  it("10.1 点电影片竞速源各只请求自身 t=20，不展开子分类（B方案竞速≤3源）", async () => {
+  it("10.1 点电影片父签聚合子签 t=20/21/22/28 合并去重（2026-12-21 新基线）", async () => {
     const requested: string[] = [];
     fetchRule = (u) => {
       if (u.includes("ac=videolist") && u.includes("t=")) {
         requested.push(u);
-        const list = Array.from({ length: 20 }, (_, i) => mk(1000 + i, `父类片${i}`));
-        return { ok: true, status: 200, json: async () => ({ list, pagecount: 5 }), text: async () => "" };
+        const t = /[?&]t=(\d+)/.exec(u)?.[1];
+        // 父签自身只有 1 条，子签各 8 条且跨子签重复同一 vod_id
+        const list = t === "20"
+          ? [mk(1000, "父类片0")]
+          : [mk(1000, "父类片0"), ...Array.from({ length: 7 }, (_, i) => mk(Number(t) * 100 + i, `子签${t}片${i}`))];
+        return { ok: true, status: 200, json: async () => ({ list, pagecount: 1 }), text: async () => "" };
       }
       if (u.includes("ac=list"))
         return { ok: true, status: 200, json: async () => ({ list: [mk(901, "首页片")], class: classes }), text: async () => "" };
@@ -335,18 +342,17 @@ describe("异常场景：分类签按源站原样（2026-12-12 新基线：只�
     await waitFor(() => utils.getByLabelText("电影片"));
     await fireEvent.press(utils.getByLabelText("电影片"));
     await waitFor(() => utils.getByText("父类片0"), { timeout: 6000 });
-    expect(requested.length).toBeGreaterThanOrEqual(1);
-    expect(requested.length).toBeLessThanOrEqual(3);
-    for (const r of requested) {
-      expect(r).toContain("t=20");
-      expect(r).not.toMatch(/t=(21|22|28)(&|$)/);
-    }
+    await waitFor(() => utils.getByText("子签21片0"), { timeout: 6000 });
+    const ts = requested.map((r) => /[?&]t=(\d+)/.exec(r)?.[1]);
+    // 单源聚合：自身+三个子签各请求一次，不重复扇出
+    expect([...new Set(ts)].sort()).toEqual(["20", "21", "22", "28"]);
     expect(utils.getAllByText("父类片0")).toHaveLength(1);
   });
 
-  it("10.2 分类请求失败显重试，子分类签可单独查询", async () => {
+  it("10.2 父签聚合全失败显重试，恢复后子分类签可单独查询", async () => {
+    let failAll = true;
     fetchRule = (u) => {
-      if (u.includes("ac=videolist") && u.includes("t=20")) throw new TypeError("Network request failed");
+      if (u.includes("ac=videolist") && u.includes("t=") && failAll) throw new TypeError("Network request failed");
       if (u.includes("ac=videolist") && u.includes("t=21"))
         return { ok: true, status: 200, json: async () => ({ list: [mk(2001, "子分类片")], pagecount: 1 }), text: async () => "" };
       if (u.includes("ac=videolist") && u.includes("t="))
@@ -363,6 +369,7 @@ describe("异常场景：分类签按源站原样（2026-12-12 新基线：只�
     await waitFor(() => utils.getByLabelText("电影片"));
     await fireEvent.press(utils.getByLabelText("电影片"));
     await waitFor(() => utils.getByText("加载失败，点击重试"), { timeout: 6000 });
+    failAll = false;
     await fireEvent.press(utils.getByLabelText("动作片"));
     await waitFor(() => utils.getByText("子分类片"), { timeout: 6000 });
   });

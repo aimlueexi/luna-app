@@ -516,6 +516,10 @@ describe("fetchSourceLatest v3（最快非空胜出/默认兜底/elapsedMs）", 
 // ---- v3：分类表多源缓存纯函数 ----
 describe("mergeCmsClassesCache / freshCachedClasses（分类表多源缓存）", () => {
   const cls = (id: number, name = `类${id}`) => ({ type_id: id, type_name: name });
+  // 基线更新（2026-12-21 五问题批推翻旧形状）：分类表规范化后 type_id 转
+  // 字符串、缺失 type_pid 记 ""（方案问题4.1）；输入仍用数字形验旧缓存兼容，
+  // 期望用规范化形 ncls，断言强度不变（仍全等比对）。
+  const ncls = (id: number, name = `类${id}`) => ({ type_id: String(id), type_name: name, type_pid: "" });
   const entry = (savedAt: number, classes: any[] = [cls(1)]) => ({ classes, savedAt });
 
   it("多条保留：合并新 api 不丢旧条目", () => {
@@ -525,14 +529,14 @@ describe("mergeCmsClassesCache / freshCachedClasses（分类表多源缓存）",
       "https://a.example.com/api", "https://b.example.com/api",
     ]);
     expect(out["https://a.example.com/api"].savedAt).toBe(1000);
-    expect(out["https://b.example.com/api"]).toEqual({ classes: [cls(2)], savedAt: 2000 });
+    expect(out["https://b.example.com/api"]).toEqual({ classes: [ncls(2)], savedAt: 2000 });
   });
 
   it("同 api 更新：替换 classes 并刷新 savedAt，不增条数", () => {
     const prev = { "https://a.example.com/api": entry(1000, [cls(1)]) };
     const out = mergeCmsClassesCache(prev, "https://a.example.com/api", [cls(5), cls(6)], 3000);
     expect(Object.keys(out)).toEqual(["https://a.example.com/api"]);
-    expect(out["https://a.example.com/api"]).toEqual({ classes: [cls(5), cls(6)], savedAt: 3000 });
+    expect(out["https://a.example.com/api"]).toEqual({ classes: [ncls(5), ncls(6)], savedAt: 3000 });
   });
 
   it("上限 12 条：新增第 13 条淘汰 savedAt 最旧", () => {
@@ -563,18 +567,19 @@ describe("mergeCmsClassesCache / freshCachedClasses（分类表多源缓存）",
     expect(mergeCmsClassesCache(prev, "https://b.example.com/api", [], 2000)).toEqual(prev);
     expect(mergeCmsClassesCache(prev, "https://b.example.com/api", [null, {}, { type_id: 0, type_name: "" }], 2000)).toEqual(prev);
     expect(mergeCmsClassesCache(null as any, "https://b.example.com/api", [cls(2)], 2000))
-      .toEqual({ "https://b.example.com/api": { classes: [cls(2)], savedAt: 2000 } });
+      .toEqual({ "https://b.example.com/api": { classes: [ncls(2)], savedAt: 2000 } });
   });
 
   it("写入净化：坏元素过滤、type_id 去重，只留有效分类", () => {
     const out = mergeCmsClassesCache({}, "https://a.example.com/api",
       [cls(1), null, { type_id: 1, type_name: "重复" }, { type_id: "x", type_name: "" }, cls(2)], 5000);
-    expect(out["https://a.example.com/api"].classes).toEqual([cls(1), cls(2)]);
+    expect(out["https://a.example.com/api"].classes).toEqual([ncls(1), ncls(2)]);
   });
 
   it("freshCachedClasses：未过期返回净化后分类表", () => {
-    const e = { classes: [cls(1), null, cls(2)], savedAt: Date.now() - 60 * 1000 };
-    expect(freshCachedClasses(e)).toEqual([cls(1), cls(2)]);
+    // 旧缓存数字 pid 同口径规范化为字符串（2026-12-21 基线更新，见上 ncls 注）
+    const e = { classes: [cls(1), null, { ...cls(2), type_pid: 1 }], savedAt: Date.now() - 60 * 1000 };
+    expect(freshCachedClasses(e)).toEqual([ncls(1), { ...ncls(2), type_pid: "1" }]);
   });
 
   it("freshCachedClasses：过期（>24h）不用，返回空表", () => {

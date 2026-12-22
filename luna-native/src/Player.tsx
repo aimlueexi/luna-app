@@ -40,7 +40,7 @@ import { fastestOtherSource, type ProbeResult } from "./probe";
 import { Sheet, backGuardOpen, pushBackGuard, pushLandscapeBackGuard } from "./Sheet";
 import { logFeedback } from "./feedbackLog";
 import { SourcesSheetBody } from "./SourcesSheet";
-import { PlaybackFailureActions } from "./PlaybackFailure";
+import { PlaybackFailureActions, failedContentHeight, playerLayout, type PlaybackBusyAction } from "./PlaybackFailure";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
 
@@ -91,6 +91,7 @@ export function PlayerPage({
   onClose,
   onSwitchSource,
   onSwitchFastest,
+  onAutoSwitch,
   switchFastestDisabled,
   switchFastestHidden,
   accessibilityHidden,
@@ -125,6 +126,9 @@ export function PlayerPage({
   onClose: () => void;
   onSwitchSource: (src: VideoSource, resumeSeconds?: number, fromFailed?: boolean) => void;
   onSwitchFastest?: (resumeSeconds: number) => void;
+  // M1：报错/缓冲自动切源走 App resolver 换源池（排除已试源），
+  // 不再只靠探活选单个最快源；无此回调时回落探活单源旧路径
+  onAutoSwitch?: (resumeSeconds: number, excludeApis: string[]) => void;
   switchFastestDisabled?: boolean;
   switchFastestHidden?: boolean;
   accessibilityHidden?: boolean;
@@ -141,9 +145,15 @@ export function PlayerPage({
 }) {
   const C = useThemeTokens();
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  // 小屏紧凑档同骨架（整改3：英文 "Subtitles" 撑宽文字钮，
+  // 360 合计 364.6>360、390 非紧凑档约 398.6 同溢出；紧凑档
+  // 文字 min36+字号 12，长标签语言 430 宽内也走紧凑档，
+  // 中文 390 基线不变，触摸高仍 44）
+  const compactControls = windowWidth < 387 || (windowWidth < 430 && t("subtitleLabel").length > 4);
   const styles = useMemo(
-    () => makeStyles(C, 6 + insets.top, insets.bottom + 6, insets.left, insets.right),
-    [C, insets.top, insets.bottom, insets.left, insets.right],
+    () => makeStyles(C, 6 + insets.top, insets.bottom + 6, insets.left, insets.right, compactControls),
+    [C, insets.top, insets.bottom, insets.left, insets.right, compactControls],
   );
   const player = useVideoPlayer(null, (p: any) => {
     p.timeUpdateEventInterval = 0.5;
@@ -151,6 +161,9 @@ export function PlayerPage({
   const videoViewRef = useRef<any>(null);
 
   const streamUrl = (item.episodeUrls && item.episodeUrls[selectedEpisode - 1]) || item.videoUrl || "";
+  // H1：播放身份含源与流地址——同 vod_id（item.id/cmsId 不变）切源
+  // 时错误/缓冲/播完态必须随新源重置，不得残留旧源错误层
+  const playIdentity = `${item.id}|${item.cmsSourceApi || ""}|${streamUrl}`;
   const isLive = String(item.id || "").startsWith("live-") || item.category === "直播";
   const isDrama = !isLive && (item.episodes || 1) > 1;
 
@@ -182,6 +195,15 @@ export function PlayerPage({
   const [sheet, setSheet] = useState<null | "quality" | "speed" | "episodes" | "sources" | "subtitles">(null);
   const [subtitlesOn, setSubtitlesOn] = useState(prefs.subtitles);
   const [error, setError] = useState(false);
+  // 错误归属播放身份（见自动切源守卫）
+  const errorIdentityRef = useRef("");
+  // P3 错误层三按钮受控 busy：落定（error 清除/切源回骨架失败）清零，
+  // 不自持锁死；返回永不禁用
+  const [failureBusy, setFailureBusy] = useState<PlaybackBusyAction>(null);
+  useEffect(() => { if (!error) setFailureBusy(null); }, [error]);
+  useEffect(() => { setFailureBusy(null); }, [playIdentity, selectedEpisode]);
+  // 骨架盖住期间的 busy 在骨架关闭露出错误层时清零，不锁死下层
+  useEffect(() => { if (!accessibilityHidden) setFailureBusy(null); }, [accessibilityHidden]);
   const [retryTick, setRetryTick] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -231,6 +253,7 @@ export function PlayerPage({
     qosEnabled,
     onQosEvent,
     resumePosition,
+    playIdentity,
   };
 
   // 关闭播放器时强制回写一次进度，避免节流窗口内退出导致进度没落盘；全屏中关闭时恢复竖屏
@@ -436,18 +459,18 @@ export function PlayerPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [streamUrl, retryTick]);
 
-  // 换片/换集时重置播完与缓冲态；错误态随之清除
+  // 换片/换集/同 id 切源时重置播完与缓冲态；错误态随之清除（H1）
   useEffect(() => {
     setEnded(false);
     setBuffering(false);
     setSlowBuffer(false);
     setError(false);
-  }, [item.id, selectedEpisode]);
-  // 换片时简介收起、选集页码回第一页
+  }, [playIdentity, selectedEpisode]);
+  // 换片/切源时简介收起、选集页码回第一页
   useEffect(() => {
     setDescExpanded(false);
     setEpisodePage(0);
-  }, [item.id]);
+  }, [playIdentity]);
 
   // 打开播放器时重置进度与状态；首次打开给一句手势提示；6 秒不出画面就停掉转圈
   useEffect(() => {
@@ -511,6 +534,7 @@ export function PlayerPage({
     };
     on("statusChange", (p: any) => {
       if (p.status === "error") {
+        errorIdentityRef.current = stateRef.current.playIdentity || "";
         setError(true);
         setIsPlaying(false);
         setBuffering(false);
@@ -694,44 +718,59 @@ export function PlayerPage({
   const bufferingRef = useRef(false);
   bufferingRef.current = buffering;
   const autoSwitchRef = useRef<{ title: string; tried: Set<string>; count: number }>({ title: "", tried: new Set(), count: 0 });
-  useEffect(() => {
-    if (autoSwitchRef.current.title !== item.title) {
+  // 同一播放身份只自动切一次（probes 变化/骨架开关重跑 effect 不重复
+  // 触发）；切源后身份变化才允许下一次（上限 2 次共用计数）
+  const autoSwitchPendingRef = useRef("");
+  // 切源后旧 error 态重置前 effect 重跑不得对新源再触发自动切
+  // （二次误切）；新源真报错时 statusChange 更新错误归属身份
+  const triggerAutoSwitch = (reason: "error" | "buffering"): boolean => {
+    const st = autoSwitchRef.current;
+    if (st.title !== item.title) {
       autoSwitchRef.current = { title: item.title, tried: new Set(), count: 0 };
     }
-    if (!error || isLive || sheet || accessibilityHidden) return;
-    const st = autoSwitchRef.current;
-    if (st.count >= 2) return;
-    if (item.cmsSourceApi) st.tried.add(item.cmsSourceApi);
-    const best = fastestOtherSource(probes, videoSources, item.cmsSourceApi);
-    if (!best || st.tried.has(best.src.api)) return;
-    st.tried.add(best.src.api);
-    st.count += 1;
+    const cur = autoSwitchRef.current;
+    if (cur.count >= 2) return false;
+    if (autoSwitchPendingRef.current === playIdentity) return false;
+    if (item.cmsSourceApi) cur.tried.add(item.cmsSourceApi);
+    const best = fastestOtherSource(probesRef.current, videoSources, item.cmsSourceApi);
+    if (onAutoSwitch) {
+      // M1：走 resolver 换源池（池内按名竞速、排除当前/已试源），
+      // 探活全 streamfail 时池仍可胜出；探活最快仅作乐观 Toast，
+      // App 落定后以实际赢家 Toast 校正
+      autoSwitchPendingRef.current = playIdentity;
+      cur.count += 1;
+      logFeedback(`操作 播放器 自动切源走换源池: ${item.title} 第${selectedEpisode}集 reason=${reason} 第${cur.count}次 排除=${cur.tried.size}个`);
+      if (best && !cur.tried.has(best.src.api)) {
+        showToast(tf("autoSwitchToast", { v0: best.src.name }));
+      }
+      onAutoSwitch(resumeSeconds(), [...cur.tried]);
+      return true;
+    }
+    // 无 resolver 回调的旧调用方：探活单源回落
+    if (!best || cur.tried.has(best.src.api)) return false;
+    cur.tried.add(best.src.api);
+    cur.count += 1;
     showToast(tf("autoSwitchToast", { v0: best.src.name }));
     onSwitchSource(best.src, resumeSeconds(), true);
+    return true;
+  };
+  useEffect(() => {
+    if (!error || isLive || sheet || accessibilityHidden) return;
+    if (errorIdentityRef.current !== playIdentity) return;
+    triggerAutoSwitch("error");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [error, probes, sheet]);
+  }, [error, probes, sheet, accessibilityHidden]);
 
   // 缓冲无进展自动切源：持续缓冲 15 秒仍未恢复（分片死/中途断流），
-  // 自动切到探活通过的最快其他源并带进度续播；与报错自动切共用次数上限。
+  // 走 resolver 换源池并带进度续播；与报错自动切共用次数上限。
   useEffect(() => {
     if (!buffering || error || isLive || !item.title || accessibilityHidden) return;
     probe(item.title);
+    const bufferingIdentity = playIdentity;
     const timer = setTimeout(() => {
       if (!bufferingRef.current || sheet) return;
-      const st = autoSwitchRef.current;
-      if (st.title !== item.title) {
-        st.title = item.title;
-        st.tried = new Set();
-        st.count = 0;
-      }
-      if (st.count >= 2) return;
-      if (item.cmsSourceApi) st.tried.add(item.cmsSourceApi);
-      const best = fastestOtherSource(probesRef.current, videoSources, item.cmsSourceApi);
-      if (!best || st.tried.has(best.src.api)) return;
-      st.tried.add(best.src.api);
-      st.count += 1;
-      showToast(tf("autoSwitchToast", { v0: best.src.name }));
-      onSwitchSource(best.src, resumeSeconds(), true);
+      if (stateRef.current.playIdentity !== bufferingIdentity) return;
+      triggerAutoSwitch("buffering");
     }, bufferSwitchMs);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1021,7 +1060,22 @@ export function PlayerPage({
       {/* 横屏沉浸隐藏状态栏，退横屏/卸载（本组件移除）恢复 App 层显示 */}
       <StatusBar hidden={landscape} animated />
       {/* 视频区：手势层 + 覆盖层 */}
-      <View style={[styles.videoZone, landscape ? styles.videoZoneLandscape : null]} onLayout={(e) => { setZoneWidth(e.nativeEvent.layout.width); setZoneHeight(e.nativeEvent.layout.height); }} {...gestureResponder.panHandlers}>
+      <View
+        style={[
+          styles.videoZone,
+          landscape ? styles.videoZoneLandscape : null,
+          // 错误层大 inset 扩高（审查 Low，同骨架失败几何）：竖屏
+          // 16:9 高（390→219）减错误层上下预留（顶 6+top、底
+          // 50+bottom）在大 inset 时塞不下失败内容（2 行说明口径
+          // 预留 140），视频区扩高到预留+内容之和，下方区随之
+          // 下移；inset 小时 minHeight 低于 16:9 高、不改变布局
+          error && !landscape
+            ? { minHeight: 6 + insets.top + 50 + insets.bottom + failedContentHeight(fontScale) }
+            : null,
+        ]}
+        onLayout={(e) => { setZoneWidth(e.nativeEvent.layout.width); setZoneHeight(e.nativeEvent.layout.height); }}
+        {...gestureResponder.panHandlers}
+      >
         {/* pointerEvents=none：原生视频面不吞触摸，点按/手势落到父层手势区（暂停/返回可达） */}
         <VideoView
           testID="player-video-view"
@@ -1140,7 +1194,14 @@ export function PlayerPage({
         {/* 播放失败错误层（包A L1）：与骨架失败同一组件/三按钮/返回语义；
             手动选源仍经控制行「资源」钮，错误层不另设幽灵钮 */}
         {error ? (
-          <View style={styles.errorMask}>
+          <View
+            style={[
+              styles.errorMask,
+              // 错误内容避开底栏（控制行 44+底衬 6+inset）真实预留，
+              // 三钮横排不被底栏覆盖（同骨架失败几何口径）
+              { paddingTop: 6 + insets.top, paddingBottom: 50 + insets.bottom },
+            ]}
+          >
             <View style={styles.errorInner}>
               <Text style={styles.errorTitle} accessibilityLiveRegion="polite">{t("playbackFailed")}</Text>
               <Text style={styles.errorDesc}>{t("playFailedDesc")}</Text>
@@ -1153,12 +1214,28 @@ export function PlayerPage({
                 }}
                 switchDisabled={!!switchFastestDisabled}
                 switchHidden={!!switchFastestHidden || !onSwitchFastest}
-                onRetry={() => {
-                  setError(false);
-                  setRetryTick((n) => n + 1);
+                busyAction={failureBusy}
+                layout="row"
+                onAction={(action) => {
+                  const label = action === "retry" ? "重试点击" : action === "switch" ? "切换最快源点击" : "返回点击";
+                  logFeedback(`操作 播放失败 ${label}: ${item.title} 第${selectedEpisode}集 origin=player-failed`);
+                  if (action === "back") { onClose(); return; }
+                  if (failureBusy) {
+                    logFeedback(`操作 播放失败 点击被拒绝: 动作=${action} 原因=连点`);
+                    return;
+                  }
+                  if (action === "switch" && switchFastestDisabled) {
+                    logFeedback("操作 播放失败 点击被拒绝: 动作=切换 原因=无其他可用源");
+                    return;
+                  }
+                  setFailureBusy(action);
+                  if (action === "retry") {
+                    setError(false);
+                    setRetryTick((n) => n + 1);
+                  } else {
+                    onSwitchFastest?.(resumeSeconds());
+                  }
                 }}
-                onSwitchFastest={() => onSwitchFastest?.(resumeSeconds())}
-                onBack={onClose}
               />
             </View>
           </View>
@@ -1480,11 +1557,11 @@ export function PlayerPage({
   );
 }
 
-const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: number, leftInset: number, rightInset: number) =>
+const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: number, leftInset: number, rightInset: number, compactControls = false) =>
   StyleSheet.create({
   layer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.bg, zIndex: 30 },
   flex: { flex: 1 },
-  videoZone: { width: "100%", aspectRatio: 16 / 9, backgroundColor: C.playerBg, position: "relative" },
+  videoZone: { width: "100%", aspectRatio: playerLayout.videoAspect, backgroundColor: C.playerBg, position: "relative" },
   // 横屏沉浸：视频区撑满整屏（去掉 16/9 定高），下方内容区隐藏
   videoZoneLandscape: { flex: 1, aspectRatio: undefined },
   belowHidden: { display: "none" },
@@ -1537,9 +1614,10 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     justifyContent: "center",
     paddingHorizontal: 24,
   },
-  errorInner: { width: "100%", maxWidth: 420, alignItems: "center" },
-  errorTitle: { color: C.textOnMedia, fontSize: 17, fontWeight: "700", textAlign: "center" },
-  errorDesc: { color: C.textOnMedia2, fontSize: 13, marginTop: 8, marginBottom: 8, textAlign: "center" },
+  errorInner: { width: "100%", maxWidth: playerLayout.errorMaxWidth, alignItems: "center" },
+  // 行高同骨架失败层（标题 20/说明 17，英文说明 2 行计入预留）
+  errorTitle: { color: C.textOnMedia, fontSize: 17, lineHeight: 20, fontWeight: "700", textAlign: "center" },
+  errorDesc: { color: C.textOnMedia2, fontSize: 13, lineHeight: 17, marginTop: 8, marginBottom: 8, textAlign: "center" },
   topbar: {
     position: "absolute",
     top: 0,
@@ -1583,7 +1661,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     justifyContent: "center",
   },
   lockBtnText: { fontSize: 15 },
-  bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.35)", paddingLeft: 10 + leftInset, paddingRight: 10 + rightInset, paddingBottom: bottomPadding },
+  bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.35)", paddingLeft: (compactControls ? 6 : 10) + leftInset, paddingRight: (compactControls ? 6 : 10) + rightInset, paddingBottom: bottomPadding },
   progressRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 },
   timeText: { color: C.textOnMedia, fontSize: 13, minWidth: 40, textAlign: "center" },
   track: { flex: 1, height: 24, justifyContent: "center" },
@@ -1591,8 +1669,8 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   trackPlayed: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: C.purple },
   trackThumb: { position: "absolute", width: 14, height: 14, borderRadius: 7, backgroundColor: C.textOnMedia, marginLeft: -7 },
   controls: { flexDirection: "row", alignItems: "center" },
-  ctlBtn: { width: 38, height: 44, alignItems: "center", justifyContent: "center" },
-  ctlBtnWide: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  ctlBtn: { width: compactControls ? 36 : 38, height: 44, alignItems: "center", justifyContent: "center" },
+  ctlBtnWide: { width: compactControls ? 40 : 44, height: 44, alignItems: "center", justifyContent: "center" },
   transitionMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.45)", alignItems: "center", justifyContent: "center" },
   pipIcon: { width: 22, height: 16, borderWidth: 2, borderColor: C.textOnMedia, borderRadius: 3, justifyContent: "flex-end", alignItems: "flex-end", padding: 1 },
   pipIconInner: { width: 8, height: 6, backgroundColor: C.textOnMedia, borderRadius: 1 },
@@ -1600,8 +1678,8 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   ctlText: { color: C.textOnMedia, fontSize: 17 },
   ctlDisabled: { opacity: 0.35 },
   ctlSpacer: { flex: 1 },
-  ctlTextBtn: { minWidth: 44, height: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 4 },
-  ctlTextSmall: { color: C.textOnMedia, fontSize: 13, fontWeight: "600" },
+  ctlTextBtn: { minWidth: compactControls ? 36 : 44, height: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: compactControls ? 1 : 4 },
+  ctlTextSmall: { color: C.textOnMedia, fontSize: compactControls ? 12 : 13, fontWeight: "600" },
   content: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 32 },
   contentTitle: { color: C.text, fontSize: 17, fontWeight: "700" },
   contentMeta: { color: C.muted, fontSize: 13, marginTop: 5 },

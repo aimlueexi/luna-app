@@ -292,7 +292,9 @@ describe("③请求时限：3 秒超时、渐进出结果、死源不占槽", ()
     expect(Date.now() - t0).toBeLessThan(12000);
   });
 
-  it("C2 分类签只按自身 type_id 查询，不展开子分类（2026-12-12 新基线）", async () => {
+  // QA 基线变更（2026-12-21，Lu 选定父签聚合，局部推翻 2026-12-12
+  // 「只查自身」）：有子签的父签聚合子签；慢子签不阻塞可用页上屏。
+  it("C2 父签聚合子分类，慢子签不阻塞已到内容（2026-12-21 新基线）", async () => {
     const gate = deferred<any>();
     const classes = [
       { type_id: 20, type_name: "电影", type_pid: 0 },
@@ -300,9 +302,13 @@ describe("③请求时限：3 秒超时、渐进出结果、死源不占槽", ()
       { type_id: 22, type_name: "喜剧片", type_pid: 20 },
     ];
     fetchRule = (u) => {
-      if (u.includes("t=21")) return gate.promise; // 子分类挂起也不得被父签请求
+      if (u.includes("t=21")) return gate.promise; // 慢子签挂起
       if (u.includes("t=20")) return jsonRes({ list: [vod(301, "电影甲")], pagecount: 1 });
-      if (u.includes("t=22")) return jsonRes({ list: [vod(302, "喜剧甲")], pagecount: 1 });
+      if (u.includes("t=22"))
+        return jsonRes({
+          list: Array.from({ length: 20 }, (_, i) => vod(302 + i, i === 0 ? "喜剧甲" : `喜剧片${i}`)),
+          pagecount: 1,
+        });
       if (u.includes("ac=list")) return jsonRes({ list: [vod(901, "首页片")], class: classes });
       if (u.includes("ac=videolist")) return jsonRes({ list: [vod(901, "首页片")], pagecount: 1 });
       return jsonRes({ subjects: [] });
@@ -311,8 +317,8 @@ describe("③请求时限：3 秒超时、渐进出结果、死源不占槽", ()
     await waitFor(() => u.getByText("首页片"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("分类"));
     await fireEvent.press(u.getByLabelText("电影"));
-    await waitFor(() => u.getByText("电影甲"), { timeout: 3000 });
-    expect(u.queryByText("喜剧甲")).toBeNull();
+    // 可用页（≥20 条）即胜出：不等慢子签 t=21
+    await waitFor(() => u.getByText("喜剧甲"), { timeout: 3000 });
     await act(async () => { gate.resolve(jsonRes({ list: [], pagecount: 1 })); });
   });
 

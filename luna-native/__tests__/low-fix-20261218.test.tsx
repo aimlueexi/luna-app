@@ -167,10 +167,15 @@ const hangUntilAbort = (init?: any) =>
   });
 
 let searchRequests: string[] = [];
+// 基线更新（2026-12-21 五问题批）：auto 取址自动换源，池有赢家直接起播不落
+// 失败态；需失败态的池判定用例先置 poolSearchEmpty 让池无赢家落失败，再
+// 放行验手动切换/不禁用口径，原断言不变。
+let poolSearchEmpty = false;
 const mockFetch = jest.fn(async (url: string, init?: any) => {
   const u = unwrapProxyUrl(url);
   if (u.includes("wd=")) {
     searchRequests.push(u);
+    if (poolSearchEmpty) return jsonRes({ list: [] });
     if (u.includes("cms-c.example.com")) return hangUntilAbort(init);
     // B / 成人源 / 不支持源搜索都命中：池判定正确时后两者根本不该被请求
     return jsonRes({ list: [vod801] });
@@ -221,6 +226,7 @@ const pressBack = async (): Promise<boolean> => {
 beforeEach(async () => {
   __resetOrientationControllerForTest();
   searchRequests = [];
+  poolSearchEmpty = false;
   await AsyncStorage.clear();
   await AsyncStorage.setItem("luna-language", "zh-CN");
   await AsyncStorage.setItem("luna-disclaimer-accepted", "1");
@@ -407,11 +413,16 @@ describe("L11 骨架池空：切换最快源禁用 + noOtherSource 说明（共�
         [srcC.api]: { fails: 3, lastMs: 9000, lastFailAt: now },
       }),
     );
+    // auto 轮探活源 B 搜空落失败（全熔断半开只探 1 源，C 不得被请求）
+    poolSearchEmpty = true;
     const utils = await openSkeletonFailure();
+    expect(searchRequests.some((u) => u.includes("cms-b.example.com"))).toBe(true);
+    expect(searchRequests.some((u) => u.includes("cms-c.example.com"))).toBe(false);
     expect(isDisabled(utils.getByLabelText("切换最快源"))).toBe(false);
     const note = (I18N["zh-CN"] as any).noOtherSource;
     if (typeof note === "string") expect(utils.queryByText(note)).toBeNull();
     const before = searchRequests.length;
+    poolSearchEmpty = false;
     await fireEvent.press(utils.getByLabelText("切换最快源"));
     // 探活源（健康排序靠前的快源 B）真发搜索并起播续播第 2 集
     await waitFor(() => utils.getByTestId("player-video-view"), { timeout: 6000 });
@@ -423,6 +434,8 @@ describe("L11 骨架池空：切换最快源禁用 + noOtherSource 说明（共�
   });
 
   it("池非空守卫：有可用其余源时不禁用且无 noOtherSource 说明", async () => {
+    // 池搜空落失败后验不禁用（2026-12-21 auto 换源基线更新，见 poolSearchEmpty 注）
+    poolSearchEmpty = true;
     const utils = await openSkeletonFailure();
     expect(isDisabled(utils.getByLabelText("切换最快源"))).toBe(false);
     const note = (I18N["zh-CN"] as any).noOtherSource;

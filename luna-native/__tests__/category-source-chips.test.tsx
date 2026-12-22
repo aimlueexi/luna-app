@@ -1,6 +1,8 @@
-// QA 基线（2026-12-12，Lu 确认）：分类签 = 「全部」+ 当前源站分类表原样，
-// 去掉固定电影/电视剧/动漫/综艺/纪录片父签；点签只按该分类自身 type_id 查询，
-// 不做别名/关键词/父子展开。源站没有的分类不补，源站顺序不重排，
+// QA 基线（2026-12-12，Lu 确认；2026-12-21 局部修订）：分类签 = 「全部」+
+// 当前源站分类表原样，去掉固定电影/电视剧/动漫/综艺/纪录片父签；
+// 不做别名/关键词展开。本文件天涯式分类表无 type_pid，故点签只按自身
+// type_id 查询；有子签的父签聚合子签（2026-12-21 Lu 选定）见
+// exception 10.1 / logic C2 / five-problems-app P4。源站没有的分类不补，源站顺序不重排，
 // 重名分类（不同 type_id）各自成签可区分；分类表为空只剩「全部」。
 import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
