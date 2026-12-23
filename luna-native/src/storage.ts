@@ -305,7 +305,8 @@ export function sanitizeLiveSources(raw: unknown): LiveSource[] {
 // 观看历史：无有效 id 的条目丢弃，按 id 去重（保首条）后封顶 50 条；
 // progress 强制数值并 clamp 0–100（错类型/NaN 回 0）；episodes/currentEpisode
 // 强制整数且 >=1；watchedAt/lastPositionSeconds 强制非负数值；
-// 字符串字段错类型回 ""；数组字段只留 string（trim 后去空）；
+// 字符串字段错类型回 ""；数组字段只留 string（trim 后去空，
+// episodeUrls/episodeNames 豁免去空保空位集号，见函数内）；
 // progress<=0 时清 timeLeft（切集/重播后旧剩余时间不可信，副行按刚刚开始派生）。
 export function sanitizeWatchHistory(raw: unknown): VideoItem[] {
   if (!Array.isArray(raw)) return [];
@@ -327,11 +328,25 @@ export function sanitizeWatchHistory(raw: unknown): VideoItem[] {
       return n === null || n < 0 ? 0 : n;
     };
     const clean: VideoItem = { ...entry, id, title: strField(entry.title), poster: strField(entry.poster) };
-    // 数组字段只留 string（genre/cast/episodeUrls/episodeNames 及未知数组字段同口径）
+    // 数组字段只留 string（genre/cast 及未知数组字段 trim 去空）；
+    // episodeUrls/episodeNames 豁免去空——空位是集号坐标（Low2，
+    // parseCmsPlayUrl 混合组云播集清地址留空位），过滤压缩会使
+    // 水合后 ep 索引错位。集表只做逐位净化：string trim、非
+    // string 变空位占位，位置不变。终审新 Low②：缺失集表不强制
+    // []——缺失/undefined/脏类型一律删键保缺失，names-only 保
+    // 集名、urls-only 不凭空生 names=[]。
     for (const [k, v] of Object.entries(clean)) {
+      if (k === "episodeUrls" || k === "episodeNames") continue;
       if (Array.isArray(v)) clean[k] = v.filter((x) => typeof x === "string" && x.trim()).map((x: string) => x.trim());
     }
-    for (const k of ["genre", "cast", "episodeUrls", "episodeNames"]) {
+    for (const k of ["episodeUrls", "episodeNames"]) {
+      if (Array.isArray(clean[k])) {
+        clean[k] = clean[k].map((x: any) => (typeof x === "string" ? x.trim() : ""));
+      } else {
+        delete clean[k];
+      }
+    }
+    for (const k of ["genre", "cast"]) {
       if (!Array.isArray(clean[k])) clean[k] = [];
     }
     for (const k of [

@@ -277,23 +277,26 @@ describe("包B L17/L18", () => {
     expect(found?.supportedOrientations).toEqual(expect.arrayContaining(["portrait", "landscape"]));
   });
 
-  it("L18 错误态单返回：顶/底常规控件不与错误层叠，资源/全屏保留", async () => {
-    // 基线更新（2026-12-21 五问题 M1+P5）：单源报错先进换源池，池无
-    // 候选落骨架失败态（标题「无法获取播放地址」）；骨架与播放器同布局，
-    // 进度行/控制行保留但置灰（非旧错误层整行隐藏）。单返回、无可点
-    // 常规控件、资源/全屏保留可点断言不变，进度改断 disabled 加严。
+  it("L18 错误态单返回（失败页 A）：控件全隐藏不与错误层叠，只留顶栏单返回+渐变重试单钮", async () => {
+    // 基线更新（2026-12-23 失败页 A，Lu 确认）：单源报错先进换源池，
+    // 池无候选落骨架失败态；失败态播放控件全隐藏（进度/控制行/锁屏/
+    // 音量/画中画，资源/全屏不保留），无切换钮/无提示词，只留顶栏
+    // 单返回 + 图标标题 + 渐变重试单钮。
     const utils = await render(<App />);
     await openPlayer(utils);
     await act(async () => { playerListeners.statusChange?.({ status: "error" }); });
     await waitFor(() => utils.getByText("无法获取播放地址"), WAIT);
     utils.getByTestId("player-skeleton");
     expect(utils.getAllByLabelText("返回")).toHaveLength(1);
-    expect(utils.queryByLabelText("暂停")).toBeNull();
-    expect(utils.getByLabelText("播放进度").props.accessibilityState?.disabled).toBe(true);
-    expect(utils.getByLabelText("资源").props.accessibilityState?.disabled).toBeFalsy();
-    expect(fsBtn(utils).props.accessibilityState?.disabled).toBeFalsy();
-    // 单源无可切：切换钮禁用并给出说明，不假装可切
-    expect(utils.getByLabelText("切换最快源").props.accessibilityState?.disabled).toBe(true);
-    utils.getByText("没有其他可用源可切换");
+    expect(utils.getByLabelText("返回").props.accessibilityState?.disabled).toBeFalsy();
+    expect(utils.getAllByLabelText("重试")).toHaveLength(1);
+    utils.getByTestId("playback-failure-icon");
+    utils.getByTestId("playback-failure-retry-gradient");
+    for (const label of ["暂停", "播放", "上一集", "下一集", "字幕", "画质", "倍速", "选集", "资源", "全屏", "锁屏", "音量", "画中画", "播放进度", "切换最快源"]) {
+      expect(utils.queryByLabelText(label)).toBeNull();
+    }
+    expect(utils.queryByTestId("player-skeleton-controls")).toBeNull();
+    expect(utils.queryByText("没有其他可用源可切换")).toBeNull();
+    expect(utils.queryByText(/当前源无法播放|源站响应超时|所有源均未找到/)).toBeNull();
   }, 40000);
 });

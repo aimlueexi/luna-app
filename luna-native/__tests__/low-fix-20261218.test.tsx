@@ -265,15 +265,23 @@ const isDisabled = (el: any): boolean =>
   el.props.disabled ?? el.props.accessibilityState?.disabled ?? false;
 const logsJoined = () => JSON.stringify(getFeedbackLogs());
 
-/** 骨架失败态：渲染 App -> 点继续播 -> 等失败三按钮 */
+/** 骨架失败态（失败页 A）：渲染 App -> 点继续播 -> 等渐变重试单钮，
+ * 无切换钮/提示词，顶栏单返回 */
 const openSkeletonFailure = async (lang: "zh-CN" | "zh-TW" | "en" = "zh-CN") => {
   const utils = await render(<App />);
   await waitFor(() => utils.getByLabelText(I18N[lang].continuePlayBtn), { timeout: 6000 });
   await fireEvent.press(utils.getByLabelText(I18N[lang].continuePlayBtn));
-  await waitFor(() => utils.getByLabelText(I18N[lang].switchFastestSource), { timeout: 6000 });
+  await waitFor(() => utils.getByLabelText(I18N[lang].retry), { timeout: 6000 });
   utils.getByTestId("player-skeleton");
+  expect(utils.queryByLabelText(I18N[lang].switchFastestSource)).toBeNull();
+  expect(utils.getAllByLabelText(I18N[lang].retry)).toHaveLength(1);
+  expect(utils.getAllByLabelText(I18N[lang].back)).toHaveLength(1);
+  utils.getByTestId("playback-failure-icon");
+  utils.getByTestId("playback-failure-retry-gradient");
   return utils;
 };
+const failReasonLogged = (reason: string) =>
+  getFeedbackLogs().some((e: any) => /播放取址 失败/.test(String(e.message)) && String(e.message).includes(`reason=${reason}`));
 
 /** 横屏播放器：单源种子 -> 分类 -> 卡 -> 详情 -> 播放第 1 集 */
 const openPlayer = async () => {
@@ -322,8 +330,8 @@ const enterLandscape = async (utils: any) => {
 };
 
 const fullscreenBtn = (utils: any) => utils.queryByLabelText("退出全屏") || utils.getByLabelText("全屏");
-describe("L11 骨架池空：切换最快源禁用 + noOtherSource 说明（共享池判定）", () => {
-  it("noOtherSource 三语齐全：zh-CN/zh-TW/en 均有非空译文且互不相同", () => {
+describe("L11 骨架池空：失败页 A 无切换钮/提示词，共享池判定进日志与请求（2026-12-23 新口径）", () => {
+  it("noOtherSource 三语齐全：zh-CN/zh-TW/en 均有非空译文且互不相同（键保留，界面不渲染）", () => {
     const zh = (I18N["zh-CN"] as any).noOtherSource;
     const tw = (I18N["zh-TW"] as any).noOtherSource;
     const en = (I18N.en as any).noOtherSource;
@@ -343,55 +351,65 @@ describe("L11 骨架池空：切换最快源禁用 + noOtherSource 说明（共�
     ["zh-CN", "只有当前源启用（其余未启用）"],
     ["zh-TW", "只有當前源啟用（其餘未啟用）"],
     ["en", "only current source enabled"],
-  ] as const)("池空 %s：切换最快源禁用并显 noOtherSource 说明，重试/返回仍可用（%s）", async (lang, _desc) => {
+  ] as const)("池空 %s：无切换钮/无其他源提示，reason=no-candidate 进日志，重试/返回仍可用（%s）", async (lang, _desc) => {
     await AsyncStorage.setItem("luna-language", lang);
     await AsyncStorage.setItem(
       "luna-video-sources",
       JSON.stringify([srcA, { ...srcB, enabled: false }, { ...srcC, enabled: false }]),
     );
     const utils = await openSkeletonFailure(lang);
-    const switchBtn = utils.getByLabelText(I18N[lang].switchFastestSource);
-    expect(isDisabled(switchBtn)).toBe(true);
+    expect(utils.queryByLabelText(I18N[lang].switchFastestSource)).toBeNull();
     const note = (I18N[lang] as any).noOtherSource;
     expect(typeof note).toBe("string");
-    utils.getByText(note);
+    expect(utils.queryByText(note)).toBeNull();
+    expect(failReasonLogged("no-candidate")).toBe(true);
     expect(isDisabled(utils.getByLabelText(I18N[lang].retry))).toBe(false);
     expect(isDisabled(utils.getByLabelText(I18N[lang].back))).toBe(false);
-    // 禁用须真禁用：点按不发换源搜索、不进 loading、仍停失败态
+    // 池空重试：不发换源池搜索（当前源腿除外），回失败态仍单钮单返回
     const before = searchRequests.length;
-    await fireEvent.press(switchBtn);
-    await act(async () => {});
+    await fireEvent.press(utils.getByLabelText(I18N[lang].retry));
+    await waitFor(
+      () => expect(isDisabled(utils.getByLabelText(I18N[lang].retry))).toBe(false),
+      { timeout: 6000 },
+    );
     expect(searchRequests.length).toBe(before);
     expect(utils.queryByTestId("player-skeleton-spinner")).toBeNull();
-    utils.getByLabelText(I18N[lang].switchFastestSource);
+    expect(utils.queryByLabelText(I18N[lang].switchFastestSource)).toBeNull();
   });
 
-  it("共享池判定：其余源全不支持搜索（unsupportedSearch）时池空禁用，不发其搜索", async () => {
+  it("共享池判定：其余源全不支持搜索（unsupportedSearch）时池空，不发其搜索", async () => {
     await AsyncStorage.setItem("luna-video-sources", JSON.stringify([srcA, srcB]));
     await AsyncStorage.setItem(
       "luna-source-health",
       JSON.stringify({ [srcB.api]: { fails: 1, lastFailAt: Date.now(), unsupportedSearch: true } }),
     );
     const utils = await openSkeletonFailure();
-    expect(isDisabled(utils.getByLabelText("切换最快源"))).toBe(true);
-    utils.getByText((I18N["zh-CN"] as any).noOtherSource);
+    expect(utils.queryByLabelText("切换最快源")).toBeNull();
+    expect(utils.queryByText((I18N["zh-CN"] as any).noOtherSource)).toBeNull();
+    expect(failReasonLogged("no-candidate")).toBe(true);
+    expect(searchRequests.some((u) => u.includes("cms-b.example.com"))).toBe(false);
     const before = searchRequests.length;
-    await fireEvent.press(utils.getByLabelText("切换最快源"));
-    await act(async () => {});
+    await fireEvent.press(utils.getByLabelText("重试"));
+    await waitFor(
+      () => expect(isDisabled(utils.getByLabelText("重试"))).toBe(false),
+      { timeout: 6000 },
+    );
     expect(searchRequests.length).toBe(before);
   });
 
-  it("共享池判定：其余源全为成人源且成人过滤开时池空禁用", async () => {
+  it("共享池判定：其余源全为成人源且成人过滤开时池空，不发其搜索", async () => {
     await AsyncStorage.setItem(
       "luna-video-sources",
       JSON.stringify([srcA, { ...srcB, isAdult: true }]),
     );
     const utils = await openSkeletonFailure();
-    expect(isDisabled(utils.getByLabelText("切换最快源"))).toBe(true);
-    utils.getByText((I18N["zh-CN"] as any).noOtherSource);
+    expect(utils.queryByLabelText("切换最快源")).toBeNull();
+    expect(utils.queryByText((I18N["zh-CN"] as any).noOtherSource)).toBeNull();
+    expect(failReasonLogged("no-candidate")).toBe(true);
+    expect(searchRequests.some((u) => u.includes("cms-b.example.com"))).toBe(false);
   });
 
-  it("共享池判定：其余源 api 与当前源规范化相同（大小写/尾斜杠）时池空禁用", async () => {
+  it("共享池判定：其余源 api 与当前源规范化相同（大小写/尾斜杠）时池空，不发池搜索", async () => {
     await AsyncStorage.setItem(
       "luna-video-sources",
       JSON.stringify([
@@ -400,11 +418,13 @@ describe("L11 骨架池空：切换最快源禁用 + noOtherSource 说明（共�
       ]),
     );
     const utils = await openSkeletonFailure();
-    expect(isDisabled(utils.getByLabelText("切换最快源"))).toBe(true);
-    utils.getByText((I18N["zh-CN"] as any).noOtherSource);
+    expect(utils.queryByLabelText("切换最快源")).toBeNull();
+    expect(utils.queryByText((I18N["zh-CN"] as any).noOtherSource)).toBeNull();
+    expect(failReasonLogged("no-candidate")).toBe(true);
+    expect(searchRequests).toEqual([]);
   });
 
-  it("全熔断探活仍可用：其余源全熔断时不禁用，点按探活一源并起播", async () => {
+  it("全熔断探活仍可用：其余源全熔断时重试池先行探活一源并起播", async () => {
     const now = Date.now();
     await AsyncStorage.setItem(
       "luna-source-health",
@@ -418,13 +438,14 @@ describe("L11 骨架池空：切换最快源禁用 + noOtherSource 说明（共�
     const utils = await openSkeletonFailure();
     expect(searchRequests.some((u) => u.includes("cms-b.example.com"))).toBe(true);
     expect(searchRequests.some((u) => u.includes("cms-c.example.com"))).toBe(false);
-    expect(isDisabled(utils.getByLabelText("切换最快源"))).toBe(false);
+    expect(utils.queryByLabelText("切换最快源")).toBeNull();
     const note = (I18N["zh-CN"] as any).noOtherSource;
     if (typeof note === "string") expect(utils.queryByText(note)).toBeNull();
+    expect(isDisabled(utils.getByLabelText("重试"))).toBe(false);
     const before = searchRequests.length;
     poolSearchEmpty = false;
-    await fireEvent.press(utils.getByLabelText("切换最快源"));
-    // 探活源（健康排序靠前的快源 B）真发搜索并起播续播第 2 集
+    await fireEvent.press(utils.getByLabelText("重试"));
+    // 重试池先行探活源（健康排序靠前的快源 B）真发搜索并起播续播第 2 集
     await waitFor(() => utils.getByTestId("player-video-view"), { timeout: 6000 });
     expect(searchRequests.slice(before).some((u) => u.includes("cms-b.example.com"))).toBe(true);
     await waitFor(
@@ -433,14 +454,19 @@ describe("L11 骨架池空：切换最快源禁用 + noOtherSource 说明（共�
     );
   });
 
-  it("池非空守卫：有可用其余源时不禁用且无 noOtherSource 说明", async () => {
-    // 池搜空落失败后验不禁用（2026-12-21 auto 换源基线更新，见 poolSearchEmpty 注）
+  it("池非空守卫：有可用其余源时失败页 A 同口径，进度日志 0/2→2/2、reason=all-failed", async () => {
     poolSearchEmpty = true;
     const utils = await openSkeletonFailure();
-    expect(isDisabled(utils.getByLabelText("切换最快源"))).toBe(false);
+    expect(utils.queryByLabelText("切换最快源")).toBeNull();
     const note = (I18N["zh-CN"] as any).noOtherSource;
     expect(typeof note).toBe("string");
     expect(utils.queryByText(note)).toBeNull();
+    expect(isDisabled(utils.getByLabelText("重试"))).toBe(false);
+    expect(failReasonLogged("all-failed")).toBe(true);
+    const msgs = getFeedbackLogs().map((e: any) => String(e.message));
+    expect(msgs.some((m) => /换源进度: 已查 0\/2/.test(m))).toBe(true);
+    expect(msgs.some((m) => /换源进度: 已查 2\/2/.test(m))).toBe(true);
+    expect(utils.queryByText(/已查 \d+\/\d+ 个源/)).toBeNull();
   });
 });
 

@@ -2,7 +2,8 @@
 // 缺陷：取址作废后 resolver 定时器未清理。resolvePlayback 的 timers[]
 // 是闭包局部数组，invalidateSourceSwitch 只递增代次+abort 控制器、
 // 够不着 timers[]；settle 又因代次过期早退、跳过 timers.forEach(
-// clearTimeout)。于是对冲 600ms / 池截止 2000ms / 重试延长 8000ms
+// clearTimeout)。于是对冲 600ms / 池截止（2026-12-23 主线①b 起
+// 8000ms，旧 2000ms）/ 重试延长 8000ms
 // 定时器在作废后仍存活到自然触发：真机白占唤醒，Jest 里在 teardown
 // 后触发（对已卸载组件 settle）致进程 exit 1。
 // 验收口径（本文件锁定）：
@@ -15,11 +16,11 @@
 //  5) teardown（卸载）时在途 resolver 定时器被清理——进程干净退出
 //     的前提（假时钟下以句柄被 clearTimeout 为证：真时钟同句柄即
 //     不再持有事件循环、不会在 teardown 后触发回调）；
-//  6) teardown 时池 attempt 还在排队等全局请求槽（候选 >8 才有
-//     hedge，首波 attempt 取槽后才登记 hedge 定时器）：卸载后取槽
-//     不得再登记 hedge 定时器、不得触发、不得扇出搜索。卸载只
-//     clearResolverTimers 而不 abort/不递增代次时，排队 attempt
-//     卸载后取槽仍登记 hedge 并在 teardown 后触发——本条锁定此残留。
+//  6) teardown 时池 attempt 还在排队等全局请求槽（候选 >8，排队
+//     attempt 取槽后才运行）：卸载后取槽不得扇出搜索。2026-12-23
+//     主线①b 起 hedge 不再 abort 在途、startHedge 只作节拍不登记
+//     定时器，本条断言面随之改为登记面（无新 600–1000ms 定时器）+
+//     行为面（不扇出），锁定卸载作废对排队 attempt 的覆盖不回退。
 // 每例同时断言行为面：作废后推进全部预算不启动池搜索、不复活骨架/
 // 播放器（代次守卫今天已成立，防修复时弄丢）。
 // 性能：deferred/挂死门控+假时钟推进预算，条件等待，无真实 sleep。
@@ -151,7 +152,8 @@ async function seed() {
 
 // ---- 定时器句柄探针：记录 setTimeout 创建（句柄+延迟）与
 // clearTimeout 调用。resolver 三只定时器延迟为单点常量
-// 600（对冲）/2000（池截止）/8000（重试延长封顶），按延迟+创建
+// 600（对冲）/8000（池截止，2026-12-23 起与重试延长封顶同为
+// 8000，按延迟不可区分、合并断言全部 8000 句柄被清），按延迟+创建
 // 窗口定位句柄，不断言内部变量名。 ----
 type TimerRec = { handle: any; delay: number };
 let createdTimers: TimerRec[] = [];
@@ -274,7 +276,7 @@ describe("Low-1 resolver 定时器作废清理", () => {
     expect(u.queryByTestId("player-video-view")).toBeNull();
   });
 
-  it("关播放器链：报错自动切源骨架返回清 2000ms 池截止定时器，播放器与骨架均不复活", async () => {
+  it("关播放器链：报错自动切源骨架返回清 8000ms 池截止定时器，播放器与骨架均不复活", async () => {
     aMode = "ok";
     const u = await renderHome();
     await fireEvent.press(u.getByLabelText("继续播"));
@@ -288,28 +290,30 @@ describe("Low-1 resolver 定时器作废清理", () => {
     await emit("statusChange", { status: "error" });
     await act(async () => {});
     u.getByTestId("player-skeleton-spinner"); // 自动切源骨架（origin=player-failed）
-    const poolDeadline = handlesWithDelay(2000, mark);
-    expect(poolDeadline.length).toBeGreaterThan(0); // 池截止定时器已创建
+    const poolDeadline = handlesWithDelay(8000, mark);
+    expect(poolDeadline.length).toBeGreaterThan(0); // 池截止定时器已创建（新口径 8000）
     const searchesBefore = searchHosts().length;
     await act(async () => { fireEvent.press(u.getByLabelText("返回")); });
     expect(u.queryByTestId("player-skeleton")).toBeNull();
     expect(u.queryByTestId("player-video-view")).toBeNull(); // 旧播放器一并关
-    expectAllCleared(poolDeadline, "2000ms 池截止");
+    await act(async () => {}); // 放行 abort 后请求层 finally 自清微任务
+    expectAllCleared(poolDeadline, "8000ms 池截止");
     await advance(10000);
     expect(u.queryByTestId("player-skeleton")).toBeNull();
     expect(u.queryByTestId("player-video-view")).toBeNull();
     expect(searchHosts().length).toBe(searchesBefore); // 无迟到回调再扇出
   });
 
-  it("重试延长轮关骨架：2000ms 池截止与 8000ms 延长封顶定时器同时清理", async () => {
+  it("重试延长轮关骨架：8000ms 池截止与 8000ms 延长封顶定时器同时清理", async () => {
     aMode = "fail";
     searchRule = () => jsonRes({ list: [] });
     const u = await renderHome();
     await fireEvent.press(u.getByLabelText("继续播"));
     await waitFor(() => u.getByLabelText("重试"), { timeout: 6000 });
-    // 重试轮：当前源与池全挂死，池截止 2000 + 延长封顶 8000 两只
-    // 定时器同时在途（请求层自身 8000 超时定时器 abort 后 finally
-    // 自清，不在本断言的豁免内——全部 2000/8000 句柄都须被清）
+    // 重试轮：当前源与池全挂死，池截止与延长封顶同为 8000（2026-12-23
+    // 新口径）两只定时器同时在途，按延迟不可区分——合并断言窗口内
+    // 全部 8000 句柄都须被清（请求层自身 8000 超时 abort 后 finally
+    // 自清，不在豁免内，断言强度不降）
     aMode = "hang";
     searchRule = (_h, _u, init) => hangUntilAbort(init);
     useFake();
@@ -317,48 +321,46 @@ describe("Low-1 resolver 定时器作废清理", () => {
     const mark = timerMark();
     await act(async () => { fireEvent.press(u.getByLabelText("重试")); });
     u.getByTestId("player-skeleton-spinner");
-    const poolDeadline = handlesWithDelay(2000, mark);
-    const extendCap = handlesWithDelay(8000, mark);
-    expect(poolDeadline.length).toBeGreaterThan(0);
-    expect(extendCap.length).toBeGreaterThan(0);
+    const poolDeadline = handlesWithDelay(8000, mark);
+    const extendCap = poolDeadline; // 同延迟合并断言（见上注）
+    expect(poolDeadline.length).toBeGreaterThan(1); // 池截止+延长封顶至少两只
     await act(async () => { fireEvent.press(u.getByLabelText("返回")); });
     expect(u.queryByTestId("player-skeleton")).toBeNull();
     await act(async () => {}); // 放行 abort 后请求层 finally 自清微任务
-    expectAllCleared(poolDeadline, "重试轮 2000ms 池截止");
+    expectAllCleared(poolDeadline, "重试轮 8000ms 池截止+延长封顶");
     expectAllCleared(extendCap, "重试轮 8000ms 延长封顶");
     await advance(12000);
     expect(u.queryByTestId("player-skeleton")).toBeNull();
     expect(u.queryByTestId("player-video-view")).toBeNull();
   });
 
-  it("teardown：池在途时卸载清 2000ms 池截止定时器，推进全预算无回调触发", async () => {
+  it("teardown：池在途时卸载清 8000ms 池截止定时器，推进全预算无回调触发", async () => {
     searchRule = (_h, _u, init) => hangUntilAbort(init);
     const u = await renderHome();
     useFake();
     installTimerSpy();
     const mark = timerMark();
     await act(async () => { fireEvent.press(u.getByLabelText("继续播")); });
-    await advance(600); // 对冲到点，池启动，池截止 2000 在途
+    await advance(600); // 对冲到点，池启动，池截止 8000 在途（新口径）
     expect(searchHosts()).toContain("cms-b.example.com");
-    const poolDeadline = handlesWithDelay(2000, mark);
+    const poolDeadline = handlesWithDelay(8000, mark);
     expect(poolDeadline.length).toBeGreaterThan(0);
     const searchesBefore = searchHosts().length;
     await act(async () => { u.unmount(); });
     // 推进时钟前先验清理：等自然触发 settle 自清不算卸载清理
-    expectAllCleared(poolDeadline, "卸载时 2000ms 池截止");
+    expectAllCleared(poolDeadline, "卸载时 8000ms 池截止");
     await advance(10000);
     // 卸载后回调不得再扇出搜索（teardown 后触发即 exit1 来源）
     expect(searchHosts().length).toBe(searchesBefore);
   });
 
-  it("teardown 排队取槽：候选>8 首波 attempt 排队中卸载，卸载后取槽不登记 hedge 不触发不扇出", async () => {
-    // 当前源 A + 10 个池候选（>8 才有 hedge，首波 8 个 attempt）。
-    // 当前源详情挂死占 1 个全局槽，池首波 7 个搜索占满余下 7 槽，
-    // 第 8 个首波 attempt 排队等槽——其 hedge 定时器要等取槽回调
-    // （onSlotAcquired→startHedge）才登记，卸载时注册表里还没有它，
-    // clearResolverTimers 清不到。卸载若不 abort/不递增代次，之后
-    // 任一在途搜索落定释放槽，排队 attempt 取槽仍登记 hedge 并在
-    // teardown 后触发（abort 已卸载轮的控制器、扇出后续搜索）。
+  it("teardown 排队取槽：候选>8 首波 attempt 排队中卸载，卸载后取槽不扇出（hedge 不 abort 新口径）", async () => {
+    // 当前源 A + 10 个池候选（首波 8 个 attempt）。当前源详情挂死占
+    // 1 个全局槽，池首波 7 个搜索占满余下 7 槽，第 8 个首波 attempt
+    // 排队等槽。2026-12-23 起 hedge 不 abort 在途、排队取槽后运行，
+    // 故卸载作废必须覆盖排队 attempt：卸载若不 abort/不递增代次，
+    // 之后任一在途搜索落定释放槽，排队 attempt 取槽仍会扇出搜索
+    // （teardown 后触发）——本条锁定此面，断言强度不变。
     const poolSources = Array.from({ length: 10 }, (_, i) =>
       src(`P${i + 1}`, `cms-p${i + 1}.example.com`),
     );
@@ -389,26 +391,26 @@ describe("Low-1 resolver 定时器作废清理", () => {
     await advance(600); // 对冲到点，池启动
     const issuedBefore = searchHosts();
     // 前置：首波 8 个 attempt 只发出 7 个搜索（1 当前源 + 7 池 = 8 槽满），
-    // 第 8 个首波 attempt 确在排队等槽、hedge 尚未登记
+    // 第 8 个首波 attempt 确在排队等槽
     expect(new Set(issuedBefore).size).toBe(7);
     expect(releaseOne).not.toBeNull();
     const hedgeRange = (from: number) =>
       createdTimers.slice(from).filter((r) => r.delay >= 600 && r.delay <= 1000).length;
-    expect(hedgeRange(mark)).toBeGreaterThan(0); // 已取槽 attempt 的 hedge 已登记（候选>8）
+    expect(hedgeRange(mark)).toBeGreaterThan(0); // 600ms 对冲定时器已登记（探针前置成立）
     await act(async () => { u.unmount(); });
     const afterUnmountMark = timerMark();
     const searchesAtUnmount = searchHosts().length;
     // 卸载后放行一个在途搜索释放槽位：排队 attempt 随即取槽
     await act(async () => { releaseOne?.(); });
-    await advance(1); // 放行取槽回调微任务链（hedge 下限 600，未到触发）
+    await advance(1); // 放行取槽回调微任务链
     const hedgeTimersAfterUnmount = hedgeRange(afterUnmountMark);
     const searchesAfterUnmount = searchHosts().slice(searchesAtUnmount);
-    await advance(1500); // 越过 hedge 上限 1000：已登记的 hedge 必已触发
+    await advance(1500); // 越过旧 hedge 窗口上限 1000：连锁扇出必已发生（若有）
     const searchesAfterHedgeWindow = searchHosts().slice(searchesAtUnmount);
     try {
-      // 登记面+触发面+行为面一次断言，红时 diff 同时示三面残留：
-      // 卸载后不得新登记 hedge 定时器、不得扇出排队 attempt 的搜索，
-      // hedge 窗口过后也不得有触发连锁扇出（第二波 attempt 搜索）
+      // 登记面+行为面一次断言，红时 diff 同时示残留：卸载后不得新
+      // 登记 600–1000ms 定时器、不得扇出排队 attempt 的搜索，旧
+      // hedge 窗口过后也不得有连锁扇出（第二波 attempt 搜索）
       expect({
         hedgeTimersAfterUnmount,
         searchesAfterUnmount,

@@ -11,6 +11,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Dimensions, StyleSheet } from "react-native";
 import App from "../App";
 import { installFetch, unwrapProxyUrl } from "./mock-fetch";
+import { getFeedbackLogs } from "../src/feedbackLog";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
@@ -123,13 +124,21 @@ const renderHome = async () => {
 };
 const openFailure = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("继续播"));
-  await waitFor(() => utils.getByLabelText("切换最快源"), { timeout: 6000 });
+  // 池挂死时靠单腿超时落失败（约 5 秒+对冲），6 秒等待在负载下抖动；
+  // 条件等待放宽到 15 秒（非固定 sleep，落态即返回）
+  await waitFor(() => utils.getByLabelText("重试"), { timeout: 15000 });
+  // 失败页 A：无切换钮/提示词，渐变重试单钮+顶栏单返回
+  expect(utils.queryByLabelText("切换最快源")).toBeNull();
+  expect(utils.getAllByLabelText("重试")).toHaveLength(1);
+  expect(utils.getAllByLabelText("返回")).toHaveLength(1);
+  utils.getByTestId("playback-failure-icon");
+  utils.getByTestId("playback-failure-retry-gradient");
 };
 const flat = (s: any) => (StyleSheet.flatten(typeof s === "function" ? s({ pressed: false }) : s) as any) ?? {};
 const fakeTimers = () => jest.useFakeTimers({ doNotFake: ["requestAnimationFrame", "cancelAnimationFrame", "setImmediate", "clearImmediate", "queueMicrotask", "nextTick", "performance", "hrtime"] as any });
 
 describe("包A L1 统一失败/返回语义", () => {
-  it("Player报错进池切源（M1），池败落骨架失败同一三按钮，无自有资源幽灵钮", async () => {
+  it("Player报错进池切源（M1），池败落骨架失败页 A，无自有资源幽灵钮", async () => {
     // 基线更新（2026-12-21 五问题整改 M1）：播放器报错不再停在 Player
     // 错误层，先进 resolver 换源池（排除当前源）；池无赢家落骨架失败态
     // （标题「无法获取播放地址」），三按钮/单返回/无幽灵钮断言不变，
@@ -149,9 +158,13 @@ describe("包A L1 统一失败/返回语义", () => {
     expect(poolHosts.some((u) => u.includes("cms-b.example.com"))).toBe(true);
     expect(poolHosts.some((u) => u.includes("cms-c.example.com"))).toBe(true);
     expect(poolHosts.some((u) => u.includes("cms-a.example.com"))).toBe(false);
-    utils.getByLabelText("重试");
-    expect(utils.getByLabelText("切换最快源").props.accessibilityState?.disabled).toBeFalsy();
-    // 返回只有一个（骨架顶栏返回无障碍隐藏，不与三按钮重复）
+    expect(utils.getAllByLabelText("重试")).toHaveLength(1);
+    expect(utils.queryByLabelText("切换最快源")).toBeNull();
+    expect(utils.queryByText(/当前源无法播放|没有其他可用源/)).toBeNull();
+    utils.getByTestId("playback-failure-icon");
+    utils.getByTestId("playback-failure-retry-gradient");
+    expect(utils.queryByTestId("player-skeleton-controls")).toBeNull();
+    // 返回只有一个（顶栏单返回，不与失败区重复）
     expect(utils.getAllByLabelText("返回")).toHaveLength(1);
     expect(utils.queryByText("资源与测速")).toBeNull();
   });
@@ -161,9 +174,15 @@ describe("包A L1 统一失败/返回语义", () => {
     await fireEvent.press(utils.getByLabelText("继续播"));
     await waitFor(() => utils.getByTestId("player-video-view"), { timeout: 6000 });
     await emit("statusChange", { status: "error" });
-    await waitFor(() => utils.getByLabelText("切换最快源"), { timeout: 6000 });
-    await fireEvent.press(utils.getByLabelText("切换最快源"));
+    await waitFor(() => utils.getByLabelText("重试"), { timeout: 6000 });
+    expect(utils.queryByLabelText("切换最快源")).toBeNull();
+    // 重试含当前源腿（旧切换排除当前源）：当前源改挂死，池亦挂死，
+    // 保持 loading 场景验返回退出
+    aMode = "gate";
+    await fireEvent.press(utils.getByLabelText("重试"));
     await waitFor(() => utils.getByTestId("player-skeleton-spinner"), { timeout: 6000 });
+    // loading 只转圈，无进度/取址文字
+    expect(utils.queryByText(/已查 \d+\/\d+ 个源|正在切换|正在从|源站较慢/)).toBeNull();
     await fireEvent.press(utils.getByLabelText("返回"));
     await waitFor(() => expect(utils.queryByTestId("player-skeleton")).toBeNull(), { timeout: 6000 });
     expect(utils.queryByTestId("player-video-view")).toBeNull();
@@ -172,25 +191,26 @@ describe("包A L1 统一失败/返回语义", () => {
 });
 
 describe("包A L2/L4 大池截断与全失败立即结算", () => {
-  it("L4 全源快速失败立即落失败态，不等满2秒（假时钟100ms）", async () => {
+  it("L4 全源快速失败立即落失败态，不等满8秒池预算（假时钟100ms）", async () => {
     switchMode = "empty";
     const utils = await renderHome();
     await openFailure(utils);
     fakeTimers();
     try {
-      await act(async () => { fireEvent.press(utils.getByLabelText("切换最快源")); });
+      await act(async () => { fireEvent.press(utils.getByLabelText("重试")); });
       await act(async () => { await jest.advanceTimersByTimeAsync(100); });
       await act(async () => {});
-      utils.getByLabelText("重试");
+      expect(utils.getAllByLabelText("重试")).toHaveLength(1);
+      expect(utils.queryByLabelText("切换最快源")).toBeNull();
       expect(utils.queryByTestId("player-skeleton-spinner")).toBeNull();
     } finally { jest.useRealTimers(); }
   });
-  it("L2 大池截断16：17名后源不被请求，2000ms池预算内结算落失败", async () => {
-    // 基线更新（2026-12-21 五问题批）：换源池硬截止为池启动后 2000ms
-    // （RESOLVE_POOL_BUDGET_MS）；大池候选顺序随健康账变化，挂死源可能
-    // 落末波（无 hedge）等满预算才结算，不再断言 1500ms 前提前结算。
-    // 截断断言不变并加严：池内被请求源 ≤16 个不同源、后排源零请求，
-    // 且 2000ms 预算到必须已落失败三按钮（不等更久）。
+  it("L2 大池截断16：17名后源不被请求，8000ms池预算内结算落失败（2026-12-23 新口径）", async () => {
+    // 基线更新（2026-12-23 主线①b）：换源池硬截止为池启动后 8000ms
+    // （RESOLVE_POOL_BUDGET_MS，旧 2000ms 两段串行物理进不了、全池
+    // 误杀）；hedge 不再 abort 在途、下一波排队取槽。截断断言不变并
+    // 加严：池内被请求源 ≤16 个不同源、后排源零请求，旧 2000ms 点
+    // 不得提前落态（挂死源在途），8000ms 预算到必须落失败页 A。
     const slow = Array.from({ length: 8 }, (_, i) => ({ id: `slow${i}`, name: `挂死${i}`, api: `https://cms-slow${i}.example.com/api`, enabled: true }));
     const fail = Array.from({ length: 8 }, (_, i) => ({ id: `fail${i}`, name: `空源${i}`, api: `https://cms-fail${i}.example.com/api`, enabled: true }));
     const extra = Array.from({ length: 3 }, (_, i) => ({ id: `extra${i}`, name: `后排${i}`, api: `https://cms-extra${i}.example.com/api`, enabled: true }));
@@ -203,7 +223,7 @@ describe("包A L2/L4 大池截断与全失败立即结算", () => {
     const mark = searchRequests.length;
     fakeTimers();
     try {
-      await act(async () => { fireEvent.press(utils.getByLabelText("切换最快源")); });
+      await act(async () => { fireEvent.press(utils.getByLabelText("重试")); });
       await act(async () => { await jest.advanceTimersByTimeAsync(1500); });
       await act(async () => {});
       const issued = searchRequests.slice(mark).map((r) => r.url);
@@ -212,13 +232,19 @@ describe("包A L2/L4 大池截断与全失败立即结算", () => {
         issued.map((u) => /https:\/\/([^/]+)\//.exec(u)?.[1]).filter(Boolean),
       );
       expect(issuedHosts.size).toBeLessThanOrEqual(16);
-      // 池预算 2000ms 到必须结算（提前结算亦可），不无限转圈
-      await act(async () => { await jest.advanceTimersByTimeAsync(600); });
+      // 旧预算点 2000ms（已推进 1500+500）：挂死源在途，不得提前落态
+      await act(async () => { await jest.advanceTimersByTimeAsync(500); });
+      await act(async () => {});
+      expect(utils.queryByTestId("player-skeleton-spinner")).toBeTruthy();
+      // 池预算 8000ms 到必须结算，不无限转圈
+      await act(async () => { await jest.advanceTimersByTimeAsync(6100); });
       await act(async () => {});
       expect(
         searchRequests.slice(mark).some((r) => r.url.includes("cms-extra")),
       ).toBe(false);
-      utils.getByLabelText("重试");
+      expect(utils.getAllByLabelText("重试")).toHaveLength(1);
+      expect(utils.getAllByLabelText("返回")).toHaveLength(1);
+      expect(utils.queryByLabelText("切换最快源")).toBeNull();
       expect(utils.queryByTestId("player-skeleton-spinner")).toBeNull();
     } finally {
       jest.useRealTimers();
@@ -264,59 +290,75 @@ describe("包A L3 详情/播放器换源 signal", () => {
 });
 
 describe("包A L5-L10,L12 骨架UI", () => {
-  it("L5 loading显源名+已等秒数，超3秒慢提示（重试延长模式）", async () => {
-    // 基线更新（2026-12-21 五问题批 D1/D2）：auto 取址最坏约 2.6 秒落失败，
-    // 3 秒慢提示只在重试延长模式（当前源给满 8 秒）可达；改走该路径，
-    // 源名/秒数/慢提示断言不变，并加慢提示显隐（opacity/无障碍隐藏）断言。
-    aMode = "fail";
+  it("L5 loading 只转圈：无源名/秒数/慢提示/进度文字，进度进日志（池预算8秒）", async () => {
+    // 2026-12-23 新口径（Lu 确认）：换源/取址 loading 只转圈，界面无
+    // 取址文案/慢提示/已查进度；进度进诊断日志。auto 两阶段均验：
+    // 取址阶段（0 秒）与池启动后（3.2 秒，旧慢提示时点）同口径。
+    aMode = "gate";
     switchMode = "empty";
     const utils = await renderHome();
-    await openFailure(utils);
-    aMode = "gate";
     fakeTimers();
     try {
-      await act(async () => { fireEvent.press(utils.getByLabelText("重试")); });
+      await act(async () => { fireEvent.press(utils.getByLabelText("继续播")); });
       utils.getByTestId("player-skeleton-spinner");
-      // 重试池先行阶段文案为切换中（D2）；池无赢家后转当前源延长文案显源名
-      expect(utils.getByText(/正在切换到最快源… 已等0秒/)).toBeTruthy();
-      // 未满 3 秒：慢提示隐藏（opacity 0 + 无障碍隐藏），不提前吓用户
-      const hintBefore = utils.getByText(/源站较慢/, { includeHiddenElements: true });
-      expect(hintBefore.props.accessibilityElementsHidden).toBe(true);
-      await act(async () => { await jest.advanceTimersByTimeAsync(3200); });
-      expect(utils.getByText(/正在从测试源A取播放地址… 已等3秒/)).toBeTruthy();
-      const hint = utils.getByText(/源站较慢/);
-      expect(hint.props.accessibilityElementsHidden).toBe(false);
-      expect(flat(hint.props.style).opacity ?? 1).not.toBe(0);
-      // 延长模式未落失败：仍在 loading、返回可用
-      utils.getByTestId("player-skeleton-spinner");
+      expect(utils.queryByText(/正在从|正在切换|源站较慢|已查 \d+\/\d+|已等\d+秒/)).toBeNull();
+      expect(utils.queryByLabelText("重试")).toBeNull();
       expect(utils.queryByLabelText("切换最快源")).toBeNull();
+      expect(utils.getAllByLabelText("返回")).toHaveLength(1);
+      await act(async () => { await jest.advanceTimersByTimeAsync(3200); });
+      // 池已启动（600ms 对冲）且候选落定：仍只转圈，进度只进日志
+      utils.getByTestId("player-skeleton-spinner");
+      expect(utils.queryByText(/正在从|正在切换|源站较慢|已查 \d+\/\d+|已等\d+秒/)).toBeNull();
+      const msgs = getFeedbackLogs().map((e: any) => String(e.message));
+      expect(msgs.some((m) => /换源进度: 已查 0\/2/.test(m))).toBe(true);
+      expect(msgs.some((m) => /换源进度: 已查 2\/2/.test(m))).toBe(true);
+      // 池预算未到未落失败：仍在 loading、返回可用
+      expect(utils.queryByLabelText("切换最快源")).toBeNull();
+      expect(utils.queryByLabelText("重试")).toBeNull();
+      expect(utils.getByLabelText("返回").props.accessibilityState?.disabled).toBeFalsy();
     } finally { jest.useRealTimers(); }
     await fireEvent.press(utils.getByLabelText("返回"));
   });
-  it("L6/L7/L8 按钮主次+role+liveRegion+pressed反馈", async () => {
+  it("L6/L7/L8 失败页 A 按钮主次+role+liveRegion+pressed反馈", async () => {
     const utils = await renderHome();
     await openFailure(utils);
     const retry = utils.getByLabelText("重试");
-    const sw = utils.getByLabelText("切换最快源");
     const back = utils.getByLabelText("返回");
-    [retry, sw, back].forEach((b: any) => expect(b.props.accessibilityRole).toBe("button"));
+    expect(retry.props.accessibilityRole).toBe("button");
+    // 顶栏单返回 role=button 且未禁用（可点性在用例末尾实测点按退出）；
+    // Developer 已补齐顶栏返回 accessibilityRole=button 共 6 处
+    // （搜索/详情 miniBar/详情 backBtn/播放器/我的子页/骨架顶栏），
+    // 此处锁定骨架顶栏返回 role，防回退
+    expect(back.props.accessibilityRole).toBe("button");
+    expect(back.props.accessibilityState?.disabled).toBeFalsy();
+    // 无切换钮；重试为唯一主钮：渐变填充+紫底 220×48 胶囊
+    expect(utils.queryByLabelText("切换最快源")).toBeNull();
+    utils.getByTestId("playback-failure-retry-gradient");
+    utils.getByTestId("playback-failure-icon");
     expect(flat(retry.props.style).backgroundColor).toBe("#7A3BFF");
-    expect(flat(sw.props.style).backgroundColor).not.toBe("#7A3BFF");
+    expect(flat(retry.props.style).width).toBe(220);
+    expect(flat(retry.props.style).minHeight).toBe(48);
+    expect(flat(retry.props.style).borderRadius).toBe(999);
+    // 顶栏返回透明底（海报压暗单层，不叠底衬）
     expect(flat(back.props.style).backgroundColor ?? "transparent").toBe("transparent");
+    expect(flat(utils.getByTestId("player-skeleton-topbar").props.style).backgroundColor).toBe("transparent");
     // pressed 反馈见单元组件用例（pressIn 实测）
     // 失败标题 liveRegion 播报
     const title = utils.getByText("无法获取播放地址");
     expect(title.props.accessibilityLiveRegion).toBe("polite");
     // 海报区有片名 label
     expect(utils.getByTestId("player-skeleton-poster").props.accessibilityLabel).toContain("骨架测试剧");
+    // 顶栏单返回实测可点退出骨架
+    await fireEvent.press(back);
+    await waitFor(() => expect(utils.queryByTestId("player-skeleton")).toBeNull(), { timeout: 6000 });
   });
   it("L9/L12 ScrollView+安全区padding+16:9舞台+黑底+失败扩高（等高旧口径废止）", async () => {
     // 基线更新（2026-12-21 五问题整改第3轮）：竖屏失败态视频区扩高
     // 已批准（16:9 塞不下顶栏+失败内容+控制层），两态等高断言废止。
     // 新口径不放宽为「任意高」：失败内容区 minHeight 须 > loading，
-    // 须 ≥ 失败内容真实下限（标题20+说明17+三钮44+无其他源提示16
-    // +三段间隔6×3=115），且顶栏预留(top)+控制层预留(bottom)+
-    // 失败高须被视频区 minHeight 真实容纳（扩高不是把内容撑出视频区）。
+    // 须 ≥ 失败页 A 内容真实下限（图标64+间隔14+标题20+间隔14+重试48
+    // =160），且顶栏预留(top)+底部预留(bottom=0，无控制层)+失败高
+    // 须被视频区 minHeight 真实容纳（扩高不是把内容撑出视频区）。
     aMode = "gate";
     const utils = await renderHome();
     await fireEvent.press(utils.getByLabelText("继续播"));
@@ -328,12 +370,15 @@ describe("包A L5-L10,L12 骨架UI", () => {
     expect(typeof loadingH).toBe("number");
     await act(async () => { aGate.resolve(jsonRes({ list: [] })); });
     // 首腿空→detail回落腿再请求（gate已放行但aMode仍gate，新请求挂新gate？aGate已resolve同promise）
-    await waitFor(() => utils.getByLabelText("切换最快源"), { timeout: 6000 });
+    await waitFor(() => utils.getByLabelText("重试"), { timeout: 6000 });
+    expect(utils.queryByLabelText("切换最快源")).toBeNull();
+    expect(utils.queryByTestId("player-skeleton-controls")).toBeNull();
     const actionS = flat(utils.getByTestId("player-skeleton-actions").props.style);
     const failedH = actionS.minHeight;
     expect(typeof failedH).toBe("number");
     expect(failedH).toBeGreaterThan(loadingH);
-    expect(failedH).toBeGreaterThanOrEqual(115);
+    expect(failedH).toBeGreaterThanOrEqual(160);
+    expect(actionS.bottom).toBe(0);
     const videoMinH = flat(utils.getByTestId("player-skeleton-video").props.style).minHeight;
     expect(typeof videoMinH).toBe("number");
     expect(actionS.top + actionS.bottom + failedH).toBeLessThanOrEqual(videoMinH);

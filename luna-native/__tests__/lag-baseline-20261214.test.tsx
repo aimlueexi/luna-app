@@ -8,8 +8,8 @@
 //    并发槽；lastFailAt 超 24h 衰减重置；成功清零 fails 并写 lastOkAt；
 //    失败递增 fails 并落盘。坏数据回退空健康不崩。
 // ② 快速失败分类：响应 msg 含「不支持搜索」（或等价明确不支持形状）→
-//    unsupportedSearch=true 落盘，后续搜索直接跳过该源，界面提示含
-//    「已跳过」与不支持搜索字样；非 JSON（json 解析抛错）只记 fails 降权，
+//    unsupportedSearch=true 落盘，后续搜索直接跳过该源且不渲染提示行
+//    （2026-12-23 方案 A）；非 JSON（json 解析抛错）只记 fails 降权，
 //    不得标记 unsupportedSearch，后续仍可重探。标记只限搜索域。
 // ③ 总时限封顶+abort：搜索 15s / 豆瓣匹配 12s（生产默认）；单请求超时取
 //    min(单源上限, 剩余时间)，到时 abort 在飞请求（fetch 收到 signal 并
@@ -139,7 +139,7 @@ describe("卡顿批：健康降权/封顶abort/部分状态", () => {
     await waitFor(() => u.getByText("衰减片"), { timeout: 4000 });
   });
 
-  it("L2 已标记不支持搜索的源被跳过并提示已跳过", async () => {
+  it("L2 已标记不支持搜索的源被跳过且不显提示行（方案 A）", async () => {
     await seed([src(1), src(2)], {
       "luna-source-health": { [api(1)]: { fails: 0, unsupportedSearch: true, lastFailAt: Date.now() } },
     });
@@ -153,7 +153,7 @@ describe("卡顿批：健康降权/封顶abort/部分状态", () => {
     await fireEvent.changeText(u.getByLabelText("搜索片名、演员或热播剧..."), "跳过片");
     await waitFor(() => u.getByText("跳过片"), { timeout: 4000 });
     expect(wdRequests().some((x) => x.startsWith(api(1)))).toBe(false);
-    await waitFor(() => expect(u.getByText(/已跳过/)).toBeTruthy(), { timeout: 4000 });
+    expect(u.queryByText(/已跳过/)).toBeNull();
   });
 
   it("L3 明确不支持响应落盘标记，第二轮搜索跳过", async () => {

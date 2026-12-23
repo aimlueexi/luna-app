@@ -74,12 +74,12 @@ const skeletonItem: any = {
   category: "电视剧", year: "2024", episodes: 30, cmsId: "701",
   cmsSourceApi: "https://cms-a.example.com/api", cmsSourceName: "测试源A",
 };
-const renderSkeleton = (lang: LangCode, extra: any = {}) =>
+const renderSkeleton = (lang: LangCode, extra: any = {}, status: "loading" | "failed" = "failed") =>
   render(
     <PlayerSkeletonView
       item={skeletonItem}
       ep={2}
-      status="failed"
+      status={status}
       phase="fetch"
       startedAt={Date.now()}
       switchDisabled={false}
@@ -150,7 +150,9 @@ const rowHeight = (node: any): number => {
   return Math.max(num(s.height), num(s.minHeight), pad(s, "Top") + pad(s, "Bottom") + content);
 };
 
-/** 失败几何：说明/标题/提示按真实换行行数计高（整改2 helper 恒 1 行的修正） */
+/** 失败几何（2026-12-23 失败页 A）：图标+标题（真实换行）+渐变重试
+ * 单钮计高；无提示词（desc 三变体/noOther 均不得渲染）、无切换钮、
+ * 控件全隐藏（无控制层），顶栏单返回。 */
 function measureFailedGeometry(u: any, lang: LangCode, width: number) {
   const videoS = flat(u.getByTestId("player-skeleton-video").props.style);
   const videoH = Math.max(
@@ -159,11 +161,8 @@ function measureFailedGeometry(u: any, lang: LangCode, width: number) {
     videoS.aspectRatio ? width / videoS.aspectRatio : 0,
   );
   const topbarH = rowHeight(u.getByTestId("player-skeleton-topbar"));
-  const controlsNode = u.getByTestId("player-skeleton-controls");
-  const controlsS = flat(controlsNode.props.style);
-  const controlsH =
-    pad(controlsS, "Top") + pad(controlsS, "Bottom") +
-    directChildren(controlsNode).reduce((sum, c) => sum + rowHeight(c), 0);
+  const controlsNode = u.queryByTestId("player-skeleton-controls");
+  const controlsH = controlsNode ? rowHeight(controlsNode) : 0;
 
   const actionNode = u.getByTestId("player-skeleton-actions");
   const actionS = flat(actionNode.props.style);
@@ -174,19 +173,24 @@ function measureFailedGeometry(u: any, lang: LangCode, width: number) {
   const all = descendants(actionNode);
   const byText = (txt: string) => all.find((n) => n.props?.children === txt);
   const title = byText(tr(lang, "noPlayUrl"));
-  const desc =
-    byText(tr(lang, "playFailTimeout")) ??
-    byText(tr(lang, "playFailedDesc")) ??
-    byText(tr(lang, "playFailNoTitle"));
-  const noOther = byText(tr(lang, "noOtherSource"));
   expect(title).toBeTruthy();
-  expect(desc).toBeTruthy();
+  // 无提示词：失败说明三变体与无其他源提示均不渲染（failReason 只进日志）
+  for (const key of ["playFailedDesc", "playFailTimeout", "playFailNoTitle", "noOtherSource"]) {
+    expect(byText(tr(lang, key))).toBeUndefined();
+    expect(u.queryByText(tr(lang, key))).toBeNull();
+  }
+  expect(u.queryByLabelText(tr(lang, "switchFastestSource"))).toBeNull();
+  expect(u.getAllByLabelText(tr(lang, "retry"))).toHaveLength(1);
+  expect(u.getAllByLabelText(tr(lang, "back"))).toHaveLength(1);
+  u.getByTestId("playback-failure-icon");
+  u.getByTestId("playback-failure-retry-gradient");
 
   const failedWrap = all.find((n) =>
     directChildren(n).some((c) => c.props?.children === tr(lang, "noPlayUrl")),
   );
   const wrapS = flat(failedWrap?.props?.style);
   const wrapGap = num(wrapS.gap, num(wrapS.rowGap));
+  const wrapChildren = failedWrap ? directChildren(failedWrap).length : 3;
   const contentWidth =
     Math.min(
       width - pad(actionS, "Left") - pad(actionS, "Right"),
@@ -194,43 +198,25 @@ function measureFailedGeometry(u: any, lang: LangCode, width: number) {
     ) - pad(wrapS, "Left") - pad(wrapS, "Right");
 
   const textBlock = (node: any) => {
-    const s = flat(node.props?.style);
-    const fontSize = num(s.fontSize, 14);
+    const st = flat(node.props?.style);
+    const fontSize = num(st.fontSize, 14);
     const lines = wrappedLines(String(node.props.children), fontSize, contentWidth);
-    const lineH = num(s.lineHeight, fontSize * 1.25);
+    const lineH = num(st.lineHeight, fontSize * 1.25);
     return { lines, height: lines * lineH, numberOfLines: node.props?.numberOfLines };
   };
   const titleB = textBlock(title);
-  const descB = textBlock(desc);
-  const noOtherB = noOther ? textBlock(noOther) : null;
-
-  const btnLabels = [tr(lang, "retry"), tr(lang, "switchFastestSource"), tr(lang, "back")];
-  const btnRowH = Math.max(
-    ...btnLabels.map((l) => {
-      const s = flat(u.getByLabelText(l).props.style);
-      return Math.max(num(s.height), num(s.minHeight, 44));
-    }),
-  );
-  // 按钮行与无其他源提示之间的间隔（actionsRowWrap gap，读不到按 wrapGap）
-  const actionsWrap = all.find((n) => {
-    const kids = directChildren(n);
-    return (
-      kids.some((c) => directChildren(c).some((g) => g.props?.accessibilityLabel === btnLabels[0])) &&
-      kids.some((c) => c.props?.children === tr(lang, "noOtherSource"))
-    );
-  });
-  const actionsGap = actionsWrap
-    ? num(flat(actionsWrap.props?.style).gap, num(flat(actionsWrap.props?.style).rowGap, wrapGap))
-    : wrapGap;
-
+  const iconS = flat(u.getByTestId("playback-failure-icon").props.style);
+  const retryS = flat(u.getByLabelText(tr(lang, "retry")).props.style);
+  const retryH = Math.max(num(retryS.height), num(retryS.minHeight, 44));
+  const retryW = num(retryS.width);
   const required =
     pad(wrapS, "Top") + pad(wrapS, "Bottom") +
-    titleB.height + descB.height + btnRowH +
-    (noOtherB ? actionsGap + noOtherB.height : 0) +
-    wrapGap * 2;
+    Math.max(num(iconS.height), num(iconS.minHeight)) +
+    titleB.height + retryH +
+    wrapGap * Math.max(0, wrapChildren - 1);
   return {
     videoH, topbarH, controlsH, reserveTop, reserveBottom, available, required,
-    contentWidth, titleB, descB, noOtherB, descText: String(desc.props.children),
+    contentWidth, titleB, retryW, retryH,
   };
 }
 
@@ -241,62 +227,60 @@ function expectFailedGeometry(u: any, lang: LangCode, width: number) {
     problems.push(`内容区上预留 ${g.reserveTop} < 顶栏高 ${g.topbarH}`);
   if (g.reserveBottom < g.controlsH)
     problems.push(`内容区下预留 ${g.reserveBottom} < 控制层高 ${g.controlsH}`);
-  if (g.descB.numberOfLines === 1)
-    problems.push(`说明被 numberOfLines=1 截断：「${g.descText}」`);
-  if (typeof g.descB.numberOfLines === "number" && g.descB.numberOfLines < g.descB.lines)
-    problems.push(
-      `说明限 ${g.descB.numberOfLines} 行 < 真实换行 ${g.descB.lines} 行（截断）：「${g.descText}」`,
-    );
+  if (g.controlsH !== 0)
+    problems.push(`失败页 A 控件须全隐藏，控制层高 ${g.controlsH} ≠ 0`);
+  if (g.retryW > g.contentWidth)
+    problems.push(`重试单钮宽 ${g.retryW} > 内容宽 ${g.contentWidth}`);
   if (g.required > g.available)
     problems.push(
       `失败内容真实高 ${g.required.toFixed(1)} > 内容区可用高 ${g.available.toFixed(1)}` +
         `（视频区 ${g.videoH.toFixed(1)} - 上预留 ${g.reserveTop} - 下预留 ${g.reserveBottom}；` +
-        `标题 ${g.titleB.lines} 行、说明 ${g.descB.lines} 行「${g.descText}」` +
-        `${g.noOtherB ? `、无其他源提示 ${g.noOtherB.lines} 行` : ""}，内容宽 ${g.contentWidth}）`,
+        `标题 ${g.titleB.lines} 行，内容宽 ${g.contentWidth}）`,
     );
   if (problems.length)
     throw new Error(`失败几何不成立（${lang}，宽 ${width}）：\n- ${problems.join("\n- ")}`);
   return g;
 }
 
-describe("整改3：超时说明 2 行 / 英文说明几何不溢出", () => {
-  it("中文超时说明 390 宽真实换行 2 行，无其他源最坏情形几何成立", async () => {
+describe("整改3：失败页 A 无提示词几何不溢出（中/英）", () => {
+  it("中文超时 failReason+无其他源：无提示词，390 宽几何成立", async () => {
     const u = await renderSkeleton("zh-CN", {
       failReason: "timeout",
       switchDisabled: true,
     });
-    u.getByText(tr("zh-CN", "playFailTimeout"));
-    u.getByText(tr("zh-CN", "noOtherSource"));
+    expect(u.queryByText(tr("zh-CN", "playFailTimeout"))).toBeNull();
+    expect(u.queryByText(tr("zh-CN", "noOtherSource"))).toBeNull();
     const g = measureFailedGeometry(u, "zh-CN", 390);
-    // 前提自检：超时说明确实 2 行（旧 1 行口径漏算一行）
-    expect(g.descB.lines).toBe(2);
+    expect(g.titleB.lines).toBe(1);
+    expect(g.retryW).toBe(220);
+    expect(g.retryH).toBe(48);
     expectFailedGeometry(u, "zh-CN", 390);
   });
 
-  it("英文超时说明 390 宽真实换行 2 行，无其他源最坏情形几何成立", async () => {
+  it("英文超时 failReason+无其他源：无提示词，390 宽几何成立", async () => {
     const u = await renderSkeleton("en", {
       failReason: "timeout",
       switchDisabled: true,
     });
-    u.getByText(tr("en", "playFailTimeout"));
-    u.getByText(tr("en", "noOtherSource"));
+    expect(u.queryByText(tr("en", "playFailTimeout"))).toBeNull();
+    expect(u.queryByText(tr("en", "noOtherSource"))).toBeNull();
     const g = measureFailedGeometry(u, "en", 390);
-    expect(g.descB.lines).toBe(2);
+    expect(g.titleB.lines).toBe(1);
     expectFailedGeometry(u, "en", 390);
   });
 
-  it("英文通用说明 390 宽无其他源最坏情形几何成立", async () => {
+  it("英文通用失败+无其他源：无提示词，390 宽几何成立", async () => {
     const u = await renderSkeleton("en", { switchDisabled: true });
-    u.getByText(tr("en", "playFailedDesc"));
-    u.getByText(tr("en", "noOtherSource"));
+    expect(u.queryByText(tr("en", "playFailedDesc"))).toBeNull();
+    expect(u.queryByText(tr("en", "noOtherSource"))).toBeNull();
     expectFailedGeometry(u, "en", 390);
   });
 });
 
 describe("整改3：360 英文控制行不溢出", () => {
-  it("360 宽英文：控制行 9 钮实际宽+左右衬 ≤360，元素齐全触摸高 44", async () => {
+  it("360 宽英文 loading：控制行 9 钮实际宽+左右衬 ≤360，元素齐全触摸高 44；failed 控制行全隐藏", async () => {
     setWindow(360, 740);
-    const u = await renderSkeleton("en", { switchDisabled: true });
+    const u = await renderSkeleton("en", { switchDisabled: true }, "loading");
     const controlsNode = u.getByTestId("player-skeleton-controls");
     const ctlS = flat(controlsNode.props.style);
     const labels = [
@@ -337,5 +321,11 @@ describe("整改3：360 英文控制行不溢出", () => {
       throw new Error(
         `360 英文控制行溢出：9 钮实际宽+左右衬合计 ${total.toFixed(1)} > 360（${detail.join(" ")}，左右衬 ${pad(ctlS, "Left")}+${pad(ctlS, "Right")}）`,
       );
+    // 失败页 A：控制行全隐藏，只留顶栏单返回+重试单钮
+    const fu = await renderSkeleton("en", { switchDisabled: true });
+    expect(fu.queryByTestId("player-skeleton-controls")).toBeNull();
+    for (const label of labels) expect(fu.queryByLabelText(label)).toBeNull();
+    expect(fu.getAllByLabelText(tr("en", "retry"))).toHaveLength(1);
+    expect(fu.getAllByLabelText(tr("en", "back"))).toHaveLength(1);
   });
 });

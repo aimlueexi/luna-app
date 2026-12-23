@@ -69,7 +69,7 @@ import { DetailPage } from "./src/Detail";
 import { PlayerSkeletonView, type PlaybackBusyAction, type PlaybackFailureAction, type SkeletonFailReason, type SkeletonPhase } from "./src/PlaybackFailure";
 import { planResolve, yearCompatible, RESOLVE_KNOWN_SLOW_MS, type ResolveFailReason, type ResolveMode, type ResolveOrigin } from "./src/playbackResolve";
 import { AGGREGATE_CHILD_CONCURRENCY, AGGREGATE_PAGE_SIZE, AGGREGATE_RACE_CONCURRENCY, aggregateDedupeKey, aggregateHasMore, childrenOf, takeAggregatePage, type AggregateCursor, type AggregateState } from "./src/categoryAggregate";
-import { planSwitchPool } from "./src/switchPool";
+import { planSwitchPool, SWITCH_NEXT_WAVE_MS, SWITCH_WORKERS } from "./src/switchPool";
 import { PlayerPage } from "./src/Player";
 import { SourcesSheetBody } from "./src/SourcesSheet";
 import { PosterCard, PosterImage } from "./src/PosterCard";
@@ -313,6 +313,10 @@ function AppContent() {
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
   const [detailFailedId, setDetailFailedId] = useState<string | null>(null);
   const [activePlayerItem, setActivePlayerItem] = useState<VideoItem | null>(null);
+  // 每次 launchPlayer 递增（整改 M5 同类）：骨架重试赢家与当前播放
+  // 同源同地址时 streamUrl/playIdentity 不变，Player 靠此 tick
+  // 强制 replace 重播并清错误态，否则重试成功却停在错误层
+  const [playerLaunchTick, setPlayerLaunchTick] = useState(0);
   // 豆瓣卡点按匹配中指示 + 防重复点按；回落搜索时复用已查结果（每源 wd 只请求一次）
   const [doubanOpening, setDoubanOpening] = useState(false);
   const doubanOpeningRef = useRef(false);
@@ -539,13 +543,11 @@ function AppContent() {
   }, [sortByHealth]);
   const preloadedSearchRef = useRef<{ query: string; settled: PromiseSettledResult<any[]>[]; at: number; poolKey: string; unchecked?: number; uncheckedSources?: VideoSource[] } | null>(null);
   const searchSettledRef = useRef<PromiseSettledResult<any[]>[]>([]);
+  // 区头计数单调（2026-12-23 主线③）：同轮 seq 内已上屏计数只增不减
+  const searchCountShownRef = useRef<{ seq: number; count: number }>({ seq: -1, count: 0 });
   const searchCtrlRef = useRef<AbortController | null>(null);
   const posterBackfillTriedRef = useRef<Set<string>>(new Set());
-  // 搜索键盘：IME 返回只发 keyboardDidHide；程序主动收键盘先置抑制标记防误关搜索页
-  const searchKeyboardVisibleRef = useRef(false);
-  const suppressKeyboardHideRef = useRef(0);
   const dismissKeyboardProgrammatic = useCallback(() => {
-    if (searchKeyboardVisibleRef.current) suppressKeyboardHideRef.current = Date.now();
     Keyboard.dismiss();
   }, []);
   const [selectedEpisode, setSelectedEpisode] = useState(1);
@@ -864,6 +866,7 @@ function AppContent() {
       }
       setSelectedEpisode(episodeNum);
       setResumeOverride(resumeSeconds > 5 ? { itemId: item.id, ep: episodeNum, seconds: resumeSeconds } : null);
+      setPlayerLaunchTick((v) => v + 1);
       setActivePlayerItem(item);
       // QoS：每次启动播放计一次会话（起播/缓冲/错误由播放器事件补）
       if (qosEnabled) setQosStats((prev) => ({ ...prev, sessions: prev.sessions + 1 }));
@@ -982,7 +985,7 @@ function AppContent() {
       // 播放意图立即进播放器形态骨架，不等取址完成（I1）
       setSkeleton("loading", mode === "switch-fastest" || mode === "auto-switch" || mode === "manual-source" ? "switch" : "fetch");
       setSourceSwitching(true);
-            logFeedback(`操作 播放取址 开始: mode=${mode} origin=${origin} ${item.title} 第${ep}集 当前源=${item.cmsSourceName || ""} 候选池=${pool.length}个 attempt=${attemptId}`);
+            logFeedback(`操作 播放取址 开始: mode=${mode} origin=${origin} ${item.title} 第${ep}集 当前源=${item.cmsSourceName || ""} 候选池=${planSwitchPool(pool).candidates.length}个 attempt=${attemptId}`);
 
       let settled = false;
       let currentDone = !plan.useCurrent;
@@ -1040,14 +1043,21 @@ function AppContent() {
       const startPool = () => {
         if (!isCurrent() || poolStarted) return;
         poolStarted = true;
+        // 换源进度只进诊断日志（界面只转圈）：M=本轮池候选数
+        // （已排除当前源与 unsupported/circuit 跳过源、截断 16），
+        // 池启动记 0/M，候选逐个落定记 N/M
+        const planPool = planSwitchPool(pool);
+        const candidates = planPool.candidates;
+        let poolSettled = 0;
+        logFeedback(`操作 播放取址 换源进度: 已查 0/${candidates.length} 个源 ${item.title} attempt=${attemptId}`);
         if (pool.length === 0) { poolDone = true; checkAllDone(); return; }
-        logFeedback(`操作 播放取址 换源池启动: ${item.title} 候选=${pool.length}个 attempt=${attemptId}`);
+        logFeedback(`操作 播放取址 换源池启动: ${item.title} 候选=${candidates.length}个 attempt=${attemptId}`);
         setPlayerSkeleton((prev) => (prev && prev.attemptId === attemptId && prev.status === "loading" ? { ...prev, phase: "switch" } : prev));
         const poolDeadlineAt = Date.now() + plan.poolBudgetMs;
         later(() => {
           if (!isCurrent()) return;
           if (plan.extendCurrent && !currentDone) {
-            // D2：池 2 秒无赢家不落失败，等当前源延长预算
+            // D2：池预算内无赢家不落失败，等当前源延长预算
             poolDone = true;
             poolCtrls.forEach((c) => { try { c.abort(); } catch {} });
             logFeedback(`操作 播放取址 池无赢家延长当前源: ${item.title} attempt=${attemptId}`);
@@ -1056,35 +1066,30 @@ function AppContent() {
           }
           settle({ kind: "failed", reason: "timeout" });
         }, plan.poolBudgetMs);
-        const planPool = planSwitchPool(pool, (src) => healthDecayed(sourceHealthRef.current.get(src.api))?.lastMs);
-        const candidates = planPool.candidates;
         let cursor = 0;
-        const attempt = async (src: VideoSource, startIndex: number): Promise<void> => {
+        let activeAttempts = 0;
+        // bypassSlot：下一波 worker 专用（审查 H1）——首波挂死占满
+        // 全局槽时下一波仍真正发出请求，且不 abort 首波；首波 worker
+        // 自然取到的后排候选走普通槽。attempt 取消只来自池预算
+        // 落定/整轮作废（poolCtrls）
+        const attempt = async (src: VideoSource, bypassSlot: boolean): Promise<void> => {
           const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
           if (ctrl) { poolCtrls.add(ctrl); sourceSwitchControllersRef.current.add(ctrl); }
-          let hedge: ReturnType<typeof setTimeout> | null = null;
-          let hedgeAborted = false;
-          const startHedge = () => {
-            // 取槽回调可能在作废/卸载后才到（排队 attempt）：代次已
-            // 过期不再登记 hedge，避免 teardown 后触发
-            if (!isCurrent() || hedge || planPool.hedgeMs <= 0 || startIndex >= planPool.lastWaveStart) return;
-            const handle = setTimeout(() => {
-              // 触发后自摘登记，与 later 对齐，不留已触发句柄
-              unregisterResolverTimer(gen, handle);
-              if (!isCurrent()) return;
-              hedgeAborted = true;
-              try { ctrl?.abort(); } catch {}
-            }, planPool.hedgeMs);
-            hedge = handle;
-            registerResolverTimer(gen, handle);
-          };
           const t0 = Date.now();
           let queueWaitMs = 0;
           let interfaceOk = false;
+          let attemptStage = "search";
+          let attemptOutcome = "no-hit";
           try {
-            const d = await searchCmsByTitle(src.api, item.title, TIMEOUT_SEARCH, ctrl?.signal, "interactive", true, (ms) => { queueWaitMs += ms; startHedge(); });
-            if (!isCurrent()) return;
-            if (String(d?.msg || "").includes("不支持搜索")) { recordHealthFail(src.api, true); return; }
+            // 搜索段不吃满池预算（审查 H1 后半）：timeout 以池截止
+            // 为界，list 腿维持 60% 腿帽（挂死候选及时耗尽、不拖满
+            // 池预算），回落腿封顶给详情段预留 reserve（池预算 8s
+            // 时预留 3s，list 命中后回落挂死详情仍有时间胜出）
+            const searchMs = Math.max(1, Math.min(TIMEOUT_SEARCH, poolDeadlineAt - Date.now()));
+            const detailReserveMs = Math.min(3000, Math.floor(searchMs * 0.375));
+            const d = await searchCmsByTitle(src.api, item.title, searchMs, ctrl?.signal, "interactive", true, (ms) => { queueWaitMs += ms; }, { reserveMs: detailReserveMs, bypassSlot });
+            if (!isCurrent()) { attemptOutcome = "superseded"; return; }
+            if (String(d?.msg || "").includes("不支持搜索")) { attemptOutcome = "unsupported"; recordHealthFail(src.api, true); return; }
             // M2：搜索接口成功即记 ok 清 fails（无命中/缺目标集是
             // 内容缺失，不记源失败），与搜索/豆瓣查源口径统一
             interfaceOk = true;
@@ -1097,38 +1102,72 @@ function AppContent() {
             });
             for (const hit of hits) {
               if (!isCurrent()) return;
+              // 日志段按当前命中重置（审查 L4）：前一命中详情失败后
+              // 本命中搜索胜出不得误记 detail/winner
+              attemptStage = "search";
               const candidate = mapCmsVod(hit, src.name, src.api, src.detailUrl || "");
-              if (hasTargetEpisodeUrl(candidate, ep)) { settle({ kind: "play", winner: candidate, via: "pool" }); return; }
+              if (hasTargetEpisodeUrl(candidate, ep)) { attemptOutcome = "winner"; settle({ kind: "play", winner: candidate, via: "pool" }); return; }
               // 已知集表缺目标集即内容缺失，不补查详情冒充/空耗预算；
               // 集表未知（无地址）才补查详情确认目标集
               if ((candidate.episodeUrls || []).length > 0) continue;
+              attemptStage = "detail";
               const remain = poolDeadlineAt - Date.now();
-              if (remain <= 0) return;
-              const detail = await fetchCmsDetail(candidate, remain, ctrl?.signal, startHedge, () => { interfaceOk = true; });
+              if (remain <= 0) { attemptOutcome = "budget-exhausted"; return; }
+              const detail = await fetchCmsDetail(candidate, remain, ctrl?.signal, undefined, () => { interfaceOk = true; }, "interactive", { bypassSlot });
               if (!isCurrent() || !detail) continue;
               const enriched = enrichCmsVod(candidate, detail);
-              if (hasTargetEpisodeUrl(enriched, ep)) { settle({ kind: "play", winner: enriched, via: "pool" }); return; }
+              if (hasTargetEpisodeUrl(enriched, ep)) {
+                attemptOutcome = "winner";
+                settle({ kind: "play", winner: enriched, via: "pool" });
+                return;
+              }
             }
           } catch (e: any) {
-            if (!isCurrent() || hedgeAborted || e?.name === "AbortError") return;
+            attemptOutcome = e?.name === "AbortError" ? "aborted" : "fail";
+            if (!isCurrent() || e?.name === "AbortError") return;
             // M2：接口已成功过（搜索/详情任一）不再记源失败
             if (!interfaceOk && !isProxyNetworkError(e)) pendingFails.push(src.api);
           } finally {
-            if (hedge) { clearTimeout(hedge); unregisterResolverTimer(gen, hedge); }
+            // 池 attempt 脱敏日志（方案 §3.6）：只记源名/段/耗时/结果，
+            // 不记接口地址与播放地址（可能含 token）
+            logFeedback(`操作 播放取址 池候选: 源=${src.name} 段=${attemptStage} 结果=${attemptOutcome} 耗时=${Date.now() - t0}ms attempt=${attemptId}`);
+            // 落定计数（赢家已 settle/返回取消后迟到不计数、不复活）
+            if (isCurrent()) {
+              poolSettled += 1;
+              logFeedback(`操作 播放取址 换源进度: 已查 ${poolSettled}/${candidates.length} 个源 attempt=${attemptId}`);
+            }
             if (ctrl) { poolCtrls.delete(ctrl); sourceSwitchControllersRef.current.delete(ctrl); }
           }
         };
-        const worker = async () => {
+        const worker = async (bypassSlot: boolean) => {
           while (cursor < candidates.length && isCurrent()) {
             const startIndex = cursor++;
-            await attempt(candidates[startIndex], startIndex);
+            activeAttempts += 1;
+            try {
+              await attempt(candidates[startIndex], bypassSlot);
+            } finally {
+              activeAttempts -= 1;
+            }
+          }
+          // 全部候选已启动且无在途 attempt 才算池落定（含下一波
+          // worker 在途时首波 worker 先退出不得误报 poolDone）
+          if (isCurrent() && cursor >= candidates.length && activeAttempts === 0) {
+            poolDone = true;
+            checkAllDone();
           }
         };
-        void Promise.all(Array.from({ length: Math.min(8, candidates.length) }, () => worker())).then(() => {
-          if (!isCurrent()) return;
-          poolDone = true;
-          checkAllDone();
-        });
+        for (let i = 0; i < Math.min(SWITCH_WORKERS, candidates.length); i++) void worker(false);
+        // 下一波启动（审查 H1）：hedge 窗口内不 abort 首波也不扇出；
+        // 节拍到点后额外 worker 走槽位旁路启动剩余候选，池启动后
+        // 3s 内真正发出请求。定时器登记 later，落定/作废统一清理；
+        // 首波已自然推进到剩余候选时 cursor 已尽，额外 worker 空转退出
+        if (candidates.length > SWITCH_WORKERS) {
+          later(() => {
+            if (!isCurrent()) return;
+            const remaining = candidates.length - cursor;
+            for (let i = 0; i < Math.min(SWITCH_WORKERS, remaining); i++) void worker(true);
+          }, SWITCH_NEXT_WAVE_MS);
+        }
       };
 
       // ---- 当前源 / 手动选源腿 ----
@@ -1249,7 +1288,7 @@ function AppContent() {
     },
     [playCmsItem, launchPlayer],
   );
-  // 切换最快源（失败页手动/播放器错误层）：池排除当前源立即启动，2 秒截止
+  // 切换最快源（失败页手动/播放器错误层）：池排除当前源立即启动，池预算 8 秒截止
   const switchFastestSource = useCallback(
     (item: VideoItem, ep: number, resumeSeconds: number, origin: ResolveOrigin = "browse", busyAction?: PlaybackBusyAction) => {
       resolvePlayback({ item, ep, resumeSeconds, origin, mode: "switch-fastest", busyAction });
@@ -1266,7 +1305,7 @@ function AppContent() {
       if (!sk) return;
       const label = action === "retry" ? "重试点击" : action === "switch" ? "切换最快源点击" : "返回点击";
       if (sk.status === "failed") {
-        const poolSize = action === "switch" ? fastestSourcePool(sk.item).length : undefined;
+        const poolSize = action === "switch" ? planSwitchPool(fastestSourcePool(sk.item)).candidates.length : undefined;
         logFeedback(`操作 播放失败 ${label}: ${sk.item.title} 第${sk.ep}集 origin=${sk.origin} attempt=${sk.attemptId}${poolSize !== undefined ? ` 候选池=${poolSize}个` : ""}`);
       } else {
         logFeedback(`操作 播放取址 ${label}: ${sk.item.title} 第${sk.ep}集 origin=${sk.origin} attempt=${sk.attemptId}`);
@@ -2969,7 +3008,6 @@ function AppContent() {
   const [searchSourceCount, setSearchSourceCount] = useState(0);
   const [searchAllFailed, setSearchAllFailed] = useState(false);
   const [searchPartial, setSearchPartial] = useState(false);
-  const [searchSkipped, setSearchSkipped] = useState({ circuit: 0, unsupported: 0 });
   const searchUncheckedRef = useRef<VideoSource[]>([]);
   const searchContinueRef = useRef(false);
   const [searchRetryNonce, setSearchRetryNonce] = useState(0);
@@ -2984,7 +3022,6 @@ function AppContent() {
     state: "loading" | "done-ok" | "done-failed" | "partial";
     hasResults: boolean;
     progress: { done: number; total: number };
-    skipped: { circuit: number; unsupported: number };
     cancel?: () => void;
   } | null>(null);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -3115,25 +3152,11 @@ function AppContent() {
     return () => sub.remove();
   }, [activePlayerItem, activeDetailItem, profilePage, showSearch, closePlayer, closeSearch, tab, switchTab, playerSkeleton, closeSkeleton]);
 
-  // 搜索键盘返回：IME 先吃返回键只收键盘（keyboardDidHide），此时关搜索页回首页；
-  // 程序主动收键盘（提交/点结果/关搜索）已置抑制标记，不误关
-  useEffect(() => {
-    if (!showSearch) return;
-    suppressKeyboardHideRef.current = 0;
-    const showSub = Keyboard.addListener("keyboardDidShow", () => { searchKeyboardVisibleRef.current = true; suppressKeyboardHideRef.current = 0; });
-    const hideSub = Keyboard.addListener("keyboardDidHide", () => {
-      if (suppressKeyboardHideRef.current && Date.now() - suppressKeyboardHideRef.current < 2000) {
-        suppressKeyboardHideRef.current = 0;
-        searchKeyboardVisibleRef.current = false;
-        return;
-      }
-      if (searchKeyboardVisibleRef.current) {
-        searchKeyboardVisibleRef.current = false;
-        closeSearch();
-      }
-    });
-    return () => { showSub.remove(); hideSub.remove(); };
-  }, [showSearch, closeSearch]);
+  // 搜索键盘（2026-12-23 主线②）：keyboardDidHide 不绑关搜索页——
+  // 收键盘按钮与 IME 返回键发同一事件、无法区分，旧绑定使收键盘=
+  // 退搜索丢结果。Android 标准：收键盘留在页面，硬件返回走既有
+  // BackHandler 分层关搜索。（Low1：原只写不读的键盘可见态
+  // searchKeyboardVisibleRef 及监听已删。）
 
   // 搜索结果合并发布：相关性过滤（部分源忽略 wd 返回最新列表，无关条目不得上屏；
   // 相关=规范化片名/演员/导演与查询词双向包含，长查询时字段被包含亦可、字段长度须≥2）
@@ -3160,32 +3183,61 @@ function AppContent() {
       if (fields.some((f) => fieldMatch(f, qKey))) return true;
       return tokens.every((tk) => fields.some((f) => fieldMatch(f, tk)));
     };
-    const seenKeys = new Set<string>();
-    const seenTitles = new Set<string>();
     const seenIds = new Set<string>();
     const merged: any[] = [];
-    const srcCounts = new Map<string, number>();
-    let contributing = 0;
-    settled.forEach((r) => {
+    // 按不同源计数（审查 M1）：同源多条同片名+年份重复只算 1 源；
+    // 源身份以 cmsSourceApi 为准（缺失回落源名），contributing 同口径
+    const sourceKeyOf = (it: any) => String(it?.cmsSourceApi || it?.cmsSourceName || "");
+    const contributingKeys = new Set<string>();
+    const repSrcKeys = new Map<any, Set<string>>();
+    // 跨源补字段（2026-12-23 主线③）：同片名+年份兼容（任一为空或
+    // 相等；年份不一致不合并）多源命中合并为一张卡，代表条目播放
+    // 身份（id/cmsId/cmsSourceApi）保持首个命中源，展示字段
+    // poster/year/rating/currentUpdate 取首个非空，后到源只补空缺
+    // 不整条替换——先到有海报不被后到无海报源冲成占位图。
+    // 年份 "0" 是源站缺年份占位（vod_year=0），按空处理
+    const yearOf = (x: any) => {
+      const y = String(x?.year || "").trim();
+      return y === "0" ? "" : y;
+    };
+    const fillDisplayFields = (rep: any, it: any) => {
+      for (const k of ["poster", "rating", "currentUpdate"]) {
+        if (!String(rep[k] || "").trim() && String(it[k] || "").trim()) rep[k] = it[k];
+      }
+      if (!yearOf(rep) && yearOf(it)) rep.year = yearOf(it);
+    };
+    settled.forEach((r, settledIdx) => {
       if (r.status !== "fulfilled" || r.value.length === 0) return;
       const relevant = r.value.filter(isRelevant);
       if (relevant.length === 0) return;
-      contributing += 1;
       relevant.forEach((raw: any) => {
         const it = { ...raw };
         const t2 = normalizeTitle(it.title || "");
-        const y = (it.year || "").trim();
+        const y = yearOf(it);
         if (!t2) return;
-        const key2 = y ? `${t2}|${y}` : t2;
-        srcCounts.set(key2, (srcCounts.get(key2) || 0) + 1);
-        if (y ? seenKeys.has(key2) : seenTitles.has(t2)) return;
-        seenKeys.add(key2);
-        seenTitles.add(t2);
+        const srcKey = sourceKeyOf(it) || `settled-${settledIdx}`;
+        contributingKeys.add(srcKey);
+        const rep = merged.find((m: any) => {
+          if (normalizeTitle(m.title || "") !== t2) return false;
+          const my = yearOf(m);
+          return !my || !y || my === y;
+        });
+        if (rep) {
+          const keys = repSrcKeys.get(rep) || new Set<string>();
+          keys.add(srcKey);
+          repSrcKeys.set(rep, keys);
+          rep.srcCount = keys.size;
+          fillDisplayFields(rep, it);
+          return;
+        }
+        it.srcCount = 1;
+        repSrcKeys.set(it, new Set([srcKey]));
         if (seenIds.has(it.id)) it.id = `${it.id}@${it.cmsSourceName || ""}`;
         seenIds.add(it.id);
         merged.push(it);
       });
     });
+    const contributing = contributingKeys.size;
     const relTier = (it: any) => {
       const x = normalizeTitle(it.title || "");
       if (x === qKey) return 0;
@@ -3194,14 +3246,14 @@ function AppContent() {
       if (x.length >= 2 && qKey.includes(x)) return 2;
       return 3;
     };
-    merged.forEach((it: any) => {
-      const t3 = normalizeTitle(it.title || "");
-      const y3 = (it.year || "").trim();
-      it.srcCount = srcCounts.get(y3 ? `${t3}|${y3}` : t3) || 1;
-    });
     merged.sort((a: any, b: any) => relTier(a) - relTier(b));
+    // 区头计数单调（2026-12-23 主线③）：同轮取已上屏计数与本轮
+    // contributing 的最大值，不回退、不在「N 个源」与源名之间跳变
+    const shown = searchCountShownRef.current;
+    const displayCount = Math.max(contributing, shown.seq === seq ? shown.count : 0);
     setSourceSearchResults(merged);
-    setSearchSourceCount(contributing);
+    setSearchSourceCount(displayCount);
+    searchCountShownRef.current = { seq, count: displayCount };
   }, []);
 
   // 源站搜索（方案 A 2026-12-22，Lu 确认：封顶 12s、并发 6、同词有
@@ -3265,7 +3317,6 @@ function AppContent() {
         prevRound.seq = seq;
         setSearchAllFailed(false);
         setSearchPartial(prevRound.state === "partial");
-        setSearchSkipped(prevRound.skipped);
         setSearchProgress(prevRound.progress);
         publishSearchSettled(searchSettledRef.current, q, seq);
         setSearchLoading(false);
@@ -3299,7 +3350,6 @@ function AppContent() {
         state: uncheckedCount > 0 ? "partial" : allFailed ? "done-failed" : "done-ok",
         hasResults: preloaded.settled.some((r) => r.status === "fulfilled" && r.value.length > 0),
         progress: { done: pool.length, total: pool.length },
-        skipped: { circuit: 0, unsupported: 0 },
       };
       publishSearchSettled(preloaded.settled, q, seq);
       setSearchLoading(false);
@@ -3315,21 +3365,22 @@ function AppContent() {
         key: roundKey, nonce: searchRetryNonce, seq, state: "done-ok",
         hasResults: searchSettledRef.current.some((r) => r.status === "fulfilled" && r.value.length > 0),
         progress: { done: pool.length, total: pool.length },
-        skipped: { circuit: 0, unsupported: 0 },
       };
       return;
     }
     // 纯健康序（与分类竞速 M-B 口径一致）：慢默认源不占首槽，
     // 结果合并口径不变，默认源结果照样上屏
     const { ordered, skippedCircuit, skippedUnsupported } = partitionSearchPool(basePool, continueOnly, false);
+    // 方案 A：跳过不渲染提示行（内部跳过照常、零请求），两类计数
+    // 只记一条诊断日志供排查；日志移防抖后（Low1，防逐键刷屏），
+    // 见下方 searchTimer 回调，恰一条且为最终词
     const skipped = { circuit: skippedCircuit.length, unsupported: skippedUnsupported.length };
-    setSearchSkipped(skipped);
     // 防闪：防抖窗口内也算加载中，避免先闪一帧「没有找到匹配结果」再出结果
     setSearchLoading(true);
     setSearchProgress({ done: 0, total: ordered.length });
     const round: NonNullable<typeof lastSearchRoundRef.current> = {
       key: roundKey, nonce: searchRetryNonce, seq, state: "loading",
-      hasResults: false, progress: { done: 0, total: ordered.length }, skipped,
+      hasResults: false, progress: { done: 0, total: ordered.length },
     };
     lastSearchRoundRef.current = round;
     // 封顶从接受查询起算（含防抖）：deadline 与独立落态定时器在此登记，
@@ -3365,7 +3416,13 @@ function AppContent() {
       const unchecked = ordered.filter((x) => !checkedApis.has(x.api));
       searchUncheckedRef.current = [...unchecked, ...skippedCircuit];
       const partial = unchecked.length > 0 || skippedCircuit.length > 0;
-      const allFailed = !partial && settled.length > 0 && settled.every((r) => r.status === "rejected");
+      // 全源被跳过（ordered=0，如全不支持搜索）：一源未查不得冒充
+      // 「没有找到」，落源不可用态+重新搜索（审查 M1）；continue 轮
+      // settled 含旧轮时，有旧成功结果不算全失败
+      const noQueryable = ordered.length === 0 && skipped.unsupported + skipped.circuit > 0
+        && !settled.some((r) => r.status === "fulfilled" && r.value.length > 0);
+      const allFailed = !partial && (noQueryable
+        || (settled.length > 0 && settled.every((r) => r.status === "rejected")));
       setSearchPartial(partial);
       setSearchAllFailed(allFailed);
       if (allFailed) showToast(t("searchFailed"));
@@ -3390,6 +3447,9 @@ function AppContent() {
     searchTimerRef.current = setTimeout(() => {
       searchTimerRef.current = null;
       if (landed || seq !== searchSeqRef.current) return;
+      if (skipped.unsupported > 0 || skipped.circuit > 0) {
+        logFeedback(`操作 搜索 跳过源: 关键词=${q} 不支持搜索=${skipped.unsupported} 不可用=${skipped.circuit}`);
+      }
       logFeedback(`操作 搜索 查询加载开始: 关键词=${q} ${ordered.length}个源`);
       setSearchLoading(true);
       setSearchProgress({ done: 0, total: ordered.length });
@@ -3781,12 +3841,8 @@ function AppContent() {
 
   const renderSearch = () => {
     const q = searchQuery.trim();
-    const loadingLine = (
-      <Text style={styles.searchLoading}>
-        {t("loadingText")}
-        {searchProgress.total > 1 ? tf("searchProgressText", { v0: searchProgress.done, v1: searchProgress.total }) : ""}
-      </Text>
-    );
+    // 方案 A：进度只在单行区头右侧报一次，加载行只保留「加载中」本身
+    const loadingLine = <Text style={styles.searchLoading}>{t("loadingText")}</Text>;
     if (q === "" || q === filledQuery) {
       // 发现面板（YouTube 式）：搜索历史行（点词直搜、↖ 填充不搜索、单条删除、清除历史）
       // + 推荐区（有历史「你可能喜欢」/ 无历史「热门搜索」，豆瓣热门标题，无数据回落最新上映）
@@ -3873,26 +3929,26 @@ function AppContent() {
       );
     }
     const total = searchLocalResults.length + sourceSearchResults.length;
+    // 方案 A 单行区头右侧只报一次：搜索中显已查进度（不显计数）；
+    // 落定显总数，有源站结果才带贡献源数（searchSourceCount 单调
+    // 口径），仅本地/空/全失败只显「N 个结果」不带「· 0 个源」
+    const resultCountText = `${total} ${t(total === 1 ? "resultCountOne" : "resultCount")}`;
+    const searchHeadRight = searchLoading
+      ? searchProgress.total > 0
+        ? `${tf(searchProgress.total === 1 ? "searchProgressOne" : "searchProgress", { v0: searchProgress.done, v1: searchProgress.total })}…`
+        : ""
+      : sourceSearchResults.length > 0
+        ? `${resultCountText} · ${tf(Math.max(1, searchSourceCount) === 1 ? "cmsSourceCountOne" : "cmsSourceCount", { v0: Math.max(1, searchSourceCount) })}`
+        : resultCountText;
     return (
       <ScrollView style={styles.flex} contentContainerStyle={styles.searchResultsContent} keyboardShouldPersistTaps="handled">
-        {!(searchLocalResults.length === 0 && sourceSearchResults.length > 0) ? (
-          <View style={styles.searchResultsHead}>
-            <Text style={styles.searchResultsTitle}>
-              {t("searchResultsFor")}
-              <Text style={styles.searchResultsQuery}>“{searchQuery}”</Text>
-            </Text>
-            {searchLoading && total === 0 ? null : (
-              <Text style={styles.searchResultsCount}>
-                {total} {t("resultCount")}
-              </Text>
-            )}
-          </View>
-        ) : null}
+        <View style={styles.searchResultsHead}>
+          <Text style={[styles.searchResultsTitle, styles.searchResultsQuery]} numberOfLines={1}>{`“${q}”`}</Text>
+          <Text style={styles.searchResultsCount}>{searchHeadRight}</Text>
+        </View>
 
-        {searchSkipped.circuit > 0 ? <Text style={styles.searchLoading}>{tf("searchSkippedCircuit", { v0: searchSkipped.circuit })}</Text> : null}
-        {searchSkipped.unsupported > 0 ? <Text style={styles.searchLoading}>{tf("searchSkippedUnsupported", { v0: searchSkipped.unsupported })}</Text> : null}
         {searchPartial ? (
-          <View>
+          <View style={styles.searchFailBanner}>
             <Text style={styles.searchLoading}>{t("searchPartial")}</Text>
             <Pressable style={styles.secondaryBtn} onPress={() => { logFeedback(`操作 搜索 继续查找重试: 关键词=${searchQuery.trim()}`); searchContinueRef.current = true; setSearchRetryNonce((n) => n + 1); }}>
               <Text style={styles.secondaryBtnText}>{t("continueSearch")}</Text>
@@ -3936,45 +3992,39 @@ function AppContent() {
           )
         ) : (
           <>
-            {searchLocalResults.length > 0 ? (
-              <View style={styles.gridWrap}>
-                {searchLocalResults.map((item) => (
-                  <View key={item.id} style={styles.gridCell}>
-                    <PosterCard item={item} fluid subText={tf("localBadge", { v0: item.year ? ` · ${item.year}` : "" })} onPress={() => { logFeedback(`操作 搜索 结果点卡打开详情: ${item.title}`); openItem(item); }} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={(id, it) => { logFeedback(`操作 搜索 结果 ${myWatchlist.includes(id) ? "取消追剧移除" : "加入追剧添加"}: ${it?.title || item.title}`); toggleWatchlist(id, it); }} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
-                  </View>
-                ))}
+            {/* Low3/审查M1：仅本地上屏但源站全失败/全跳过时，持久
+                不可用提示+重新搜索（不只靠一闪而过的 Toast） */}
+            {searchAllFailed && !searchLoading ? (
+              <View style={styles.searchFailBanner}>
+                <Text style={styles.searchFailBannerText}>{t("searchUnavailable")}</Text>
+                <Pressable style={styles.secondaryBtn} onPress={() => { logFeedback(`操作 搜索 重新搜索重试: 关键词=${searchQuery.trim()}`); setSearchRetryNonce((n) => n + 1); }}>
+                  <Text style={styles.secondaryBtnText}>{t("retrySearch")}</Text>
+                </Pressable>
               </View>
             ) : null}
+            {/* UI-M1：本地+源站同一连续网格（本地在前、源站紧跟补满
+                同行），无分区头，靠卡片副行区分（方案 A） */}
+            <View style={styles.gridWrap}>
+              {searchLocalResults.map((item) => (
+                <View key={`local:${item.id}`} style={styles.gridCell}>
+                  <PosterCard item={item} fluid subText={tf("localBadge", { v0: item.year ? ` · ${item.year}` : "" })} onPress={() => { logFeedback(`操作 搜索 结果点卡打开详情: ${item.title}`); openItem(item); }} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={(id, it) => { logFeedback(`操作 搜索 结果 ${myWatchlist.includes(id) ? "取消追剧移除" : "加入追剧添加"}: ${it?.title || item.title}`); toggleWatchlist(id, it); }} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
+                </View>
+              ))}
+              {sourceSearchResults.map((item) => (
+                <View key={`src:${item.id}`} style={styles.gridCell}>
+                  <PosterCard
+                    item={item}
+                    fluid
+                    subText={tf(((item as any).srcCount || 1) === 1 ? "srcCountWithSuffixOne" : "srcCountWithSuffix", { v0: (item as any).srcCount || 1, v1: item.year ? ` · ${item.year}` : "" })}
+                    onPress={() => { logFeedback(`操作 搜索 结果点卡打开详情: ${item.title}`); openItem(item); }}
+                    isWatchlisted={myWatchlist.includes(item.id)}
+                    onToggleWatchlist={(id, it) => { logFeedback(`操作 搜索 结果 ${myWatchlist.includes(id) ? "取消追剧移除" : "加入追剧添加"}: ${it?.title || item.title}`); toggleWatchlist(id, it); }}
+                    toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")}
+                  />
+                </View>
+              ))}
+            </View>
             {searchLoading && sourceSearchResults.length === 0 ? loadingLine : null}
-            {sourceSearchResults.length > 0 ? (
-              <View>
-                <View style={styles.searchResultsHead}>
-                  <Text style={styles.searchResultsTitle}>
-                    {tf("cmsResultsHead", {
-                      v0: searchSourceCount > 1 ? tf("cmsSourceCount", { v0: searchSourceCount }) : getDataSource(videoSources, adultFilter, hideAdultSource)?.name || "",
-                    })}
-                  </Text>
-                  <Text style={styles.searchResultsCount}>
-                    {sourceSearchResults.length} {t("resultCount")}
-                  </Text>
-                </View>
-                <View style={styles.gridWrap}>
-                  {sourceSearchResults.map((item) => (
-                    <View key={item.id} style={styles.gridCell}>
-                      <PosterCard
-                        item={item}
-                        fluid
-                        subText={tf("srcCountWithSuffix", { v0: (item as any).srcCount || 1, v1: item.year ? ` · ${item.year}` : "" })}
-                        onPress={() => { logFeedback(`操作 搜索 结果点卡打开详情: ${item.title}`); openItem(item); }}
-                        isWatchlisted={myWatchlist.includes(item.id)}
-                        onToggleWatchlist={(id, it) => { logFeedback(`操作 搜索 结果 ${myWatchlist.includes(id) ? "取消追剧移除" : "加入追剧添加"}: ${it?.title || item.title}`); toggleWatchlist(id, it); }}
-                        toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")}
-                      />
-                    </View>
-                  ))}
-                </View>
-              </View>
-            ) : null}
           </>
         )}
       </ScrollView>
@@ -4204,7 +4254,7 @@ function AppContent() {
       {showSearch ? (
         <>
           <View style={styles.searchBarRow}>
-            <Pressable style={styles.searchBack} onPress={closeSearch} accessibilityLabel={t("back")}>
+            <Pressable style={styles.searchBack} onPress={closeSearch} accessibilityRole="button" accessibilityLabel={t("back")}>
               <Feather name="arrow-left" size={22} color={C.text} />
             </Pressable>
             <View style={styles.searchField}>
@@ -4225,7 +4275,6 @@ function AppContent() {
                 }}
                 onSubmitEditing={() => {
                   if (searchQuery.trim()) logFeedback(`操作 搜索 提交查询关键词: ${searchQuery.trim()}`);
-                  if (searchKeyboardVisibleRef.current) suppressKeyboardHideRef.current = Date.now();
                   setFilledQuery(null);
                   recordSearch(searchQuery);
                   maybeRetryFailedSearch(searchQuery);
@@ -4405,6 +4454,7 @@ function AppContent() {
       {activePlayerItem ? (
         <PlayerPage
           item={activePlayerItem}
+          launchTick={playerLaunchTick}
           selectedEpisode={selectedEpisode}
           setSelectedEpisode={setSelectedEpisode}
           lang={lang}
@@ -4885,11 +4935,11 @@ const makeStyles = (C: ThemeTokens) =>
   continueShade: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: "rgba(11,15,42,0.45)" },
   continueIn: { padding: 20 },
   continueBadge: { alignSelf: "flex-start", backgroundColor: "rgba(255,255,255,0.22)", borderWidth: 1, borderColor: "rgba(255,255,255,0.35)", borderRadius: 999, paddingHorizontal: 14, paddingVertical: 6 },
-  continueBadgeText: { color: "#fff", fontSize: 13 },
-  continueTitle: { color: "#fff", fontSize: 26, fontWeight: "800", marginTop: 14, marginBottom: 8 },
+  continueBadgeText: { color: C.textOnMedia, fontSize: 13 },
+  continueTitle: { color: C.textOnMedia, fontSize: 26, fontWeight: "800", marginTop: 14, marginBottom: 8 },
   continueSub: { color: "rgba(255,255,255,0.88)", fontSize: 15, lineHeight: 24 },
   continueTrack: { height: 6, backgroundColor: "rgba(255,255,255,0.3)", borderRadius: 3, marginTop: 14, marginBottom: 16 },
-  continueFill: { height: 6, backgroundColor: "#00C6FF", borderRadius: 3 },
+  continueFill: { height: 6, backgroundColor: C.blue, borderRadius: 3 },
   continueBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: C.purple, borderRadius: 18, overflow: "hidden", minHeight: 52 },
   continueBtnText: { color: C.onPurple, fontSize: 17, fontWeight: "700" },
   dots: { flexDirection: "row", justifyContent: "center", gap: 6, marginTop: 10 },
@@ -4906,7 +4956,7 @@ const makeStyles = (C: ThemeTokens) =>
   liveLogo: { width: "100%", height: 44, resizeMode: "contain" },
   liveName: { color: C.text, fontSize: 14, fontWeight: "600" },
   liveDotRow: { flexDirection: "row", alignItems: "center", gap: 4 },
-  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: "#fff" },
+  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: C.textOnMedia },
   liveBadge: {
     position: "absolute",
     top: 6,
@@ -4919,7 +4969,7 @@ const makeStyles = (C: ThemeTokens) =>
     paddingHorizontal: 5,
     paddingVertical: 2,
   },
-  liveBadgeText: { color: "#fff", fontSize: 11, fontWeight: "700" },
+  liveBadgeText: { color: C.textOnMedia, fontSize: 11, fontWeight: "700" },
   liveSub: { color: C.muted, fontSize: 11, flex: 1 },
   feedEnd: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 24 },
   emptyWrap: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 32 },
@@ -4960,7 +5010,7 @@ const makeStyles = (C: ThemeTokens) =>
     justifyContent: "center",
     paddingHorizontal: 4,
   },
-  tabBadgeText: { color: "#fff", fontSize: 11, fontWeight: "700" },
+  tabBadgeText: { color: C.textOnMedia, fontSize: 11, fontWeight: "700" },
   tabLabel: { color: C.muted, fontSize: 11, marginTop: 2 },
   tabLabelActive: { color: C.tabActive },
   viewAllBtn: { paddingHorizontal: 8, minHeight: 44, justifyContent: "center" },
@@ -4996,9 +5046,9 @@ const makeStyles = (C: ThemeTokens) =>
     gap: 8,
   },
   toastDot: { width: 8, height: 8, borderRadius: 4 },
-  toastDotOk: { backgroundColor: "#34D399" },
-  toastDotErr: { backgroundColor: "#F87171" },
-  toastDotInfo: { backgroundColor: "#60A5FA" },
+  toastDotOk: { backgroundColor: C.toastOk },
+  toastDotErr: { backgroundColor: C.toastErr },
+  toastDotInfo: { backgroundColor: C.toastInfo },
   modalShade: { flex: 1, backgroundColor: C.shade, alignItems: "center", justifyContent: "center", padding: 24 },
   modalCard: { width: "100%", maxWidth: 560, maxHeight: "92%", backgroundColor: C.surface, borderRadius: 16, padding: 20 },
   modalTitle: { color: C.text, fontSize: 17, fontWeight: "700", marginBottom: 12 },
@@ -5093,10 +5143,13 @@ const makeStyles = (C: ThemeTokens) =>
     marginTop: 14,
     marginBottom: 10,
   },
-  searchResultsTitle: { color: C.text, fontSize: 15, fontWeight: "600", flex: 1 },
-  searchResultsQuery: { color: C.purpleBright },
-  searchResultsCount: { color: C.muted, fontSize: 13 },
-  searchLoading: { color: C.muted, fontSize: 14, textAlign: "center", marginTop: 48 },
+  // 长关键词左单行截断可收缩，右侧计数不被挤压
+  searchResultsTitle: { color: C.text, fontSize: 17, fontWeight: "700", flex: 1, flexShrink: 1 },
+  searchResultsQuery: { color: C.text },
+  searchResultsCount: { color: C.muted, fontSize: 13, flexShrink: 0, marginLeft: 12 },
+  searchLoading: { color: C.muted, fontSize: 14, textAlign: "center", marginTop: 24 },
+  searchFailBanner: { alignItems: "center", paddingHorizontal: 16, marginBottom: 12 },
+  searchFailBannerText: { color: C.muted, fontSize: 13, textAlign: "center" },
   searchEmpty: { alignItems: "center", marginTop: 64, paddingHorizontal: 32 },
   searchEmptyMark: {
     width: 72,

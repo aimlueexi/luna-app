@@ -366,15 +366,23 @@ export async function withFetchSlot<T>(signal: any, priority: FetchPriority, fn:
     releaseFetchSlot();
   }
 }
-export async function fetchJson(rawUrl: string, authToken = "", timeoutMs?: number, signal?: any, priority: FetchPriority = "interactive", onQueueWait?: (ms: number) => void): Promise<any> {
+export async function fetchJson(rawUrl: string, authToken = "", timeoutMs?: number, signal?: any, priority: FetchPriority = "interactive", onQueueWait?: (ms: number) => void, opts?: { bypassSlot?: boolean }): Promise<any> {
   if (typeof fetch !== "function") throw new Error("fetch 不可用");
-  let queueWaitMs: number;
-  try {
-    queueWaitMs = await acquireFetchSlot(signal, priority);
-  } catch (e) {
-    // 排队超时同样记超时日志；排队中被外部 abort 不记
-    if (priority === "interactive") logNetworkFailure(rawUrl, e);
-    throw e;
+  // bypassSlot（审查 H1）：换源池下一波 attempt 专用——首波挂死占满
+  // 全局槽时下一波仍须真正发出请求且不 abort 首波，故不占槽；
+  // 并发上界由池候选截断（≤16）约束，普通路径不得传此项
+  const bypass = !!opts?.bypassSlot;
+  let queueWaitMs = 0;
+  if (!bypass) {
+    try {
+      queueWaitMs = await acquireFetchSlot(signal, priority);
+    } catch (e) {
+      // 排队超时同样记超时日志；排队中被外部 abort 不记
+      if (priority === "interactive") logNetworkFailure(rawUrl, e);
+      throw e;
+    }
+  } else if (signal?.aborted) {
+    throw Object.assign(new Error("aborted"), { name: "AbortError" });
   }
   if (onQueueWait) onQueueWait(queueWaitMs);
   try {
@@ -384,7 +392,7 @@ export async function fetchJson(rawUrl: string, authToken = "", timeoutMs?: numb
     if (priority === "interactive") logNetworkFailure(rawUrl, e);
     throw e;
   } finally {
-    releaseFetchSlot();
+    if (!bypass) releaseFetchSlot();
   }
 }
 // text-first 解析（搜索预算批，整改轮1 M1/M2、整改轮2 Low1/Low2）：
@@ -524,6 +532,8 @@ export type FetchJsonOptions = {
   recordRoute?: boolean;
   isUsable?: (d: any) => boolean;
   onRoute?: (info: { route: "direct" | "proxy"; ms: number }) => void;
+  // 换源池下一波专用槽位旁路（审查 H1，见 fetchJson 注释）
+  bypassSlot?: boolean;
 };
 
 // 经通用代理转发（proxyBase 为空时用 App 注入的当前通用代理；都为空则直连）。
@@ -531,7 +541,7 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
   const proxy = (proxyBase || currentGeneralProxy || "").trim();
   const raceEnabled = opts?.race ?? /[?&]ac=/.test(rawUrl);
   if (!proxy || !raceEnabled) {
-    return fetchJson(proxyFetchUrl(rawUrl, proxy), authToken, timeoutMs, signal, priority, onQueueWait);
+    return fetchJson(proxyFetchUrl(rawUrl, proxy), authToken, timeoutMs, signal, priority, onQueueWait, { bypassSlot: opts?.bypassSlot });
   }
   const key = sourceRouteKey(rawUrl);
   const remembered = sourceRoutes[key];
@@ -542,12 +552,17 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
   // 不再 800ms 双发压代理；记忆路预算分段（60%）给对冲路留时间。
   // 无记忆才直连先行、800ms 未回对冲代理。
   // 后台请求不记不清路由（复审 M4）：后台胜负不锁死/清掉交互路由。
-  let queueWaitMs: number;
-  try {
-    queueWaitMs = await acquireFetchSlot(signal, priority);
-  } catch (e) {
-    if (priority === "interactive") logNetworkFailure(rawUrl, e);
-    throw e;
+  const bypass = !!opts?.bypassSlot;
+  let queueWaitMs = 0;
+  if (!bypass) {
+    try {
+      queueWaitMs = await acquireFetchSlot(signal, priority);
+    } catch (e) {
+      if (priority === "interactive") logNetworkFailure(rawUrl, e);
+      throw e;
+    }
+  } else if (signal?.aborted) {
+    throw Object.assign(new Error("aborted"), { name: "AbortError" });
   }
   if (onQueueWait) onQueueWait(queueWaitMs);
   try {
@@ -665,7 +680,7 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
     if (priority === "interactive") logNetworkFailure(rawUrl, e);
     throw e;
   } finally {
-    releaseFetchSlot();
+    if (!bypass) releaseFetchSlot();
   }
 }
 
@@ -683,6 +698,12 @@ export type SearchCmsOptions = {
   // 不传维持现有 60% 分段（豆瓣匹配/播放取址/探活不受影响）。
   listCapMs?: number;
   rememberedHedgeMs?: number;
+  // 换源池下一波专用槽位旁路（审查 H1），list/回落两腿同口径
+  bypassSlot?: boolean;
+  // 搜索段预留（审查 H1 后半）：回落腿不得吃满 timeoutMs，须给
+  // 调用方后续详情段留 reserveMs；list 腿不受此限（无命中时详情
+  // 无从谈起，list 慢赢家不提前误杀）
+  reserveMs?: number;
 };
 export async function searchCmsByTitle(api: string, title: string, timeoutMs: number, signal?: any, priority: FetchPriority = "interactive", allowFallback = true, onSlotAcquired?: (queueWaitMs: number) => void, opts?: SearchCmsOptions): Promise<any> {
   const base = `${api.replace(/\/+$/, "")}/`;
@@ -692,8 +713,8 @@ export async function searchCmsByTitle(api: string, title: string, timeoutMs: nu
   const listMs = typeof opts?.listCapMs === "number" && opts.listCapMs > 0
     ? Math.max(1, Math.min(timeoutMs, Math.ceil(opts.listCapMs)))
     : Math.max(1, Math.ceil(timeoutMs * 0.6));
-  const fetchOpts: FetchJsonOptions | undefined = opts?.rememberedHedgeMs
-    ? { rememberedHedgeMs: opts.rememberedHedgeMs } : undefined;
+  const fetchOpts: FetchJsonOptions | undefined = (opts?.rememberedHedgeMs || opts?.bypassSlot)
+    ? { rememberedHedgeMs: opts?.rememberedHedgeMs, bypassSlot: opts?.bypassSlot } : undefined;
   // L-A：每腿取槽后回调本腿排队等待，调用方记健康耗时时扣除
   const d = await fetchJsonViaProxy(`${base}?ac=list&wd=${wd}`, "", "", listMs, signal, priority, (ms) => { queueWaitMs = ms; onSlotAcquired?.(ms); }, fetchOpts);
   const list = sanitizeCmsList(d?.list);
@@ -721,8 +742,9 @@ export async function searchCmsByTitle(api: string, title: string, timeoutMs: nu
   const needsFallback = !unsupportedSearch && ((list.length === 0 && allowFallback) || (list.length > 0 && ((relevant.length === 0 && !wdIgnored) || missingFields)));
   if (!needsFallback) return d;
   // 回落预算不被排队吃（复审 M6）：墙钟扣除 list 段排队等待，
-  // 只按实际网络耗时扣预算
-  const remain = timeoutMs - Math.max(0, Date.now() - t0 - queueWaitMs);
+  // 只按实际网络耗时扣预算；reserveMs 为后续详情段预留（H1）
+  const reserveMs = typeof opts?.reserveMs === "number" && opts.reserveMs > 0 ? opts.reserveMs : 0;
+  const remain = timeoutMs - reserveMs - Math.max(0, Date.now() - t0 - queueWaitMs);
   if (remain <= 0) return d;
   let d2: any;
   try {
@@ -773,24 +795,54 @@ export const formatHistTime = (lang: LangCode, sec: number) => {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 };
 // HLS 播放地址：已配 HLS 代理（未配时用通用代理）就把每个请求地址都改写进代理
-export const isM3u8Url = (u: string) => /\.m3u8(\?|#|$)/i.test(u || "");
+// 只认路径后缀（审查 L2）：query/fragment 里含 .m3u8 的云播页
+// （?file=ep1.m3u8）不得误判直链；路径真 .m3u8 带 query/fragment 仍是
+export const isM3u8Url = (u: string) => /\.m3u8$/i.test(String(u || "").trim().split(/[?#]/)[0]);
 export function resolveHlsUrl(rawUrl: string, proxyBase: string): string {
   const base = (proxyBase || "").trim().replace(/\/+$/, "");
   if (!base || !/^https?:\/\//i.test(rawUrl)) return rawUrl;
   return base + "/proxy?url=" + encodeURIComponent(rawUrl);
 }
-// CMS 播放地址：第一组（$$$ 分隔多线路）内 name$url 以 # 分隔
+// CMS 播放地址：$$$ 分隔多线路组、组内 name$url 以 # 分隔（2026-12-23
+// 主线①a）：解析全部组，优先选 .m3u8 直链组——多线路源第一组常是云播
+// 页面（hyyun/jsyun/hnyun），喂播放器必然 error。选组口径：m3u8 集数
+// 最多者胜（混合组按 m3u8 集数计），并列时纯 m3u8 组胜混合组、再比
+// 总集数、再取第一组；全组无 m3u8 回落第一组（旧口径）。选中组为
+// 混合组时云播集清地址留空位（审查 L1 不喂播放器 + Low2 保集号：
+// 集号=组内原始位置，压缩会使跨源续播 ep 索引错位，空位集名保留、
+// url="" 表示该集在该源不可播）；全云播回落不丢集。集数=原组集数，
+// parse 与 probe.firstEpisodeUrl 共用。
 export function parseCmsPlayUrl(raw: string): Array<{ name: string; url: string }> {
-  const eps: Array<{ name: string; url: string }> = [];
-  if (!raw || typeof raw !== "string") return eps;
-  const first = raw.split("$$$")[0];
-  first.split("#").forEach((part) => {
-    const i = part.lastIndexOf("$");
-    if (i > 0 && part.slice(i + 1).trim()) eps.push({ name: part.slice(0, i) || `第${eps.length + 1}集`, url: part.slice(i + 1).trim() });
-    // 部分源 vod_play_url 是裸 URL、无「名字$」前缀，按单集处理
-    else if (/^https?:\/\//i.test(part.trim())) eps.push({ name: `第${eps.length + 1}集`, url: part.trim() });
-  });
-  return eps;
+  if (!raw || typeof raw !== "string") return [];
+  const groups = raw.split("$$$").map((group) => {
+    const eps: Array<{ name: string; url: string }> = [];
+    group.split("#").forEach((part) => {
+      const i = part.lastIndexOf("$");
+      if (i > 0 && part.slice(i + 1).trim()) eps.push({ name: part.slice(0, i) || `第${eps.length + 1}集`, url: part.slice(i + 1).trim() });
+      // 部分源 vod_play_url 是裸 URL、无「名字$」前缀，按单集处理
+      else if (/^https?:\/\//i.test(part.trim())) eps.push({ name: `第${eps.length + 1}集`, url: part.trim() });
+    });
+    return eps;
+  }).filter((eps) => eps.length > 0);
+  if (groups.length === 0) return [];
+  const score = (eps: Array<{ name: string; url: string }>) => {
+    const m3u8Count = eps.filter((e) => isM3u8Url(e.url)).length;
+    return [m3u8Count, m3u8Count === eps.length ? 1 : 0, eps.length];
+  };
+  let best = groups[0];
+  let bestScore = score(best);
+  if (bestScore[0] === 0 && groups.every((g) => score(g)[0] === 0)) return best;
+  for (const g of groups.slice(1)) {
+    const sc = score(g);
+    if (sc[0] > bestScore[0]
+      || (sc[0] === bestScore[0] && sc[0] > 0 && (sc[1] > bestScore[1]
+        || (sc[1] === bestScore[1] && sc[2] > bestScore[2])))) {
+      best = g;
+      bestScore = sc;
+    }
+  }
+  // 混合组云播集清地址留空位（L1+Low2）；此处 best 必含 m3u8
+  return best.map((e) => (isM3u8Url(e.url) ? e : { name: e.name, url: "" }));
 }
 // M3U 频道列表解析：#EXTINF 行取 tvg-id/tvg-logo/group-title 与逗号后的频道名，
 // 紧跟的非 # 行即播放地址；每源最多 200 个频道。不是频道列表（单路媒体清单）时返回 []，
@@ -964,7 +1016,7 @@ export function mapCmsVod(v0: any, sourceName: string, sourceApi: string, source
     episodeNames: eps.length > 0 ? eps.map((e) => e.name) : undefined,
     currentEpisode: 1,
     hits: typeof v.vod_hits === "number" ? v.vod_hits : parseInt(String(v.vod_hits), 10) || 0,
-    videoUrl: eps.length > 0 ? eps[0].url : "",
+    videoUrl: eps.find((e) => e.url)?.url || "",
   };
 }
 export function enrichCmsVod(item: any, detail: any): any {
@@ -983,7 +1035,7 @@ export function enrichCmsVod(item: any, detail: any): any {
     episodes: eps.length > 0 ? eps.length : 1,
     episodeUrls: eps.map((e) => e.url),
     episodeNames: eps.map((e) => e.name),
-    videoUrl: eps.length > 0 ? eps[0].url : "",
+    videoUrl: eps.find((e) => e.url)?.url || "",
   };
 }
 // 外部配置顶层 favorites / history 里的影片对象 → Luna 影片记录（与 mapCmsVod 同形）。
@@ -1001,8 +1053,12 @@ export function mapImportedVideo(v: any): any | null {
   const id = importedVideoId(v.id);
   if (!id) return null;
   const eps = parseCmsPlayUrl(typeof v.vodPlayUrl === "string" ? v.vodPlayUrl : "");
-  const keptUrls = Array.isArray(v.episodeUrls) ? v.episodeUrls.filter((u: any) => typeof u === "string" && u) : [];
-  const keptNames = Array.isArray(v.episodeNames) ? v.episodeNames.filter((u: any) => typeof u === "string") : [];
+  // 空位保集号（Low2）：空串/脏值占位不压缩，集号=原始位置，
+  // 与 parseCmsPlayUrl 混合组空位口径一致
+  const keptUrls = Array.isArray(v.episodeUrls)
+    ? v.episodeUrls.map((u: any) => (typeof u === "string" ? u : "")) : [];
+  const keptNames = Array.isArray(v.episodeNames)
+    ? v.episodeNames.map((u: any) => (typeof u === "string" ? u : "")) : [];
   const title = v.title.trim();
   const epFromTitle = title.match(/第(\d+)集$/);
   const epFromId = String(v.id || "").match(/::episode::(\d+)$/);
@@ -1026,7 +1082,7 @@ export function mapImportedVideo(v: any): any | null {
     currentEpisode: typeof v.currentEpisode === "number" && v.currentEpisode > 0 ? v.currentEpisode : currentEpisode,
     episodeUrls: eps.length > 0 ? eps.map((e) => e.url) : keptUrls,
     episodeNames: eps.length > 0 ? eps.map((e) => e.name) : keptNames,
-    videoUrl: eps.length > 0 ? eps[0].url : typeof v.videoUrl === "string" && v.videoUrl ? v.videoUrl : typeof v.url === "string" ? v.url : "",
+    videoUrl: eps.length > 0 ? eps.find((e) => e.url)?.url || "" : typeof v.videoUrl === "string" && v.videoUrl ? v.videoUrl : typeof v.url === "string" ? v.url : "",
     cmsId: v.cmsId, cmsSourceApi: v.cmsSourceApi, cmsSourceName: v.cmsSourceName, cmsDetailUrl: v.cmsDetailUrl,
   };
 }
@@ -1403,7 +1459,7 @@ export async function fetchDouban(
 // 取 CMS 详情（集数/播放地址）：先 ac=videolist&ids=，无结果时回落 ac=detail&ids=。
 // 总封顶 totalMs（默认详情封顶 8 秒，修复二期）：两腿共享预算，deadline
 // signal 截断在途请求（含直连竞速腿），剩余不足不再发第二腿，禁止无限加载。
-export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL, externalSignal?: any, onSlotAcquired?: () => void, onInterfaceOk?: () => void): Promise<any | null> {
+export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL, externalSignal?: any, onSlotAcquired?: () => void, onInterfaceOk?: () => void, priority: FetchPriority = "interactive", opts?: { bypassSlot?: boolean }): Promise<any | null> {
   const base = `${(item.cmsDetailUrl || item.cmsSourceApi).replace(/\/+$/, "")}/`;
   const id = encodeURIComponent(item.cmsId);
   const t0 = Date.now();
@@ -1419,7 +1475,7 @@ export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL, extern
       // 首腿预算分段（复审 M7）：首腿最多占总预算 60%，挂死快速失败
       // 给 detail 回落留 40%，不再首腿吃满 8 秒无回落时间
       const firstMs = Math.max(1, Math.ceil(totalMs * 0.6));
-      const d = await fetchJsonViaProxy(`${base}?ac=videolist&ids=${id}`, "", "", firstMs, ctrl?.signal, "interactive", () => onSlotAcquired?.());
+      const d = await fetchJsonViaProxy(`${base}?ac=videolist&ids=${id}`, "", "", firstMs, ctrl?.signal, priority, () => onSlotAcquired?.(), { bypassSlot: opts?.bypassSlot });
       // M2：接口成功即通知（空 list 是内容缺失不是源失败，健康账记 ok）
       onInterfaceOk?.();
       const v = Array.isArray(d?.list) && d.list[0];
@@ -1429,7 +1485,7 @@ export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL, extern
     }
     const remain = totalMs - (Date.now() - t0);
     if (remain <= 0) return null;
-    const d2 = await fetchJsonViaProxy(`${base}?ac=detail&ids=${id}`, "", "", remain, ctrl?.signal);
+    const d2 = await fetchJsonViaProxy(`${base}?ac=detail&ids=${id}`, "", "", remain, ctrl?.signal, priority, undefined, { bypassSlot: opts?.bypassSlot });
     onInterfaceOk?.();
     return (Array.isArray(d2?.list) && d2.list[0]) || null;
   } finally {

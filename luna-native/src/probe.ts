@@ -3,7 +3,7 @@
 // 避免「接口测速最快但流已 404」的源被推荐/自动切过去。原生端 fetch 直连。
 
 import { useCallback, useRef, useState } from "react";
-import { fetchJsonViaProxy, mapCmsVod, orderSourcesForData, sanitizeCmsList, TIMEOUT_CMS, type VideoSource } from "./data";
+import { fetchJsonViaProxy, mapCmsVod, orderSourcesForData, parseCmsPlayUrl, sanitizeCmsList, TIMEOUT_CMS, type VideoSource } from "./data";
 
 export type ProbeResult = {
   status: "probing" | "ok" | "notfound" | "fail" | "streamfail";
@@ -12,12 +12,11 @@ export type ProbeResult = {
   hit?: any;
 };
 
-// 从 vod_play_url 提取第一组第 1 集的播放地址
+// 从 vod_play_url 提取选中线路组第 1 集的播放地址：与 parseCmsPlayUrl
+// 共用同一选组（优先 .m3u8 直链组），探活不再测云播页面假阳性
 export function firstEpisodeUrl(playUrl: string): string {
-  const firstGroup = String(playUrl || "").split("$$$")[0] || "";
-  const firstEp = firstGroup.split("#").filter(Boolean)[0] || "";
-  const dollar = firstEp.indexOf("$");
-  return dollar >= 0 ? firstEp.slice(dollar + 1).trim() : firstEp.trim();
+  // 首个可播集（Low2：首集空位时取下一可播集，探活不测空位）
+  return parseCmsPlayUrl(String(playUrl || "")).find((e) => e.url)?.url || "";
 }
 
 // 流层探活（深探）：m3u8 需 200 且含 #EXTM3U，并继续验首个子资源可达
@@ -146,8 +145,7 @@ export function useSourceProbes(videoSources: VideoSource[], adultFilter: boolea
               setProbe(s.id, { status: "notfound", ms: Date.now() - t0 });
               return;
             }
-            const firstGroup = String(hit.vod_play_url || "").split("$$$")[0] || "";
-            const episodes = firstGroup ? firstGroup.split("#").filter(Boolean).length : 0;
+            const episodes = parseCmsPlayUrl(String(hit.vod_play_url || "")).length;
             const streamUrl = firstEpisodeUrl(hit.vod_play_url || "");
             const alive = streamUrl ? await checkStreamAlive(streamUrl, TIMEOUT_CMS) : false;
             setProbe(s.id, {

@@ -1,6 +1,7 @@
 // QA 用例（测试先行，2026-12-21 五问题整批·App 集成层）
 // 变更单/方案/原型见 five-problems-unit-20261221.test.tsx 头注；Lu 确认
-// D1 池启动后 2 秒最坏约 2.6 秒、D2 重试慢源保留 8 秒、D3 父签竞速
+// D1 池预算（基线更新 2026-12-23 主线①b：2 秒→8 秒，池内两段串行
+// 手机代理路径物理进不了 2 秒）、D2 重试慢源保留 8 秒、D3 父签竞速
 // 并发 2+递补、D4 loading 无切换钮、D5 失败原因分粒度、失败态保留
 // 顶栏+控制行置灰。本文件锁行为/时序/日志，不绑内部模块名：
 // P1 首页豆瓣行直连胜出上屏+路由日志；P2 全入口 auto 取址 600ms 对冲
@@ -17,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import App from "../App";
 import { setProxyBases, setSourceRoutes } from "../src/data";
-import { getFeedbackLogs, setFeedbackEnabled } from "../src/feedbackLog";
+import { getFeedbackLogs, resetFeedbackState, setFeedbackEnabled } from "../src/feedbackLog";
 import { installFetch, unwrapProxyUrl } from "./mock-fetch";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
@@ -257,22 +258,31 @@ describe("P2 自动取址换源池（D1/D2）", () => {
     expect(playedUri().some((x) => x.includes("a.com/2.m3u8"))).toBe(true);
   });
 
-  it("全池挂死：池启动后 2 秒（总约 2.6 秒）落失败三按钮+超时原因（D1/D5）", async () => {
+  it("全池挂死：池启动后 8 秒落失败页 A，超时原因进日志不进界面，旧 2 秒点不提前落态（D1/D5·2026-12-23 新口径）", async () => {
     searchRule = (_h, _u, init) => hangUntilAbort(init);
     const u = await renderHome();
     useFake();
     await act(async () => { fireEvent.press(u.getByLabelText("继续播")); });
     await advance(600);
     expect(searchHosts().length).toBeGreaterThan(0);
-    await advance(1999);
+    // 旧预算点（池启动后 2 秒）不得提前落失败——慢赢家活路（主线①b）
+    await advance(2000);
+    expect(u.queryByTestId("player-skeleton-spinner")).toBeTruthy();
+    expect(u.queryByLabelText("切换最快源")).toBeNull();
+    await advance(5999);
     expect(u.queryByTestId("player-skeleton-spinner")).toBeTruthy();
     expect(u.queryByLabelText("切换最快源")).toBeNull();
     await advance(1);
-    u.getByLabelText("重试");
-    u.getByLabelText("切换最快源");
-    u.getByLabelText("返回");
+    // 失败页 A：重试单钮+顶栏单返回，无切换钮/超时提示词，控件全隐藏
+    expect(u.getAllByLabelText("重试")).toHaveLength(1);
+    expect(u.getAllByLabelText("返回")).toHaveLength(1);
+    expect(u.queryByLabelText("切换最快源")).toBeNull();
     expect(u.queryByTestId("player-skeleton-spinner")).toBeNull();
-    expect(u.getAllByText(/超时|较慢|未响应/).length).toBeGreaterThan(0);
+    expect(u.queryByText(/源站响应超时|当前源无法播放|所有源均未找到|没有其他可用源/)).toBeNull();
+    expect(u.queryByTestId("player-skeleton-controls")).toBeNull();
+    u.getByTestId("playback-failure-icon");
+    // 超时原因分粒度保留在诊断日志（D5 不丢，只是界面不显提示词）
+    expect(logMessages().some((m) => /播放取址 失败/.test(m) && /reason=timeout/.test(m))).toBe(true);
   });
 
   it("重试：池先行快源胜出，不等慢当前源（D2 池先行）", async () => {
@@ -302,7 +312,7 @@ describe("P2 自动取址换源池（D1/D2）", () => {
     useFake();
     await act(async () => { fireEvent.press(u.getByLabelText("重试")); });
     await advance(2600);
-    // 池 2 秒无赢家：仍在取址（延长模式），不落失败三按钮
+    // 池预算 8 秒未到（2026-12-23 新口径）：仍在取址只转圈，不落失败页
     expect(u.queryByTestId("player-skeleton-spinner")).toBeTruthy();
     expect(u.queryByLabelText("切换最快源")).toBeNull();
     await act(async () => { aGate.resolve(jsonRes({ list: [vodA] })); });
@@ -424,25 +434,32 @@ describe("P2 自动取址换源池（D1/D2）", () => {
   });
 });
 
-describe("P3 三按钮点击日志与 busy 复位（App 层）", () => {
+describe("P3 失败页 A 点击日志与 busy 复位（App 层，2026-12-23 新口径）", () => {
   const openFailed = async () => {
     aMode = "fail";
     searchRule = () => jsonRes({ list: [] });
     const u = await renderHome();
     await fireEvent.press(u.getByLabelText("继续播"));
-    await waitFor(() => u.getByLabelText("切换最快源"), { timeout: 6000 });
+    await waitFor(() => u.getByLabelText("重试"), { timeout: 6000 });
+    // 失败页 A 前提：无切换钮/提示词，只留重试单钮+顶栏单返回
+    expect(u.queryByLabelText("切换最快源")).toBeNull();
+    expect(u.getAllByLabelText("重试")).toHaveLength(1);
+    expect(u.getAllByLabelText("返回")).toHaveLength(1);
     return u;
   };
 
-  it("切换/重试/返回点击均有日志，点击后有可见落态", async () => {
+  it("重试/返回点击均有日志、无切换点击日志，点击后有可见落态且 busy 复位", async () => {
     const u = await openFailed();
+    await resetFeedbackState();
+    setFeedbackEnabled(true);
     const before = logMessages().length;
-    await fireEvent.press(u.getByLabelText("切换最快源"));
-    // 池全空立即回失败态：按钮复位可再点（不锁死）
+    await fireEvent.press(u.getByLabelText("重试"));
+    // 池全空+当前源失败立即回失败态：重试复位可再点（不锁死）
     await waitFor(
       () => expect(u.getByLabelText("重试").props.accessibilityState?.disabled).toBeFalsy(),
       { timeout: 6000 },
     );
+    expect(u.queryByLabelText("切换最快源")).toBeNull();
     await fireEvent.press(u.getByLabelText("重试"));
     await waitFor(
       () => expect(u.getByLabelText("返回").props.accessibilityState?.disabled).toBeFalsy(),
@@ -451,42 +468,48 @@ describe("P3 三按钮点击日志与 busy 复位（App 层）", () => {
     await fireEvent.press(u.getByLabelText("返回"));
     await waitFor(() => expect(u.queryByTestId("player-skeleton")).toBeNull(), { timeout: 6000 });
     const added = logMessages().slice(before);
-    expect(added.some((m) => /播放失败/.test(m) && /切换最快源点击/.test(m))).toBe(true);
-    expect(added.some((m) => /播放失败/.test(m) && /重试点击/.test(m))).toBe(true);
+    expect(added.filter((m) => /播放失败/.test(m) && /重试点击/.test(m))).toHaveLength(2);
     expect(added.some((m) => /播放失败/.test(m) && /返回点击/.test(m))).toBe(true);
+    expect(added.some((m) => /切换最快源点击/.test(m))).toBe(false);
   });
 
-  it("连点切换只产生一次尝试（池搜索不重复扇出）", async () => {
+  it("连点重试只产生一次尝试（池搜索不重复扇出）", async () => {
     const u = await openFailed();
     const bGate = deferred<any>();
     searchRule = (host) =>
       host === "cms-b.example.com" ? bGate.promise : jsonRes({ list: [] });
     requested = [];
     await act(async () => {
-      fireEvent.press(u.getByLabelText("切换最快源"));
-      const again = u.queryByLabelText("切换最快源");
+      fireEvent.press(u.getByLabelText("重试"));
+      const again = u.queryByLabelText("重试");
       if (again) fireEvent.press(again);
     });
     await act(async () => {});
+    // 重试池先行（D2）：b 只被查一次，连点不重复扇出
     expect(searchHosts().filter((h) => h === "cms-b.example.com")).toHaveLength(1);
+    expect(u.queryByLabelText("切换最快源")).toBeNull();
     await act(async () => { bGate.resolve(jsonRes({ list: [vodB] })); });
     await waitFor(() => u.getByTestId("player-video-view"), { timeout: 6000 });
   });
 
-  it("无其他源与全源无此片失败原因分粒度（D5）", async () => {
-    // 全源无此片
+  it("无其他源与全源无此片失败原因分粒度进日志（D5），界面同为失败页 A 无提示词", async () => {
+    // 全源无此片：reason=all-failed 进日志，界面无说明/切换钮
     const u = await openFailed();
-    expect(u.getAllByText(/所有源.*(无|未找到)|均未找到|无此片/).length).toBeGreaterThan(0);
+    expect(u.queryByText(/所有源均未找到|没有其他可用源|当前源无法播放/)).toBeNull();
+    expect(logMessages().some((m) => /播放取址 失败/.test(m) && /reason=all-failed/.test(m))).toBe(true);
     await act(async () => { cleanup(); });
-    // 无其他源
+    // 无其他源：reason=no-candidate 进日志，界面同口径
     await seed({ sources: [src("A", "cms-a.example.com", { isDefault: true })] });
     aMode = "fail";
     const u2 = await renderHome();
     await fireEvent.press(u2.getByLabelText("继续播"));
     await waitFor(() => u2.getByLabelText("重试"), { timeout: 6000 });
-    expect(u2.getByLabelText("切换最快源").props.accessibilityState?.disabled).toBe(true);
-    expect(u2.getAllByText(/没有其他可用源/).length).toBeGreaterThan(0);
+    expect(u2.queryByLabelText("切换最快源")).toBeNull();
+    expect(u2.queryByText(/没有其他可用源|所有源均未找到|当前源无法播放/)).toBeNull();
+    expect(u2.getAllByLabelText("重试")).toHaveLength(1);
+    expect(u2.getAllByLabelText("返回")).toHaveLength(1);
     expect(u2.getByLabelText("返回").props.accessibilityState?.disabled).toBeFalsy();
+    expect(logMessages().some((m) => /播放取址 失败/.test(m) && /reason=no-candidate/.test(m))).toBe(true);
   });
 });
 

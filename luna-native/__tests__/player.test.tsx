@@ -182,15 +182,25 @@ describe("播放器（批次 3）", () => {
   it("报错进池无候选落骨架失败：显示重试，点按重试后消失（M1）", async () => {
     // 基线更新（2026-12-21 五问题整改 M1）：播放报错先走 resolver
     // 换源池；本套件单源、池无候选，落骨架失败态（标题「无法获取
-    // 播放地址」）而非旧 Player 错误层。说明文案/重试后失败消失
-    // 断言不变，并加严骨架出现与消失。
+    // 播放地址」）而非旧 Player 错误层。2026-12-23 失败页 A：无提示词、
+    // 无切换钮、控件全隐藏，只留顶栏单返回+渐变重试单钮；重试后失败
+    // 消失断言不变，并加严骨架出现与消失。
     const utils = await render(<App />);
     await openPlayer(utils);
     const { getByText, queryByText, getByTestId, queryByTestId } = utils;
     await emit("statusChange", { status: "error" });
     await waitFor(() => getByText("无法获取播放地址"), WAIT);
     getByTestId("player-skeleton");
-    getByText("当前源无法播放，可重试或切换到其他源。");
+    expect(queryByText("当前源无法播放，可重试或切换到其他源。")).toBeNull();
+    expect(queryByText("没有其他可用源可切换")).toBeNull();
+    expect(utils.queryByLabelText("切换最快源")).toBeNull();
+    expect(utils.getAllByLabelText("重试")).toHaveLength(1);
+    expect(utils.getAllByLabelText("返回")).toHaveLength(1);
+    getByTestId("playback-failure-icon");
+    getByTestId("playback-failure-retry-gradient");
+    for (const label of ["播放", "字幕", "画质", "倍速", "选集", "资源", "全屏", "锁屏", "音量", "画中画"]) {
+      expect(utils.queryByLabelText(label)).toBeNull();
+    }
     await fireEvent.press(getByText("重试"));
     await waitFor(() => expect(queryByText("无法获取播放地址")).toBeNull(), WAIT);
     expect(queryByTestId("player-skeleton")).toBeNull();

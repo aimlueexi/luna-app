@@ -1,4 +1,6 @@
-// QA 单元契约（包A）：switchPool 截断/hedge分档、PlaybackFailureActions 连点禁用、
+// QA 单元契约（包A）：switchPool 截断（2026-12-23 Low1：waves/hedgeMs/
+// lastWaveStart 未用字段已删，plan 只回 candidates，用例同步）、
+// PlaybackFailureActions 连点禁用、
 // data onSlotAcquired（hedge计时从拿槽起）、i18n 新键三语。
 import { act, cleanup, fireEvent, render } from "@testing-library/react-native";
 import { afterEach, describe, expect, it, jest } from "@jest/globals";
@@ -12,51 +14,52 @@ afterEach(async () => { await act(async () => { cleanup(); }); });
 
 describe("L2 planSwitchPool", () => {
   const src = (i: number) => ({ id: `s${i}`, name: `源${i}`, api: `https://s${i}.example.com/api`, enabled: true } as any);
-  it("大池按健康序截断16，waves=2", () => {
+  it("大池按健康序截断16，顺序保留", () => {
     const pool = Array.from({ length: 62 }, (_, i) => src(i));
-    const plan = planSwitchPool(pool, () => undefined);
+    const plan = planSwitchPool(pool);
     expect(SWITCH_POOL_MAX).toBe(16);
     expect(plan.candidates).toHaveLength(16);
     expect(plan.candidates[0].id).toBe("s0");
-    expect(plan.waves).toBe(2);
+    expect(plan.candidates[15].id).toBe("s15");
   });
-  it("hedge下限600：实测快也不压到200", () => {
-    const pool = Array.from({ length: 16 }, (_, i) => src(i));
-    expect(planSwitchPool(pool, () => 100).hedgeMs).toBe(600);
-  });
-  it("hedge按实测中位分档，上限1000保末波预算", () => {
-    const pool = Array.from({ length: 16 }, (_, i) => src(i));
-    expect(planSwitchPool(pool, () => 800).hedgeMs).toBe(800);
-    expect(planSwitchPool(pool, () => 5000).hedgeMs).toBe(1000);
-  });
-  it("单波（≤8）不对冲，空池安全", () => {
-    expect(planSwitchPool([src(1)], () => 100).hedgeMs).toBe(0);
-    expect(planSwitchPool([], () => 100).candidates).toHaveLength(0);
+  it("小池原样、空池安全", () => {
+    expect(planSwitchPool([src(1)]).candidates.map((c: any) => c.id)).toEqual(["s1"]);
+    expect(planSwitchPool([]).candidates).toHaveLength(0);
   });
 });
 
-describe("L1/L6/L7/L8 PlaybackFailureActions 组件契约", () => {
+describe("L1/L6/L7/L8 PlaybackFailureActions 组件契约（2026-12-23 失败页 A 新口径）", () => {
   const labels = { retry: "重试", switchFastest: "切换最快源", back: "返回", noOtherSource: "没有其他可用源可切换" };
-  it("三按钮role=button，连点重试只触发一次且全禁用", async () => {
+  it("渐变重试单钮role=button，无切换/返回钮，连点重试只触发一次且禁用", async () => {
     const onRetry = jest.fn(); const onSwitch = jest.fn(); const onBack = jest.fn();
     const utils = await render(
       <PlaybackFailureActions labels={labels} switchDisabled={false} onRetry={onRetry} onSwitchFastest={onSwitch} onBack={onBack} />,
     );
     const retry = utils.getByLabelText("重试");
+    expect(utils.getAllByLabelText("重试")).toHaveLength(1);
     expect(retry.props.accessibilityRole).toBe("button");
+    expect(utils.queryByLabelText("切换最快源")).toBeNull();
+    expect(utils.queryByLabelText("返回")).toBeNull();
+    expect(utils.queryByText("没有其他可用源可切换")).toBeNull();
+    expect(utils.getByTestId("playback-failure-retry-gradient")).toBeTruthy();
     await fireEvent.press(retry);
     await fireEvent.press(utils.getByLabelText("重试"));
-    await fireEvent.press(utils.getByLabelText("切换最快源"));
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(onSwitch).not.toHaveBeenCalled();
-    expect(utils.getByLabelText("返回").props.accessibilityState?.disabled).toBe(true);
+    expect(onBack).not.toHaveBeenCalled();
+    expect(utils.getByLabelText("重试").props.accessibilityState?.disabled).toBe(true);
   });
-  it("池空禁用切换+说明文案", async () => {
+  it("池空（switchDisabled）：仍只渲染重试单钮且可点，无切换钮/无其他源提示", async () => {
+    const onRetry = jest.fn();
     const utils = await render(
-      <PlaybackFailureActions labels={labels} switchDisabled onRetry={jest.fn()} onSwitchFastest={jest.fn()} onBack={jest.fn()} />,
+      <PlaybackFailureActions labels={labels} switchDisabled onRetry={onRetry} onSwitchFastest={jest.fn()} onBack={jest.fn()} />,
     );
-    expect(utils.getByLabelText("切换最快源").props.accessibilityState?.disabled).toBe(true);
-    utils.getByText("没有其他可用源可切换");
+    expect(utils.queryByLabelText("切换最快源")).toBeNull();
+    expect(utils.queryByText("没有其他可用源可切换")).toBeNull();
+    expect(utils.getAllByLabelText("重试")).toHaveLength(1);
+    expect(utils.getByLabelText("重试").props.accessibilityState?.disabled).toBeFalsy();
+    await fireEvent.press(utils.getByLabelText("重试"));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });
 

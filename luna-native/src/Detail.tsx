@@ -145,7 +145,7 @@ export function DetailPage({
       {/* 粘性迷你栏：滚动超过背景区（>170）时出现，滚回顶部消失 */}
       {barVisible ? (
         <View style={styles.miniBar}>
-          <Pressable style={styles.miniBack} onPress={onClose} accessibilityLabel={t("close")}>
+          <Pressable style={styles.miniBack} onPress={onClose} accessibilityRole="button" accessibilityLabel={t("close")}>
             <Feather name="arrow-left" size={20} color={C.text} />
           </Pressable>
           <Text style={styles.miniTitle} numberOfLines={1}>
@@ -170,7 +170,7 @@ export function DetailPage({
             />
           </Animated.View>
           <View style={styles.backdropShade} />
-          <Pressable style={styles.backBtn} onPress={onClose} accessibilityLabel={t("close")}>
+          <Pressable style={styles.backBtn} onPress={onClose} accessibilityRole="button" accessibilityLabel={t("close")}>
             <Feather name="arrow-left" size={21} color={C.textOnMedia} />
           </Pressable>
           <View style={styles.backdropInfo}>
@@ -301,6 +301,8 @@ export function DetailPage({
                           key={p}
                           style={[styles.chip, p === ep.page ? styles.chipActive : null]}
                           onPress={() => setEpisodePage(p)}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: p === ep.page }}
                           accessibilityLabel={tf("showEps", { v0: episodeRangeLabel(p, item.episodes || 1, episodeDesc) })}
                         >
                           <Text style={[styles.chipText, p === ep.page ? styles.chipTextActive : null]}>

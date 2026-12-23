@@ -24,10 +24,11 @@
 //   HTTP 状态→「HTTP <状态码>」、空列表→「空/暂无数据」；保留重试入口。
 // 5 根页返回：分类/追剧/我的根页（无子页/抽屉/详情/播放器）按返回回首页并
 //   拦截（handler 返回 true），不交系统退出 App；首页根页行为不在本基线内。
-// 6 搜索返回：Android IME 先吃返回键、只发 keyboardDidHide 不发
-//   hardwareBackPress，故搜索打开且键盘曾显示时，keyboardDidHide 须关搜索页
-//   回首页；程序主动收键盘（提交搜索/点结果/关搜索）须先置抑制标记，
-//   不得误关搜索页。hardwareBackPress 关搜索的既有路径保留。
+// 6 搜索返回（基线更新 2026-12-23 主线②，推翻旧口径）：keyboardDidHide
+//   不关搜索页——收键盘按钮与 IME 返回键同发此事件无法区分，旧绑定致
+//   收键盘=退搜索、结果消失（Lu 真机问题②）。新口径：收键盘（无论程序
+//   主动还是用户点向下箭头）页面与结果保留；关搜索只走 hardwareBackPress
+//   分层（IME 先收键盘、再按返回关搜索回首页）。
 // 7 继续海报回填：历史条目 poster 为空时，按同名（规范化标题）从豆瓣热门
 //   或最新上映回填海报到继续观看大卡（任一来源命中即可），不改历史标题/进度。
 // 8 心形描边：PosterCard 与 Hub 追剧卡的心形圆底均带 border（borderWidth>=1
@@ -347,8 +348,8 @@ describe("5 根页返回不退 App：分类/追剧/我的回首页", () => {
   });
 });
 
-describe("6 搜索返回关页：键盘开时返回关搜索页非只收键盘", () => {
-  it("IME 吃返回只发 keyboardDidHide 时关搜索回首页；提交收键盘不误关", async () => {
+describe("6 搜索返回关页：keyboardDidHide 不关搜索，硬件返回才关（2026-12-23 新口径）", () => {
+  it("提交收键盘与用户收键盘均不关搜索；再按硬件返回关搜索回首页", async () => {
     fetchRule = homeRule([vod(901, "首页片")]);
     const u = await render(<App />);
     await waitFor(() => u.getByText("首页片"), { timeout: 6000 });
@@ -359,9 +360,14 @@ describe("6 搜索返回关页：键盘开时返回关搜索页非只收键盘",
     await fireEvent(u.getByLabelText(/搜索片名/), "submitEditing");
     await emitKeyboard("keyboardDidHide");
     expect(u.queryByLabelText(/搜索片名/)).toBeTruthy();
-    // 键盘再次打开后按返回：IME 只收键盘发 keyboardDidHide，须关搜索页
+    // 键盘再次打开后用户点收键盘（向下箭头）：同发 keyboardDidHide，
+    // 新口径不得关搜索页（旧口径在此关页=问题②，断言反转非放宽：
+    // 页面保留与下行硬件返回关页两面都锁）
     await emitKeyboard("keyboardDidShow");
     await emitKeyboard("keyboardDidHide");
+    expect(u.queryByLabelText(/搜索片名/)).toBeTruthy();
+    // 再按硬件返回：关搜索回首页（分层第二段）
+    await pressBack();
     await waitFor(() => expect(u.queryByLabelText(/搜索片名/)).toBeNull(), { timeout: 1500 });
     expect(u.getByTestId("bottom-tab-home").props.accessibilityState?.selected).toBe(true);
   });

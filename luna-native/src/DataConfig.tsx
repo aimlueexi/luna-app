@@ -696,7 +696,7 @@ const makeStyles = (C: ThemeTokens) =>
   menuRowLabel: { color: C.text, fontSize: 15, flex: 1 },
   menuRowValue: { color: C.muted, fontSize: 13 },
   menuRowChevron: { color: C.muted, fontSize: 20 },
-  dangerBtn: { backgroundColor: "rgba(239,68,68,0.12)", borderRadius: 999, paddingVertical: 13, marginTop: 20, minHeight: 44, alignItems: "center", justifyContent: "center" },
+  dangerBtn: { backgroundColor: C.dangerTint, borderRadius: 999, paddingVertical: 13, marginTop: 20, minHeight: 44, alignItems: "center", justifyContent: "center" },
   dangerBtnText: { color: C.red, fontSize: 14, fontWeight: "600" },
   primaryBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 20, paddingVertical: 12, marginTop: 12, minHeight: 44, justifyContent: "center", alignItems: "center" },
   primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },

@@ -5,7 +5,7 @@
 // 移植自 luna-prototype 播放器（hls.js 部分由 expo-video 原生 HLS 对应）。
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AccessibilityInfo, ActivityIndicator, BackHandler, PanResponder, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { ActivityIndicator, BackHandler, PanResponder, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -35,7 +35,7 @@ import {
   type VideoSource,
 } from "./data";
 import type { LangCode } from "./i18n";
-import { PosterCard } from "./PosterCard";
+import { PosterCard, PosterImage } from "./PosterCard";
 import { fastestOtherSource, type ProbeResult } from "./probe";
 import { Sheet, backGuardOpen, pushBackGuard, pushLandscapeBackGuard } from "./Sheet";
 import { logFeedback } from "./feedbackLog";
@@ -72,6 +72,7 @@ export type PlayerPrefs = {
 
 export function PlayerPage({
   item,
+  launchTick,
   selectedEpisode,
   setSelectedEpisode,
   lang: _lang,
@@ -107,6 +108,8 @@ export function PlayerPage({
   onToggleWatchlist,
 }: {
   item: VideoItem;
+  // App 每次 launch 递增：同源同地址重试也强制 replace+清错误态
+  launchTick?: number;
   selectedEpisode: number;
   setSelectedEpisode: (n: number) => void;
   lang: LangCode;
@@ -160,7 +163,11 @@ export function PlayerPage({
   });
   const videoViewRef = useRef<any>(null);
 
-  const streamUrl = (item.episodeUrls && item.episodeUrls[selectedEpisode - 1]) || item.videoUrl || "";
+  // 有分集表只认目标集地址（Low2 空位=该集不可播，不得回落
+  // videoUrl 播错集）；无分集表单片才认 videoUrl
+  const streamUrl = item.episodeUrls && item.episodeUrls.length > 0
+    ? item.episodeUrls[selectedEpisode - 1] || ""
+    : item.videoUrl || "";
   // H1：播放身份含源与流地址——同 vod_id（item.id/cmsId 不变）切源
   // 时错误/缓冲/播完态必须随新源重置，不得残留旧源错误层
   const playIdentity = `${item.id}|${item.cmsSourceApi || ""}|${streamUrl}`;
@@ -193,10 +200,17 @@ export function PlayerPage({
   const belowOffsetRef = useRef(0);
   const [descExpanded, setDescExpanded] = useState(false);
   const [sheet, setSheet] = useState<null | "quality" | "speed" | "episodes" | "sources" | "subtitles">(null);
+  // 终审 Low：选集抽屉（Modal）内点空位集的就地提示。App 层
+  // toast 在 Modal 之下会被抽屉盖住，故抽屉路径改在抽屉内
+  // 显示同一 noPlayUrl 文案；开/关抽屉与切集成功时清除。
+  const [episodeDrawerNotice, setEpisodeDrawerNotice] = useState(false);
   const [subtitlesOn, setSubtitlesOn] = useState(prefs.subtitles);
   const [error, setError] = useState(false);
-  // 错误归属播放身份（见自动切源守卫）
+  // 错误归属播放身份+起播代次（见自动切源守卫）：重试重播
+  // launchTick 递增后旧 error 态未清的同帧不得再自动切源
+  // 落回骨架失败（整改3 H2）
   const errorIdentityRef = useRef("");
+  const errorLaunchTickRef = useRef(-1);
   // P3 错误层三按钮受控 busy：落定（error 清除/切源回骨架失败）清零，
   // 不自持锁死；返回永不禁用
   const [failureBusy, setFailureBusy] = useState<PlaybackBusyAction>(null);
@@ -246,6 +260,7 @@ export function PlayerPage({
     currentTime,
     controlsVisible,
     locked,
+    error,
     isPlaying,
     sheet,
     landscape,
@@ -254,6 +269,9 @@ export function PlayerPage({
     onQosEvent,
     resumePosition,
     playIdentity,
+    launchTick: launchTick ?? 0,
+    streamUrl,
+    title: item.title,
   };
 
   // 关闭播放器时强制回写一次进度，避免节流窗口内退出导致进度没落盘；全屏中关闭时恢复竖屏
@@ -402,13 +420,31 @@ export function PlayerPage({
     }
   };
 
-  // 统一选集入口：上一集/选集网格与下一集同口径回调历史（清旧集进度/timeLeft）
-  const selectEpisode = (n: number) => {
+  // 统一选集入口：上一集/选集网格与下一集同口径回调历史（清旧集进度/timeLeft）。
+  // 终审 Medium1 空位守卫：集表内目标集为空位（Low2 云播集清地址，
+  // 空串/纯空白）时不切集、不写历史、不换流——否则 streamUrl=""
+  // 时 replace effect 直接 return，旧流继续播而界面标成空位集
+  // 静默错标。走既有 noPlayUrl 提示停在当前集；无集表（单片
+  // videoUrl 回落）不触发守卫。返回是否已切集（连播据此停播）。
+  // inDrawer：选集抽屉（Modal）内点选时提示改抽屉内就地显示，
+  // 不发会被 Modal 盖住、关抽屉后又迟到弹出的 App 层 toast。
+  const selectEpisode = (n: number, inDrawer = false): boolean => {
+    const urls = item.episodeUrls;
+    if (Array.isArray(urls) && urls.length > 0) {
+      const target = urls[n - 1];
+      if (typeof target !== "string" || !target.trim()) {
+        if (inDrawer) setEpisodeDrawerNotice(true);
+        else showToast(t("noPlayUrl"));
+        return false;
+      }
+    }
+    setEpisodeDrawerNotice(false);
     setSelectedEpisode(n);
     setCurrentTime(0);
     setEnded(false);
     setIsPlaying(true);
     if (!stateRef.current.isLive) onEpisodePlayed(n);
+    return true;
   };
   const playPrevEpisode = () => {
     if (stateRef.current.selectedEpisode <= 1) return;
@@ -417,13 +453,7 @@ export function PlayerPage({
   const playNextEpisode = (): boolean => {
     const s = stateRef.current;
     if (s.selectedEpisode >= s.total) return false;
-    const next = s.selectedEpisode + 1;
-    setSelectedEpisode(next);
-    setCurrentTime(0);
-    setEnded(false);
-    setIsPlaying(true);
-    if (!s.isLive) onEpisodePlayed(next);
-    return true;
+    return selectEpisode(s.selectedEpisode + 1);
   };
   const playNextRef = useRef(playNextEpisode);
   playNextRef.current = playNextEpisode;
@@ -457,7 +487,7 @@ export function PlayerPage({
       /* 播放器未就绪时静默 */
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [streamUrl, retryTick]);
+  }, [streamUrl, retryTick, launchTick]);
 
   // 换片/换集/同 id 切源时重置播完与缓冲态；错误态随之清除（H1）
   useEffect(() => {
@@ -465,7 +495,7 @@ export function PlayerPage({
     setBuffering(false);
     setSlowBuffer(false);
     setError(false);
-  }, [playIdentity, selectedEpisode]);
+  }, [playIdentity, selectedEpisode, launchTick]);
   // 换片/切源时简介收起、选集页码回第一页
   useEffect(() => {
     setDescExpanded(false);
@@ -535,6 +565,15 @@ export function PlayerPage({
     on("statusChange", (p: any) => {
       if (p.status === "error") {
         errorIdentityRef.current = stateRef.current.playIdentity || "";
+        errorLaunchTickRef.current = stateRef.current.launchTick ?? 0;
+        // 脱敏 error 日志（方案 §3.6）：只记流 host/是否 m3u8 与
+        // 剥除 URL 后的 error message，不记完整地址（可能含 token）
+        const errUrl = String(stateRef.current.streamUrl || "");
+        let errHost = "";
+        try { errHost = new URL(errUrl).host; } catch { errHost = ""; }
+        const errMsg = String(p.error?.message || p.error || "")
+          .replace(/https?:\/\/\S+/gi, "[url]").slice(0, 200);
+        logFeedback(`操作 播放器 error: ${stateRef.current.title || ""} 第${stateRef.current.selectedEpisode || 1}集 host=${errHost} m3u8=${isM3u8Url(errUrl) ? 1 : 0}${errMsg ? ` msg=${errMsg}` : ""}`);
         setError(true);
         setIsPlaying(false);
         setBuffering(false);
@@ -690,13 +729,23 @@ export function PlayerPage({
     if (error && item.title) probe(item.title);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [error]);
-  // L7 播放失败播报（与骨架失败同口径）
+  // 失败播报单通道（整改 Low）：只走失败标题 accessibilityLiveRegion，
+  // 不再 announceForAccessibility 双通道重复播报（同骨架失败）。
+  // 失败态手势失效（UI Medium①）：报错瞬间清掉在途手势——长按计时
+  // 跨报错不得触发 2 倍速，拖进度目标/HUD/双击指示一并作废。
   useEffect(() => {
     if (!error) return;
-    try {
-      AccessibilityInfo.announceForAccessibility(`${t("playbackFailed")}。${t("playFailedDesc")}`);
-    } catch { /* 播报失败不阻断 */ }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
+    if (seekClearRef.current) clearTimeout(seekClearRef.current);
+    longPressFiredRef.current = false;
+    gestureEngagedRef.current = false;
+    gestureStartRef.current = null;
+    scrubTargetRef.current = null;
+    lastTapRef.current = null;
+    setGestureHud(null);
+    setSeekIndicator(null);
+    setFastForward(false);
   }, [error]);
 
   // 播放失败自动切源：探活到流层通过的最快其他源自动切过去（每部片最多自动切 2 次，
@@ -721,6 +770,7 @@ export function PlayerPage({
   // 同一播放身份只自动切一次（probes 变化/骨架开关重跑 effect 不重复
   // 触发）；切源后身份变化才允许下一次（上限 2 次共用计数）
   const autoSwitchPendingRef = useRef("");
+  useEffect(() => { autoSwitchPendingRef.current = ""; }, [launchTick]);
   // 切源后旧 error 态重置前 effect 重跑不得对新源再触发自动切
   // （二次误切）；新源真报错时 statusChange 更新错误归属身份
   const triggerAutoSwitch = (reason: "error" | "buffering"): boolean => {
@@ -757,6 +807,8 @@ export function PlayerPage({
   useEffect(() => {
     if (!error || isLive || sheet || accessibilityHidden) return;
     if (errorIdentityRef.current !== playIdentity) return;
+    // 旧起播代次的残留 error（重试已重播）不触发自动切源
+    if (errorLaunchTickRef.current !== (launchTick ?? 0)) return;
     triggerAutoSwitch("error");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [error, probes, sheet, accessibilityHidden]);
@@ -828,6 +880,7 @@ export function PlayerPage({
 
   // ---- 手势（PanResponder）：单击显隐/播放暂停、双击±10、长按2倍速、亮度/音量/横滑进度 ----
   const handleTap = (side: string) => {
+    if (stateRef.current.error) return;
     if (gestureEngagedRef.current) {
       gestureEngagedRef.current = false;
       return;
@@ -868,6 +921,12 @@ export function PlayerPage({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
       onPanResponderGrant: (e) => {
+        // 失败态手势失效：不记录起点、不启长按计时（重试/返回钮为
+        // 子 Pressable，不经此层，仍可点）
+        if (stateRef.current.error) {
+          gestureStartRef.current = null;
+          return;
+        }
         longPressFiredRef.current = false;
         gestureEngagedRef.current = false;
         const { locationX, locationY } = e.nativeEvent;
@@ -884,13 +943,14 @@ export function PlayerPage({
         resetHideTimerRef.current();
         if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
         longPressTimerRef.current = setTimeout(() => {
+          if (stateRef.current.error) return;
           longPressFiredRef.current = true;
           setFastForward(true);
         }, 600);
       },
       onPanResponderMove: (e) => {
         const st = gestureStartRef.current;
-        if (!st || stateRef.current.locked) return;
+        if (!st || stateRef.current.locked || stateRef.current.error) return;
         const { locationX, locationY } = e.nativeEvent;
         const dy = st.y - locationY;
         const dx = locationX - st.x;
@@ -925,6 +985,17 @@ export function PlayerPage({
       },
       onPanResponderRelease: (e) => {
         const st = gestureStartRef.current;
+        // 失败态松手不跳转/不点按：只清在途手势状态
+        if (stateRef.current.error) {
+          scrubTargetRef.current = null;
+          gestureStartRef.current = null;
+          setGestureHud(null);
+          if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+          if (fastForwardRef.current) setFastForward(false);
+          gestureEngagedRef.current = false;
+          longPressFiredRef.current = false;
+          return;
+        }
         if (scrubTargetRef.current !== null && playerRef.current) {
           try {
             playerRef.current.currentTime = scrubTargetRef.current;
@@ -1030,6 +1101,8 @@ export function PlayerPage({
               key={p}
               style={[styles.chip, p === ep.page ? styles.chipActive : null]}
               onPress={() => setEpisodePage(p)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: p === ep.page }}
               accessibilityLabel={tf("showEps", { v0: episodeRangeLabel(p, item.episodes || 1, episodeDesc) })}
             >
               <Text style={[styles.chipText, p === ep.page ? styles.chipTextActive : null]}>
@@ -1064,13 +1137,12 @@ export function PlayerPage({
         style={[
           styles.videoZone,
           landscape ? styles.videoZoneLandscape : null,
-          // 错误层大 inset 扩高（审查 Low，同骨架失败几何）：竖屏
-          // 16:9 高（390→219）减错误层上下预留（顶 6+top、底
-          // 50+bottom）在大 inset 时塞不下失败内容（2 行说明口径
-          // 预留 140），视频区扩高到预留+内容之和，下方区随之
-          // 下移；inset 小时 minHeight 低于 16:9 高、不改变布局
+          // 失败页 A 大 inset 扩高（同骨架失败几何）：竖屏 16:9 高
+          // （390→219）塞不下顶栏（6+top+44）+失败内容（图标/标题/
+          // 重试钮 172）时视频区扩高，下方区随之下移；inset 小时
+          // minHeight 低于 16:9 高、不改变布局
           error && !landscape
-            ? { minHeight: 6 + insets.top + 50 + insets.bottom + failedContentHeight(fontScale) }
+            ? { minHeight: 6 + insets.top + 44 + failedContentHeight(fontScale) }
             : null,
         ]}
         onLayout={(e) => { setZoneWidth(e.nativeEvent.layout.width); setZoneHeight(e.nativeEvent.layout.height); }}
@@ -1120,7 +1192,9 @@ export function PlayerPage({
             <Pressable
               style={styles.nextBigBtn}
               onPress={() => {
-                setEnded(false);
+                // 不预清 ended（终审新 Low①）：selectEpisode 成功
+                // 路径本就 setEnded(false)；下一集为空位被守卫拦下
+                // 时 ended 保留、大按钮不消失，可重试/改选其他集
                 playNextEpisode();
               }}
             >
@@ -1191,20 +1265,37 @@ export function PlayerPage({
           </View>
         ) : null}
 
-        {/* 播放失败错误层（包A L1）：与骨架失败同一组件/三按钮/返回语义；
-            手动选源仍经控制行「资源」钮，错误层不另设幽灵钮 */}
+        {/* 失败页 A 错误层：压暗 .55 + 图标 + 标题 + 渐变重试单钮，
+            无提示词/无切换钮，控件全隐藏，返回只留顶栏一个 */}
         {error ? (
           <View
             style={[
               styles.errorMask,
-              // 错误内容避开底栏（控制行 44+底衬 6+inset）真实预留，
-              // 三钮横排不被底栏覆盖（同骨架失败几何口径）
-              { paddingTop: 6 + insets.top, paddingBottom: 50 + insets.bottom },
+              // 错误内容避开顶栏（6+top+44）真实预留，不被返回钮覆盖
+              { paddingTop: 6 + insets.top + 44, paddingBottom: 16 + insets.bottom },
             ]}
           >
+            {/* 海报压暗背景与骨架一致（UI Medium②）：海报图 + .55
+                压暗单层；无海报 fallback 首字+源名，不死黑 */}
+            <View testID="player-failure-poster" pointerEvents="none" style={styles.errorPoster}>
+              <PosterImage
+                uri={item.poster}
+                sourceApi={item.cmsSourceApi}
+                style={styles.errorPosterImg}
+                fallback={
+                  <View style={styles.errorPosterFallback}>
+                    <Text style={styles.errorPosterInitial}>{Array.from(String(item.title || "?"))[0] || "?"}</Text>
+                    <Text style={styles.errorPosterSource} numberOfLines={1}>{item.cmsSourceName || t("sourceUnknown")}</Text>
+                  </View>
+                }
+              />
+              <View style={styles.errorPosterShade} />
+            </View>
             <View style={styles.errorInner}>
+              <View testID="playback-failure-icon" style={styles.errorIcon}>
+                <Feather name="alert-circle" size={30} color={C.textOnMedia} />
+              </View>
               <Text style={styles.errorTitle} accessibilityLiveRegion="polite">{t("playbackFailed")}</Text>
-              <Text style={styles.errorDesc}>{t("playFailedDesc")}</Text>
               <PlaybackFailureActions
                 labels={{
                   retry: t("retry"),
@@ -1242,16 +1333,18 @@ export function PlayerPage({
         ) : null}
 
 
-        {/* 顶栏：返回 + 标题 + 音量/投屏/画中画（带微标签） */}
-        {showUi && !error ? (
-          <View style={[styles.topbar, landscape ? styles.topbarLandscape : null]} pointerEvents="box-none">
-            <Pressable style={styles.topBtn} onPress={handleBackPress} accessibilityLabel={t("back")}>
+        {/* 顶栏：返回 + 标题 + 音量/画中画；失败页 A 只留返回+标题
+            （控件隐藏、顶栏透明、返回永不禁用） */}
+        {showUi || error ? (
+          <View style={[styles.topbar, landscape ? styles.topbarLandscape : null, error ? styles.topbarError : null]} pointerEvents="box-none">
+            <Pressable style={styles.topBtn} onPress={handleBackPress} accessibilityRole="button" accessibilityLabel={t("back")}>
               <Feather name="arrow-left" size={22} color={C.textOnMedia} />
             </Pressable>
             <Text style={styles.topTitle} numberOfLines={1}>
               {item.title}
               {isDrama ? tf("epSuffixDot", { v0: selectedEpisode }) : ""}
             </Text>
+            {!error ? (
             <Pressable
               style={styles.topIconBtn}
               accessibilityLabel={t("volumeLabel")}
@@ -1269,8 +1362,9 @@ export function PlayerPage({
               <Feather name={muted ? "volume-x" : "volume-2"} size={20} color={C.textOnMedia} />
               {landscape ? null : <Text style={styles.topIconLabel} numberOfLines={1}>{t("volumeLabel")}</Text>}
             </Pressable>
-            {/* Q4：画中画仅支持时显示，占位入口不进主路径 */}
-            {pipSupported ? (
+            ) : null}
+            {/* Q4：画中画仅支持时显示，占位入口不进主路径；失败态隐藏 */}
+            {!error && pipSupported ? (
             <Pressable
               style={styles.topIconBtn}
               accessibilityLabel={t("pip")}
@@ -1299,14 +1393,14 @@ export function PlayerPage({
             <Feather name="lock" size={17} color={C.textOnMedia} />
           </Pressable>
         ) : null}
-        {locked ? (
+        {locked && !error ? (
           <View pointerEvents="none" style={styles.lockedBadge}>
             <Feather name="lock" size={17} color={C.textOnMedia} />
           </View>
         ) : null}
 
-        {/* 底部：进度条 + 控制行 */}
-        {controlsVisible && !locked ? (
+        {/* 底部：进度条 + 控制行（失败页 A 全隐藏） */}
+        {controlsVisible && !locked && !error ? (
           <View testID="player-bottom-bar" style={styles.bottom} pointerEvents="box-none" onLayout={(e) => setBottomBarHeight(e.nativeEvent.layout.height)}>
             {!isLive && !error ? (
               <View style={[styles.progressRow, landscape ? styles.progressRowLandscape : null]}>
@@ -1358,6 +1452,7 @@ export function PlayerPage({
                     const total = item.episodes || 1;
                     const idx = episodeDesc ? total - selectedEpisode : selectedEpisode - 1;
                     setEpisodePage(Math.floor(Math.max(0, idx) / 30));
+                    setEpisodeDrawerNotice(false);
                     setSheet("episodes");
                   }}
                   accessibilityLabel={t("episodes")}
@@ -1547,10 +1642,15 @@ export function PlayerPage({
         </Pressable>
         {prefs.subtitleUrl ? <Text style={styles.sheetNote}>{t("subtitleRecentUrl")}: {prefs.subtitleUrl}</Text> : <Text style={styles.sheetNote}>{t("subtitleNoUrl")}</Text>}
       </Sheet>
-      <Sheet visible={sheet === "episodes"} title={t("episodes")} closeLabel={t("close")} onClose={() => setSheet(null)}>
+      <Sheet visible={sheet === "episodes"} title={t("episodes")} closeLabel={t("close")} onClose={() => { setEpisodeDrawerNotice(false); setSheet(null); }}>
+        {episodeDrawerNotice ? (
+          <Text style={styles.sheetNote} accessibilityLiveRegion="polite">{t("noPlayUrl")}</Text>
+        ) : null}
         {episodeGrid((n) => {
-          selectEpisode(n);
-          setSheet(null);
+          // 仅切集成功才关抽屉（终审新 Low①）：空位集被守卫拦下
+          // 时抽屉保持打开，可在同一抽屉改选可播集；拦下提示
+          // 在抽屉内就地显示（终审 Low，toast 会被 Modal 盖住）
+          if (selectEpisode(n, true)) setSheet(null);
         }, selectedEpisode)}
       </Sheet>
     </View>
@@ -1609,15 +1709,25 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: "rgba(0,0,0,0.78)",
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 24,
   },
-  errorInner: { width: "100%", maxWidth: playerLayout.errorMaxWidth, alignItems: "center" },
-  // 行高同骨架失败层（标题 20/说明 17，英文说明 2 行计入预留）
+  errorPoster: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0 },
+  errorPosterImg: { width: "100%", height: "100%" },
+  errorPosterFallback: { width: "100%", height: "100%", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 8 },
+  errorPosterInitial: { color: C.textOnMedia, fontSize: 34, fontWeight: "700" },
+  errorPosterSource: { color: C.textOnMedia2, fontSize: 12, textAlign: "center" },
+  // 海报压暗单层 .55（同骨架 posterShade），不与遮罩底色双层叠暗
+  errorPosterShade: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.55)" },
+  errorInner: { width: "100%", maxWidth: playerLayout.errorMaxWidth, alignItems: "center", gap: 14 },
+  errorIcon: {
+    width: 64, height: 64, borderRadius: 32,
+    backgroundColor: "rgba(255,255,255,0.1)",
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.18)",
+    alignItems: "center", justifyContent: "center",
+  },
   errorTitle: { color: C.textOnMedia, fontSize: 17, lineHeight: 20, fontWeight: "700", textAlign: "center" },
-  errorDesc: { color: C.textOnMedia2, fontSize: 13, lineHeight: 17, marginTop: 8, marginBottom: 8, textAlign: "center" },
   topbar: {
     position: "absolute",
     top: 0,
@@ -1632,6 +1742,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     backgroundColor: "rgba(0,0,0,0.35)",
   },
   topbarLandscape: { paddingTop: 2 },
+  topbarError: { backgroundColor: "transparent" },
   topBtn: { width: 40, height: 44, alignItems: "center", justifyContent: "center" },
   topBtnText: { color: C.textOnMedia, fontSize: 20 },
   topTitle: { flex: 1, color: C.textOnMedia, fontSize: 15, fontWeight: "600" },

@@ -163,7 +163,7 @@ const CONTROL_LABELS = [
 ];
 
 describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
-  it("loading 置灰不消失、failed 资源恢复可点，全屏两态可点，进度行独立", async () => {
+  it("loading 置灰不消失、进度行独立；failed 控件全隐藏只留顶栏单返回+渐变重试单钮（失败页 A）", async () => {
     const onOpenSources = jest.fn();
     const onToggleLandscape = jest.fn();
     const extra = { onOpenSources, onToggleLandscape, onSelectEpisode: jest.fn() };
@@ -184,28 +184,37 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
     await fireEvent.press(u.getByLabelText("全屏"));
     expect(onToggleLandscape).toHaveBeenCalledTimes(1);
 
+    const onRetry = jest.fn(); const onBack = jest.fn();
     await u.rerender(
       <PlayerSkeletonView
         item={skeletonItem} ep={2} status="failed" phase="fetch"
         startedAt={Date.now()} switchDisabled={false}
         t={(k: string) => tr("zh-CN" as any, k)}
         tf={(k: string, v: any) => trf("zh-CN" as any, k, v)}
-        onRetry={() => {}} onSwitchFastest={() => {}} onBack={() => {}}
+        onRetry={onRetry} onSwitchFastest={() => {}} onBack={onBack}
         {...extra}
       />,
     );
-    for (const label of CONTROL_LABELS) u.getByLabelText(label);
-    // 失败态：资源恢复可点（手动选源，与播放器错误层一致），全屏可点，
-    // 其余仍置灰不消失
-    expect(u.getByLabelText("资源").props.accessibilityState?.disabled).toBeFalsy();
-    expect(u.getByLabelText("全屏").props.accessibilityState?.disabled).toBeFalsy();
-    for (const label of CONTROL_LABELS.filter((x) => x !== "资源" && x !== "全屏")) {
-      expect(u.getByLabelText(label).props.accessibilityState?.disabled).toBe(true);
-    }
-    await fireEvent.press(u.getByLabelText("资源"));
-    expect(onOpenSources).toHaveBeenCalledTimes(1);
-    await fireEvent.press(u.getByLabelText("全屏"));
-    expect(onToggleLandscape).toHaveBeenCalledTimes(2);
+    // 失败页 A：播放控件全隐藏（控制行/进度/锁屏/音量/画中画），
+    // 资源/全屏也不保留；只留顶栏单返回 + 图标标题 + 渐变重试单钮
+    for (const label of CONTROL_LABELS) expect(u.queryByLabelText(label)).toBeNull();
+    expect(u.queryByTestId("player-skeleton-controls")).toBeNull();
+    expect(u.queryByLabelText("播放进度")).toBeNull();
+    expect(u.queryByLabelText("切换最快源")).toBeNull();
+    expect(u.queryByText(/当前源无法播放|没有其他可用源/)).toBeNull();
+    u.getByTestId("playback-failure-icon");
+    u.getByText("无法获取播放地址");
+    u.getByTestId("playback-failure-retry-gradient");
+    expect(u.getAllByLabelText("返回")).toHaveLength(1);
+    expect(u.getByLabelText("返回").props.accessibilityState?.disabled).toBeFalsy();
+    expect(u.getAllByLabelText("重试")).toHaveLength(1);
+    await fireEvent.press(u.getByLabelText("重试"));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    await fireEvent.press(u.getByLabelText("返回"));
+    expect(onBack).toHaveBeenCalledTimes(1);
+    // 失败态不得再触发资源/横屏（控件已隐藏，无幽灵可点区）
+    expect(onOpenSources).not.toHaveBeenCalled();
+    expect(onToggleLandscape).toHaveBeenCalledTimes(1);
   });
 
   it("下方区：选集可点不截断（当前集25必显）、源卡集数+切换、简介展开、元信息含更新", async () => {
@@ -242,7 +251,7 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
     expect(descNode.props.numberOfLines == null || descNode.props.numberOfLines > 3).toBe(true);
   });
 
-  it("失败态竖屏几何不溢出：视频区容纳顶栏+失败区+控制行，控制行总宽不超屏宽", async () => {
+  it("失败态竖屏几何不溢出：视频区容纳顶栏+失败区（图标/标题/重试单钮），控件隐藏；loading 控制行总宽不超屏宽", async () => {
     const u = await renderSkeleton("failed", {
       onOpenSources: jest.fn(), onToggleLandscape: jest.fn(), onSelectEpisode: jest.fn(),
     });
@@ -256,23 +265,34 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
     );
     const top = typeof actions.top === "number" ? actions.top : 0;
     const bottom = typeof actions.bottom === "number" ? actions.bottom : 0;
-    const actionMin = typeof actions.minHeight === "number" ? actions.minHeight : 176;
-    // 失败区最小高（标题+说明+三按钮）不得被顶栏/控制行预留挤出视频区
+    const actionMin = typeof actions.minHeight === "number" ? actions.minHeight : 0;
+    // 失败页 A 内容高 172（图标64+间隔14+标题20+间隔14+重试48+呼吸12），
+    // 不得被顶栏预留挤出视频区；底部无控制层预留
+    expect(actionMin).toBe(172);
+    expect(bottom).toBe(0);
     expect(top + bottom + actionMin).toBeLessThanOrEqual(videoH);
-    // 控制行按钮总宽（含间距）不超 390 屏宽（播放器同宽口径）
-    const controls = u.getByTestId("player-skeleton-controls");
+    expect(u.queryByTestId("player-skeleton-controls")).toBeNull();
+    // 渐变重试单钮 220×48 胶囊不超屏宽（左右衬 16）
+    const retry = flat(u.getByLabelText("重试").props.style);
+    expect(retry.width).toBe(220);
+    expect(retry.minHeight).toBe(48);
+    expect(retry.width).toBeLessThanOrEqual(width - 32);
+    // loading 控制行按钮总宽（含间距）不超 390 屏宽（播放器同宽口径保留）
+    const lu = await renderSkeleton("loading", {
+      onOpenSources: jest.fn(), onToggleLandscape: jest.fn(), onSelectEpisode: jest.fn(),
+    });
+    const controls = lu.getByTestId("player-skeleton-controls");
     const pressables = descendants(controls).filter(
       (n) => n.props?.accessibilityLabel && CONTROL_LABELS.includes(n.props.accessibilityLabel),
     );
     expect(pressables.length).toBeGreaterThanOrEqual(9);
     const totalW = pressables.reduce((sum, n) => {
-      const s = flat(n.props.style);
-      return sum + (s.width ?? s.minWidth ?? 44);
+      const st = flat(n.props.style);
+      return sum + (st.width ?? st.minWidth ?? 44);
     }, 0);
     expect(totalW).toBeLessThanOrEqual(width);
   });
-
-  it("底衬/遮罩/浅色对比/黑底：顶栏控制行半透明底、失败遮罩.78、根底随主题、当前集白字", async () => {
+  it("底衬/压暗/浅色对比/黑底：loading 顶栏控制行半透明底、失败海报压暗.55单层无.78遮罩顶栏透明、根底随主题、当前集白字", async () => {
     Object.assign(mockInsets, { top: 24, left: 20, bottom: 34, right: 20 });
     const u = await render(
       <ThemeContext.Provider value={lightTokens}>
@@ -289,21 +309,35 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
     // 根底随主题（浅色不整屏黑底），视频区保持黑底
     expect(flat(u.getByTestId("player-skeleton").props.style).backgroundColor).toBe(lightTokens.bg);
     expect(flat(u.getByTestId("player-skeleton-video").props.style).backgroundColor).toBe(lightTokens.playerBg);
-    // 顶栏/控制行底衬 rgba(0,0,0,.35)（原型），文字压海报可读
-    expect(flat(u.getByTestId("player-skeleton-topbar").props.style).backgroundColor).toBe("rgba(0,0,0,0.35)");
-    expect(flat(u.getByTestId("player-skeleton-controls").props.style).backgroundColor).toBe("rgba(0,0,0,0.35)");
-    // 失败遮罩 rgba(0,0,0,.78) 与播放器错误层同口径
-    const actionStyles = descendants(u.getByTestId("player-skeleton-actions")).map((n) => flat(n.props?.style));
-    expect(actionStyles.some((s) => s.backgroundColor === "rgba(0,0,0,0.78)")).toBe(true);
+    // 失败页 A：顶栏透明（不叠底衬），无控制行，无 .78 失败遮罩；
+    // 海报压暗 .55 单层（原型 dim），不双层叠暗
+    expect(flat(u.getByTestId("player-skeleton-topbar").props.style).backgroundColor).toBe("transparent");
+    expect(u.queryByTestId("player-skeleton-controls")).toBeNull();
+    const videoStyles = descendants(u.getByTestId("player-skeleton-video")).map((n) => flat(n.props?.style));
+    expect(videoStyles.some((st) => st.backgroundColor === "rgba(0,0,0,0.78)")).toBe(false);
+    const posterStyles = descendants(u.getByTestId("player-skeleton-poster")).map((n) => flat(n.props?.style));
+    expect(posterStyles.filter((st) => st.backgroundColor === "rgba(0,0,0,0.55)")).toHaveLength(1);
+    u.getByTestId("playback-failure-icon");
+    u.getByTestId("playback-failure-retry-gradient");
+    // loading 顶栏/控制行底衬 rgba(0,0,0,.35)（原型）保留，文字压海报可读
+    const lu = await render(
+      <ThemeContext.Provider value={lightTokens}>
+        <PlayerSkeletonView
+          item={skeletonItem} ep={2} status="loading" phase="fetch"
+          startedAt={Date.now()} switchDisabled={false}
+          t={(k: string) => tr("zh-CN" as any, k)}
+          tf={(k: string, v: any) => trf("zh-CN" as any, k, v)}
+          onRetry={() => {}} onSwitchFastest={() => {}} onBack={() => {}}
+          {...({ onOpenSources: jest.fn(), onToggleLandscape: jest.fn(), onSelectEpisode: jest.fn() } as any)}
+        />
+      </ThemeContext.Provider>,
+    );
+    expect(flat(lu.getByTestId("player-skeleton-topbar").props.style).backgroundColor).toBe("rgba(0,0,0,0.35)");
+    expect(flat(lu.getByTestId("player-skeleton-controls").props.style).backgroundColor).toBe("rgba(0,0,0,0.35)");
     // 浅色当前集紫底白字（对比度），非浅色正文色压紫底
     const ep2 = u.getByLabelText("第2集");
     const epText = descendants(ep2).find((n) => String(n.props?.children) === "2");
     expect(epText).toBeTruthy();
     expect(flat(epText.props.style).color).toBe(lightTokens.onPurple);
-    // 海报压暗单层 .55（原型 dim），不双层叠暗
-    const posterStyles = descendants(u.getByTestId("player-skeleton-poster")).map((n) => flat(n.props?.style));
-    expect(
-      posterStyles.some((s) => s.backgroundColor === "rgba(0,0,0,0.55)" || s.opacity === 0.55),
-    ).toBe(true);
   });
 });

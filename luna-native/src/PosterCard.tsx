@@ -116,7 +116,9 @@ export function PosterCard({
   }, [imgLoaded, item.poster, pulse]);
   // 默认副行（对齐参考版）：currentUpdate 按 "/" 截首段，空时回落类型拼接
   const defaultSub =
-    (item.currentUpdate || "").split("/")[0].trim() || (Array.isArray(item.genre) ? item.genre.join(" · ") : "") || item.year || "";
+    (typeof item.currentUpdate === "string" ? item.currentUpdate : "").split("/")[0].trim()
+    || (Array.isArray(item.genre) ? item.genre.filter((g: any) => typeof g === "string").join(" · ") : "")
+    || (typeof item.year === "string" ? item.year : "");
   return (
     <Pressable style={fluid ? styles.cardFluid : styles.card} onPress={onPress} accessibilityLabel={item.title}>
       <View style={fluid ? styles.posterWrapFluid : styles.posterWrap}>
@@ -148,7 +150,7 @@ export function PosterCard({
             accessibilityLabel={toggleLabel}
             onPress={() => onToggleWatchlist(item.id, item)}
           >
-            <Feather name="heart" size={16} color={isWatchlisted ? "#FF4D6D" : "#fff"} fill={isWatchlisted ? "#FF4D6D" : "none"} />
+            <Feather name="heart" size={16} color={isWatchlisted ? C.favorite : C.textOnMedia} fill={isWatchlisted ? C.favorite : "none"} />
           </Pressable>
         ) : null}
         {sourceBadge ? (
@@ -160,7 +162,7 @@ export function PosterCard({
         ) : null}
         {onPlayPress ? (
           <Pressable style={styles.playBadge} hitSlop={8} accessibilityLabel={playLabel} onPress={onPlayPress}>
-            <Feather name="play" size={14} color="#fff" fill="#fff" />
+            <Feather name="play" size={14} color={C.textOnMedia} fill={C.textOnMedia} />
           </Pressable>
         ) : null}
         {showProgress && progress > 0 ? (
@@ -210,7 +212,7 @@ const makeStyles = (C: ThemeTokens) =>
     paddingHorizontal: 7,
     paddingVertical: 2,
   },
-  sourceBadgeText: { color: "#fff", fontSize: 11 },
+  sourceBadgeText: { color: C.textOnMedia, fontSize: 11 },
   heartBtn: {
     position: "absolute",
     top: 6,

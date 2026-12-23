@@ -113,7 +113,7 @@ describe("问题1 重复卡去重合并", () => {
     await openSearch(u, "两京十五日");
     await waitFor(() => u.getByText("1 个源 · 2026"), { timeout: 4000 });
     expect(u.getAllByText("两京十五日")).toHaveLength(1);
-    u.getByText("1 个结果");
+    u.getByText("1 个结果 · 1 个源"); // 方案 A 单行头：总数·贡献源数
   });
 
   it("D2 两源+本地合并一张，徽标只数源站「2 个源」", async () => {

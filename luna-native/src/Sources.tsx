@@ -1445,7 +1445,7 @@ const makeStyles = (C: ThemeTokens) =>
   favName: { color: C.text, fontSize: 14, flex: 1 },
   favPlay: { color: C.purpleBright, fontSize: 14 },
   epgRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8 },
-  epgRowNow: { backgroundColor: "rgba(122,59,255,0.15)", borderRadius: 8, paddingHorizontal: 6 },
+  epgRowNow: { backgroundColor: C.accentTint, borderRadius: 8, paddingHorizontal: 6 },
   epgTime: { color: C.text2, fontSize: 13, width: 46 },
   epgMain: { flex: 1 },
   epgTitle: { color: C.text, fontSize: 14 },

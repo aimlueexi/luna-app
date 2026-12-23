@@ -234,8 +234,10 @@ describe("PosterCard 角标/爱心/进度条样式 token", () => {
       expect(flat(ui.getByLabelText("海报片"))).toMatchObject({ width: 112 });
       expect(flat(ui.getByText("海报片"))).toMatchObject({ fontSize: 13, color: tokens.text });
       expect(flat(ui.getByText("更新至3集"))).toMatchObject({ fontSize: 13, color: tokens.muted });
-      // 源角标：深底白字小字（两主题一致的图上语义）
-      expect(flat(ui.getByText("暴风"))).toMatchObject({ fontSize: 11, color: "#fff" });
+      // 源角标：深底白字小字（两主题一致的图上语义）；token 化后
+      // #fff→textOnMedia（#FFFFFF 等值，零像素变化）
+      expect(tokens.textOnMedia).toBe("#FFFFFF");
+      expect(flat(ui.getByText("暴风"))).toMatchObject({ fontSize: 11, color: tokens.textOnMedia });
       // 爱心按钮：32 圆钮右上角，点按回传 id
       expect(flat(ui.getByLabelText("取消追剧"))).toMatchObject({
         position: "absolute", top: 6, right: 6, width: 32, height: 32, borderRadius: 16,

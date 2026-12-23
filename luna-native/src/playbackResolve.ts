@@ -1,9 +1,11 @@
 // 播放取址规划纯函数（五问题 P2）：预算/时序单点定义，App resolver
-// 只做编排。D1：auto 当前源 600ms 对冲换源池、池启动后 2 秒硬截止
-// （最坏约 2.6 秒落三按钮）；D2：retry 池先行、当前源延长到 8 秒。
+// 只做编排。D1：auto 当前源 600ms 对冲换源池；池预算 2026-12-23
+// 主线①b 由 2 秒放宽到 8 秒（池内 search+detail 两段串行在手机代理
+// 路径下物理进不了 2 秒，2 秒误杀全池；manual 单源同理一并 8 秒）；
+// D2：retry 池先行、当前源延长到 8 秒。
 
 export const RESOLVE_HEDGE_MS = 600;
-export const RESOLVE_POOL_BUDGET_MS = 2000;
+export const RESOLVE_POOL_BUDGET_MS = 8000;
 export const RESOLVE_RETRY_BUDGET_MS = 8000;
 export const RESOLVE_KNOWN_SLOW_MS = 2000;
 
@@ -48,7 +50,7 @@ export function planResolve(opts: {
     };
   }
   // auto：已知慢/无当前源时池立即启动；否则当前源先行 600ms 对冲。
-  // 无池时当前源给满详情预算（唯一源慢于 2 秒仍能播，落失败前不误杀）
+  // 无池时当前源给满详情预算（唯一源慢仍能播，落失败前不误杀）
   if (!hasCurrent) {
     return { useCurrent: false, poolDelayMs: 0, poolBudgetMs: RESOLVE_POOL_BUDGET_MS, currentBudgetMs: 0, extendCurrent: false };
   }

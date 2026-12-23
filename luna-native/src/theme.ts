@@ -60,6 +60,21 @@ export type ThemeTokens = {
   diagSuccess: string;
   diagFail: string;
   dangerBg: string;
+  // 语义色收 token（2026-12-23 批1，等值零像素）：toast 三色压深色
+  // toast 底、心形粉恒在海报黑底钮上、菜单多彩色板（D1=A 保留原值）、
+  // 危险/强调 tint 底；两主题同值（恒定色，不随主题变）
+  toastOk: string;
+  toastErr: string;
+  toastInfo: string;
+  favorite: string;
+  menuTilePurple: string;
+  menuTileMagenta: string;
+  menuTileCyan: string;
+  menuTileDeepPurple: string;
+  menuTileSlate: string;
+  menuTileBlue: string;
+  dangerTint: string;
+  accentTint: string;
 };
 
 export const darkTokens: ThemeTokens = {
@@ -107,6 +122,18 @@ export const darkTokens: ThemeTokens = {
   diagSuccess: "#22C55E",
   diagFail: "#EF4444",
   dangerBg: "#B91C1C",
+  toastOk: "#34D399",
+  toastErr: "#F87171",
+  toastInfo: "#60A5FA",
+  favorite: "#FF4D6D",
+  menuTilePurple: "#7A3BFF",
+  menuTileMagenta: "#C63BFF",
+  menuTileCyan: "#00A3CC",
+  menuTileDeepPurple: "#5B21B6",
+  menuTileSlate: "#334155",
+  menuTileBlue: "#2563EB",
+  dangerTint: "rgba(239,68,68,0.12)",
+  accentTint: "rgba(122,59,255,0.15)",
 };
 
 export const lightTokens: ThemeTokens = {
@@ -156,6 +183,18 @@ export const lightTokens: ThemeTokens = {
   diagSuccess: "#15803D",
   diagFail: "#B91C1C",
   dangerBg: "#B91C1C",
+  toastOk: "#34D399",
+  toastErr: "#F87171",
+  toastInfo: "#60A5FA",
+  favorite: "#FF4D6D",
+  menuTilePurple: "#7A3BFF",
+  menuTileMagenta: "#C63BFF",
+  menuTileCyan: "#00A3CC",
+  menuTileDeepPurple: "#5B21B6",
+  menuTileSlate: "#334155",
+  menuTileBlue: "#2563EB",
+  dangerTint: "rgba(239,68,68,0.12)",
+  accentTint: "rgba(122,59,255,0.15)",
 };
 
 // themeMode（存 luna-theme-mode）+ 系统外观 → 实际渲染主题；系统未知时回深色

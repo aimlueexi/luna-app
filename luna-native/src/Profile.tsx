@@ -41,12 +41,12 @@ export function SubpageShell({
   return (
     <View style={styles.subpageLayer}>
       <View style={[styles.subpageHead, { paddingTop: insets.top + 8 }]}>
-        <Pressable style={styles.backBtn} onPress={() => { logFeedback(`操作 我的设置子页 返回: ${title}`); onBack(); }} accessibilityLabel={backLabel}>
+        <Pressable style={styles.backBtn} onPress={() => { logFeedback(`操作 我的设置子页 返回: ${title}`); onBack(); }} accessibilityRole="button" accessibilityLabel={backLabel}>
           <Feather name="arrow-left" size={21} color={C.text} />
         </Pressable>
         <Text style={styles.subpageTitle}>{title}</Text>
         {onAdd ? (
-          <Pressable style={styles.backBtn} onPress={() => { logFeedback(`操作 我的设置子页 添加点击: ${title} ${addLabel || ""}`.trim()); onAdd(); }} accessibilityLabel={addLabel}>
+          <Pressable style={styles.backBtn} onPress={() => { logFeedback(`操作 我的设置子页 添加点击: ${title} ${addLabel || ""}`.trim()); onAdd(); }} accessibilityRole="button" accessibilityLabel={addLabel}>
             <Feather name="plus" size={20} color={C.text2} />
           </Pressable>
         ) : (
@@ -107,7 +107,8 @@ export function RadioRow({ label, checked, onPress }: { label: string; checked: 
   );
 }
 
-const MENU_ICON_COLORS: Record<string, string> = { sliders: "#7A3BFF", star: "#C63BFF", globe: "#00A3CC", radio: "#7A3BFF", film: "#5B21B6", package: "#C63BFF", shield: "#334155", wifi: "#00A3CC", database: "#2563EB", info: "#7A3BFF", key: "#334155", unlock: "#00A3CC", "external-link": "#334155", "refresh-cw": "#00A3CC", "book-open": "#C63BFF", "help-circle": "#00A3CC" };
+// 菜单多彩色板（D1=A 保留原值入 token）：图标 -> menuTile* token 键，
+const MENU_ICON_TOKENS: Record<string, keyof ThemeTokens> = { sliders: "menuTilePurple", star: "menuTileMagenta", globe: "menuTileCyan", radio: "menuTilePurple", film: "menuTileDeepPurple", package: "menuTileMagenta", shield: "menuTileSlate", wifi: "menuTileCyan", database: "menuTileBlue", info: "menuTilePurple", key: "menuTileSlate", unlock: "menuTileCyan", "external-link": "menuTileSlate", "refresh-cw": "menuTileCyan", "book-open": "menuTileMagenta", "help-circle": "menuTileCyan" };
 
 // logPress 默认记通用点击；onPress 内已记专属日志的行（关于页三行）
 // 传 false 去重，避免一次点击落两条
@@ -116,8 +117,8 @@ function MenuRow({ icon, label, badge, onPress, logPress = true }: { icon: strin
   const styles = useMemo(() => makeStyles(C), [C]);
   return (
     <Pressable style={styles.menuRow} accessibilityLabel={label} onPress={() => { if (logPress) logFeedback(`操作 我的设置子页 打开点击: ${label}`); onPress(); }}>
-      <View style={[styles.menuIconTile, { backgroundColor: MENU_ICON_COLORS[icon] || "#7A3BFF" }]}>
-        <Feather name={icon as any} size={17} color="#fff" />
+      <View style={[styles.menuIconTile, { backgroundColor: C[MENU_ICON_TOKENS[icon] || "menuTilePurple"] }]}>
+        <Feather name={icon as any} size={17} color={C.textOnMedia} />
       </View>
       <Text style={styles.menuLabel}>{label}</Text>
       {badge ? <Text style={styles.menuBadge} numberOfLines={1}>{badge}</Text> : null}
@@ -373,10 +374,10 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
           </Pressable>
         </View>
         <View style={styles.segRow} accessibilityRole="radiogroup" accessibilityLabel={t("doubanDisplayType")}>
-          <Pressable style={[styles.segBtn, doubanDisplayType === "movie" ? styles.segBtnOn : null]} accessibilityLabel={t("catMovie")} onPress={() => { logFeedback("操作 推荐与过滤 设置 豆瓣展示类型 切换: 电影 movie"); setDoubanDisplayType("movie"); }}>
+          <Pressable style={[styles.segBtn, doubanDisplayType === "movie" ? styles.segBtnOn : null]} accessibilityRole="radio" accessibilityState={{ checked: doubanDisplayType === "movie" }} accessibilityLabel={t("catMovie")} onPress={() => { logFeedback("操作 推荐与过滤 设置 豆瓣展示类型 切换: 电影 movie"); setDoubanDisplayType("movie"); }}>
             <Text style={[styles.segBtnText, doubanDisplayType === "movie" ? styles.segBtnTextOn : null]}>{t("catMovie")}</Text>
           </Pressable>
-          <Pressable style={[styles.segBtn, doubanDisplayType === "tv" ? styles.segBtnOn : null]} accessibilityLabel={t("catTv")} onPress={() => { logFeedback("操作 推荐与过滤 设置 豆瓣展示类型 切换: 电视剧 tv"); setDoubanDisplayType("tv"); }}>
+          <Pressable style={[styles.segBtn, doubanDisplayType === "tv" ? styles.segBtnOn : null]} accessibilityRole="radio" accessibilityState={{ checked: doubanDisplayType === "tv" }} accessibilityLabel={t("catTv")} onPress={() => { logFeedback("操作 推荐与过滤 设置 豆瓣展示类型 切换: 电视剧 tv"); setDoubanDisplayType("tv"); }}>
             <Text style={[styles.segBtnText, doubanDisplayType === "tv" ? styles.segBtnTextOn : null]}>{t("catTv")}</Text>
           </Pressable>
         </View>

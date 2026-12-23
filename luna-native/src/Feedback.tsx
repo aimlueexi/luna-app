@@ -88,8 +88,8 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
   const exportingRef = useRef(false);
   // 浅色红对比度：#EF4444 对浅底仅 3.46:1、白字对它 3.76:1，均不达
   // WCAG 4.5；页内改深红（浅底 5.94:1、白字 6.47:1），深色保持亮红
-  const dangerText = ctx.resolvedTheme === "light" ? "#B91C1C" : C.red;
-  const dangerBg = "#B91C1C";
+  const dangerText = C.diagFail;
+  const dangerBg = C.dangerBg;
   const clearDisabled = exporting || logCount === 0;
 
   useEffect(() => {

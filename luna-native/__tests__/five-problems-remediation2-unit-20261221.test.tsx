@@ -132,6 +132,8 @@ const textHeight = (node: any): number => {
 };
 
 function measureFailedGeometry(u: any, width: number) {
+  // 2026-12-23 失败页 A：海报压暗+居中图标+标题+渐变重试单钮，
+  // 无提示词/无切换钮/控件全隐藏（无控制层），顶栏单返回。
   const videoS = flat(u.getByTestId("player-skeleton-video").props.style);
   const videoH = Math.max(
     num(videoS.height),
@@ -139,20 +141,14 @@ function measureFailedGeometry(u: any, width: number) {
     videoS.aspectRatio ? width / videoS.aspectRatio : 0,
   );
   const topbarH = rowHeight(u.getByTestId("player-skeleton-topbar"));
-  const controlsNode = u.getByTestId("player-skeleton-controls");
-  const controlsS = flat(controlsNode.props.style);
-  const controlsH =
-    controlsS.display === "none"
-      ? 0
-      : pad(controlsS, "Top") + pad(controlsS, "Bottom") +
-        directChildren(controlsNode).reduce((sum, c) => sum + rowHeight(c), 0);
+  const controlsNode = u.queryByTestId("player-skeleton-controls");
+  const controlsH = controlsNode ? rowHeight(controlsNode) : 0;
 
   const actionNode = u.getByTestId("player-skeleton-actions");
   const actionS = flat(actionNode.props.style);
   const absolute = actionS.position === "absolute";
   const topOffset = absolute ? num(actionS.top) : 0;
   const bottomOffset = absolute ? num(actionS.bottom) : 0;
-  // 内容区上/下预留：绝对定位看偏移+内衬，流式布局天然在两层之间
   const reserveTop = absolute ? topOffset + pad(actionS, "Top") : topbarH;
   const reserveBottom = absolute ? bottomOffset + pad(actionS, "Bottom") : controlsH;
   const available = videoH - reserveTop - reserveBottom;
@@ -162,45 +158,29 @@ function measureFailedGeometry(u: any, width: number) {
   const title = byText("无法获取播放地址");
   const desc = byText("当前源无法播放，可重试或切换到其他源。");
   const noOther = byText("没有其他可用源可切换");
-  const btnLabels = ["重试", "切换最快源", "返回"].filter(
-    (l) => u.queryByLabelText(l),
-  );
-  const btnHeights = btnLabels.map((l) => {
-    const s = flat(u.getByLabelText(l).props.style);
-    return Math.max(num(s.height), num(s.minHeight, 44)) + margin(s, "Top") + margin(s, "Bottom");
-  });
-  const actionsBox = all.find((n) =>
-    directChildren(n).some((c) => c.props?.accessibilityLabel === "重试"),
-  );
-  const actionsS = flat(actionsBox?.props?.style);
-  const actionsRow = actionsS.flexDirection === "row";
-  const actionsGap = num(actionsS.gap, num(actionsS.rowGap));
-  const actionsChildren = actionsBox ? directChildren(actionsBox).length : btnLabels.length;
-  const actionsH =
-    margin(actionsS, "Top") + margin(actionsS, "Bottom") +
-    pad(actionsS, "Top") + pad(actionsS, "Bottom") +
-    (actionsRow
-      ? Math.max(0, ...btnHeights)
-      : btnHeights.reduce((a, b) => a + b, 0) +
-        (noOther ? textHeight(noOther) : 0) +
-        actionsGap * Math.max(0, actionsChildren - 1));
+  if (desc || noOther) throw new Error("失败页 A 不得渲染提示词/无其他源文案");
+  if (u.queryByLabelText("切换最快源")) throw new Error("失败页 A 不得渲染切换最快源钮");
+  const icon = u.getByTestId("playback-failure-icon");
+  const iconS = flat(icon.props.style);
+  const retryS = flat(u.getByLabelText("重试").props.style);
   const failedWrap = all.find((n) =>
     directChildren(n).some((c) => c.props?.children === "无法获取播放地址"),
   );
   const wrapS = flat(failedWrap?.props?.style);
   const wrapGap = num(wrapS.gap, num(wrapS.rowGap));
+  const wrapChildren = failedWrap ? directChildren(failedWrap).length : 3;
+  // 真实内容高：图标 + 标题 + 重试钮 + 段间间隔（无说明/无其他源行）
   const required =
     pad(wrapS, "Top") + pad(wrapS, "Bottom") +
+    Math.max(num(iconS.height), num(iconS.minHeight)) +
     (title ? textHeight(title) : 0) +
-    (desc ? textHeight(desc) : 0) +
-    actionsH +
-    (actionsRow && noOther ? textHeight(noOther) : 0) +
-    wrapGap * 2; // 标题/说明/按钮区三段两间隔
+    Math.max(num(retryS.height), num(retryS.minHeight, 44)) +
+    wrapGap * Math.max(0, wrapChildren - 1);
   const actionBoxH = absolute ? videoH - topOffset - bottomOffset : available;
   return {
     videoH, topbarH, controlsH, reserveTop, reserveBottom,
     available, required, actionMinHeight: num(actionS.minHeight), actionBoxH,
-    btnLabels,
+    btnLabels: ["重试", "返回"].filter((l) => u.queryByLabelText(l)),
   };
 }
 
@@ -208,9 +188,9 @@ function expectFailedGeometry(u: any, width: number) {
   const g = measureFailedGeometry(u, width);
   const problems: string[] = [];
   if (g.reserveTop < g.topbarH)
-    problems.push(`内容区上预留 ${g.reserveTop} < 顶栏高 ${g.topbarH}（标题/三钮被顶栏覆盖）`);
+    problems.push(`内容区上预留 ${g.reserveTop} < 顶栏高 ${g.topbarH}（图标/标题/重试被顶栏覆盖）`);
   if (g.reserveBottom < g.controlsH)
-    problems.push(`内容区下预留 ${g.reserveBottom} < 控制层高 ${g.controlsH}（三钮被控制层覆盖）`);
+    problems.push(`内容区下预留 ${g.reserveBottom} < 控制层高 ${g.controlsH}（重试被控制层覆盖）`);
   if (g.required > g.available)
     problems.push(
       `失败内容真实高 ${g.required.toFixed(1)} > 内容区可用高 ${g.available.toFixed(1)}` +
@@ -231,32 +211,42 @@ function expectFailedGeometry(u: any, width: number) {
 }
 
 describe("UI 阻断：失败几何真实预留", () => {
-  it("390 宽失败态：内容区在顶栏与控制层之间，三钮可点不被覆盖", async () => {
+  it("390 宽失败态（失败页 A）：内容区在顶栏之下，图标/标题/重试单钮+顶栏单返回可点不被覆盖，控件全隐藏", async () => {
     const onAction = jest.fn();
     const u = await renderSkeleton("failed", { onAction });
-    expectFailedGeometry(u, 390);
-    for (const label of ["重试", "切换最快源", "返回"]) {
+    const g = expectFailedGeometry(u, 390);
+    expect(g.controlsH).toBe(0);
+    expect(u.queryByTestId("player-skeleton-controls")).toBeNull();
+    expect(u.queryByLabelText("切换最快源")).toBeNull();
+    expect(u.getAllByLabelText("重试")).toHaveLength(1);
+    expect(u.getAllByLabelText("返回")).toHaveLength(1);
+    u.getByTestId("playback-failure-icon");
+    u.getByTestId("playback-failure-retry-gradient");
+    for (const label of ["重试", "返回"]) {
       expect(u.getByLabelText(label).props.accessibilityState?.disabled).toBeFalsy();
       await fireEvent.press(u.getByLabelText(label));
     }
-    expect(onAction.mock.calls.map((c: any[]) => c[0])).toEqual(["retry", "switch", "back"]);
+    expect(onAction.mock.calls.map((c: any[]) => c[0])).toEqual(["retry", "back"]);
   });
 
-  it("390 宽无其他源：多一行提示仍不溢出，切换置灰、重试/返回可点", async () => {
+  it("390 宽无其他源（switchDisabled）：无提示行不溢出，无切换钮、重试/返回可点", async () => {
     const onAction = jest.fn();
     const u = await renderSkeleton("failed", { onAction, switchDisabled: true });
-    u.getByText("没有其他可用源可切换");
+    expect(u.queryByText("没有其他可用源可切换")).toBeNull();
     expectFailedGeometry(u, 390);
-    expect(u.getByLabelText("切换最快源").props.accessibilityState?.disabled).toBe(true);
+    expect(u.queryByLabelText("切换最快源")).toBeNull();
     await fireEvent.press(u.getByLabelText("重试"));
     await fireEvent.press(u.getByLabelText("返回"));
     expect(onAction.mock.calls.map((c: any[]) => c[0])).toEqual(["retry", "back"]);
   });
 
-  it("360 宽小屏失败态（无其他源最坏情形）：几何仍成立", async () => {
+  it("360 宽小屏失败态（无其他源）：几何仍成立，无提示/切换钮", async () => {
     setWindow(360, 740);
     const u = await renderSkeleton("failed", { switchDisabled: true });
-    u.getByText("没有其他可用源可切换");
+    expect(u.queryByText("没有其他可用源可切换")).toBeNull();
+    expect(u.queryByLabelText("切换最快源")).toBeNull();
+    expect(u.getAllByLabelText("重试")).toHaveLength(1);
+    expect(u.getAllByLabelText("返回")).toHaveLength(1);
     expectFailedGeometry(u, 360);
   });
 });
@@ -333,9 +323,9 @@ describe("Medium 相关推荐区", () => {
 
 describe("Medium 小屏控制行不溢出", () => {
   const CONTROL_LABELS = ["播放", "上一集", "下一集", "字幕", "画质", "倍速", "选集", "资源", "全屏"];
-  it("360 宽：控制行 9 钮最小宽+间距+左右衬 ≤360，元素不消失", async () => {
+  it("360 宽 loading：控制行 9 钮最小宽+间距+左右衬 ≤360，元素不消失；failed 控制行全隐藏", async () => {
     setWindow(360, 740);
-    const u = await renderSkeleton("failed");
+    const u = await renderSkeleton("loading");
     const controlsNode = u.getByTestId("player-skeleton-controls");
     const ctlS = flat(controlsNode.props.style);
     const row = descendants(controlsNode).find((n) =>
@@ -352,6 +342,10 @@ describe("Medium 小屏控制行不溢出", () => {
     }
     if (total > 360)
       throw new Error(`360 宽控制行溢出：9 钮最小宽+间距+左右衬合计 ${total} > 360`);
+    // 失败页 A：控制行全隐藏（不占宽、不留幽灵钮）
+    const fu = await renderSkeleton("failed");
+    expect(fu.queryByTestId("player-skeleton-controls")).toBeNull();
+    for (const label of CONTROL_LABELS) expect(fu.queryByLabelText(label)).toBeNull();
   });
 });
 
@@ -371,6 +365,20 @@ describe("Medium 画中画按支持显示 / 横屏缺钮", () => {
       />,
     );
     expect(u.queryByLabelText("画中画") === null).toBe(true);
+    // 失败页 A 即使设备支持画中画也全隐藏（只留顶栏返回）
+    await u.rerender(
+      <PlayerSkeletonView
+        item={skeletonItem} ep={2} status="failed" phase="fetch"
+        startedAt={Date.now()} switchDisabled={false}
+        t={(k: string) => tr("zh-CN" as any, k)}
+        tf={(k: string, v: any) => trf("zh-CN" as any, k, v)}
+        onRetry={() => {}} onSwitchFastest={() => {}} onBack={() => {}}
+        {...({ pipSupported: true } as any)}
+      />,
+    );
+    expect(u.queryByLabelText("画中画")).toBeNull();
+    expect(u.queryByLabelText("音量")).toBeNull();
+    expect(u.queryByLabelText("锁屏")).toBeNull();
 
     mockPip.supported = true;
     await u.rerender(

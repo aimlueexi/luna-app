@@ -1,6 +1,7 @@
 // QA 用例（测试先行，2026-12-18 播放骨架屏）：播放意图（继续播等）点击后
 // 1 秒内进播放器界面（骨架海报+转圈+片名），不等取址完成；取址成功进真播放；
-// 失败在骨架界面给三按钮（重试/切换最快源/返回）；换源总预算 2 秒；
+// 失败在骨架界面给三按钮（重试/切换最快源/返回）；换源池预算 8 秒
+// （2026-12-23 主线①b 由 2 秒放宽，旧 2 秒点不提前落态）；
 // loading 中返回不被拦截且迟到结果不抢页面；普通卡点按仍进详情不进播放器。
 //
 // 给 Developer 的可测契约（文案走 i18n zh-CN，testID 为新增约定）：
@@ -10,15 +11,17 @@
 // - 失败态三按钮 accessibilityLabel 分别为「重试」「切换最快源」「返回」，
 //   且转圈消失；重试/换源重新进入骨架 loading 态；
 // - 切换最快源：对其余启用源并发探活/取址，先成功者胜（慢源挂死不阻塞），
-//   全程总预算 2 秒，超时回失败三按钮，不无限转圈。
-// 性能（章程规范7）：取址用 deferred 门控手动放行，2 秒预算用假时钟推进，
+//   池预算 8 秒，超时回失败三按钮，不无限转圈；hedge 不 abort 在途、
+//   下一波排队取槽（2026-12-23 新口径）。
+// 性能（章程规范7）：取址用 deferred 门控手动放行，8 秒预算用假时钟推进，
 // 其余条件等待（waitFor），无固定真实 sleep；mock 延迟差距靠门控而非真实延时。
 //
 // 审查 3 条 Medium 探针转正式用例（2026-12-18 QA）：
 // P1 目标集不存在不得拿第 1 集（videoUrl 默认首集）冒充起播，应落失败态
 //    （首取址与换源两条路径同断言）；
-// P2 启用源 >8、快源排在 8 个挂死源之后，换源 2 秒预算内快源须被请求并起播
-//    （不得被全局请求信号量饿死在队列里）；
+// P2 启用源 >8、快源排在 8 个挂死源之后：hedge 窗口不 abort 首波、
+//    不超槽扇出；首波落定释放槽后排队快源被请求并起播（2026-12-23
+//    hedge 不 abort 新口径，旧「2 秒内饿不死」靠 abort 首波已废止）；
 // P3 换源 loading 中返回，须 abort 在途搜索请求（不只作废代次任其跑满超时）。
 //
 // UI 验收阻断 B1/B2（2026-12-18 QA 补用例，修复前应红）：
@@ -127,6 +130,8 @@ let aGate = deferred<any>();
 // 换源时 B/C 搜索模式：ok=B 立即命中、C 挂死；hang=B/C 全挂死（验 2 秒预算）；
 // short=B 命中但只有第 1 集（目标第 2 集不存在，P1 换源路径）
 let switchMode: "ok" | "hang" | "short" | "fail" = "ok";
+// P2 首波挂死源放行门（cms-slow* 共门）：落定释放槽验排队取槽
+let slowGate = deferred<any>();
 let aDetailCalls = 0;
 // 在途搜索请求记录（P2 断言快源被请求、P3 断言返回 abort 信号）
 let searchRequests: { url: string; signal: any }[] = [];
@@ -152,9 +157,10 @@ const mockFetch = jest.fn(async (url: string, init?: any) => {
     if (switchMode === "fail") return jsonRes({ list: [] });
     return hangUntilAbort(init);
   }
-  // P2：8 个挂死源占满全局请求槽，快源 B 排在其后
+  // P2：8 个挂死源占满全局请求槽，快源 B 排在其后；首波共门放行
+  // （套内前序残留占槽数浮动，共门落定保证排队 B 必取到槽）
   if (u.includes("wd=") && u.includes("cms-slow")) {
-    return hangUntilAbort(init);
+    return slowGate.promise;
   }
   if (u.includes("wd=") && u.includes("cms-b.example.com")) {
     if (switchMode === "hang") return hangUntilAbort(init);
@@ -186,6 +192,7 @@ const histItem = {
 beforeEach(async () => {
   aMode = "gate";
   aGate = deferred<any>();
+  slowGate = deferred<any>();
   switchMode = "ok";
   aDetailCalls = 0;
   searchRequests = [];
@@ -216,10 +223,16 @@ const renderHome = async (continueLabel = "继续播") => {
   await waitFor(() => utils.getByLabelText(continueLabel), { timeout: 6000 });
   return utils;
 };
-/** 点继续播并等失败三按钮（A 源须先置 fail） */
-const openFailure = async (utils: any, continueLabel = "继续播", switchLabel = "切换最快源") => {
+/** 点继续播并等失败页 A（A 源须先置 fail）：渐变重试单钮+顶栏单返回，
+ * 无切换钮（switchLabel 仅作不存在断言） */
+const openFailure = async (utils: any, continueLabel = "继续播", switchLabel = "切换最快源", retryLabel = "重试", backLabel = "返回") => {
   await fireEvent.press(utils.getByLabelText(continueLabel));
-  await waitFor(() => utils.getByLabelText(switchLabel), { timeout: 6000 });
+  await waitFor(() => utils.getByLabelText(retryLabel), { timeout: 15000 }); // 池挂死靠单腿超时落态，条件等待放宽防负载抖动
+  expect(utils.queryByLabelText(switchLabel)).toBeNull();
+  expect(utils.getAllByLabelText(retryLabel)).toHaveLength(1);
+  expect(utils.getAllByLabelText(backLabel)).toHaveLength(1);
+  utils.getByTestId("playback-failure-icon");
+  utils.getByTestId("playback-failure-retry-gradient");
 };
 
 // ---- B1/B2 样式断言 helper（取实际渲染样式，不绑 token 名/类名） ----
@@ -302,24 +315,16 @@ const compositeOver = (fg: string, bg: string): string => {
 };
 
 /**
- * 骨架按钮实际文字色对实际按钮底色的对比度。
- * 基线更新（2026-12-21 五问题 P5）：失败三按钮位于视频区 .78 黑遮罩
- * （failedMask rgba(0,0,0,0.78)，与播放器错误层同款）之上，ghost
- * 返回钮无自有底色，实际底色是遮罩合成色而非骨架根底色（浅色根
- * #F5F5F7 会误报白字 1.09）。模型按最坏情况取遮罩 over 纯白海报
- * （最亮底图）合成，不按实际深色底图放宽；遮罩若被移除则回落根
- * 底色，浅色用例重新变红守卫。门槛 ≥4.5 不变。
- * 整改第3轮 helper 修正：failedMask 不是按钮的祖先，而是
- * player-skeleton-actions（actionArea）内与 failedWrap 并列的
- * 绝对定位兄弟节点（先渲染、铺满视频区，按钮在其上绘制）；旧
- * helper 只查祖先链漏认兄弟遮罩，浅色误报 1.09。现先在同一
- * actionArea 子树内找 .78 绝对定位遮罩（排除按钮自身子树），
- * 祖先遮罩作回落；两者皆无才回落根底色（守卫不放宽）。
+ * 骨架按钮实际文字色对实际按钮底色的对比度（2026-12-23 失败页 A）。
+ * 失败态无 .78 遮罩：海报压暗单层 rgba(0,0,0,0.55)（posterShade）
+ * 之上图标/标题/顶栏返回（顶栏透明），重试钮自有紫底+渐变。
+ * 模型按最坏情况取 .55 压暗 over 纯白海报（最亮底图）合成，
+ * 不按实际深色底图放宽；压暗层若被移除则回落根底色，浅色用例
+ * 重新变红守卫。门槛 ≥4.5 不变。loading 顶栏另有 .35 底衬，
+ * 实际底更暗，.55 模型保守（不放宽）。
  */
 const buttonContrast = (utils: any, label: string): { ratio: number; fg: string; bg: string } => {
   const { node, ancestors } = skeletonButton(utils, label);
-  // 2026-12-21：loading 返回为顶栏图标钮（无文字），取图标实际 color；
-  // 有同文 Text 的按钮仍取文字色。对比度门槛不变（≥4.5）。
   let fg: string | undefined;
   try {
     fg = buttonTextStyle(node, label).color;
@@ -334,36 +339,29 @@ const buttonContrast = (utils: any, label: string): { ratio: number; fg: string;
     };
     walkIcon(node);
   }
-  const isMask = (n: any): string | undefined => {
-    const s = flatStyle(n?.props?.style);
-    const c = s.backgroundColor;
-    return typeof c === "string" && /^rgba\(/.test(c) && parseColor(c).alpha === 0.78
-      ? c
-      : undefined;
+  // 海报压暗 .55 单层（poster 子树内绝对定位节点）；.78 遮罩不得残留
+  let shade: string | undefined;
+  let has78 = false;
+  const walkShade = (n: any) => {
+    if (!n || typeof n !== "object") return;
+    const st = flatStyle(n.props?.style);
+    const c = st.backgroundColor;
+    if (typeof c === "string" && /^rgba\(/.test(c)) {
+      if (parseColor(c).alpha === 0.78) has78 = true;
+      if (!shade && parseColor(c).alpha === 0.55 && st.position === "absolute") shade = c;
+    }
+    (n.children || []).forEach(walkShade);
   };
-  // 兄弟遮罩：同一 actionArea 内绝对定位的 .78 节点（failedMask），
-  // 与按钮所在 failedWrap 并列；排除按钮自身子树防把钮底误认遮罩
-  let siblingMask: string | undefined;
-  const actionArea = ancestors.find((a) => a.props?.testID === "player-skeleton-actions");
-  if (actionArea) {
-    const walkMask = (n: any) => {
-      if (!n || typeof n !== "object" || siblingMask || n === node) return;
-      if (n !== actionArea && flatStyle(n.props?.style).position === "absolute") {
-        siblingMask = isMask(n);
-        if (siblingMask) return;
-      }
-      (n.children || []).forEach(walkMask);
-    };
-    walkMask(actionArea);
-  }
-  const mask = siblingMask ?? ancestors.map(isMask).find(Boolean);
-  const base = mask
-    ? compositeOver(mask, "#FFFFFF")
+  walkShade(utils.getByTestId("player-skeleton"));
+  expect(has78).toBe(false);
+  const base = shade
+    ? compositeOver(shade, "#FFFFFF")
     : flatStyle(utils.getByTestId("player-skeleton").props?.style).backgroundColor;
   const ownBg = flatStyle(node.props?.style).backgroundColor;
   const bg = ownBg ? compositeOver(ownBg, base) : base;
   expect(typeof fg).toBe("string");
   expect(typeof bg).toBe("string");
+  void ancestors;
   return { ratio: contrastOf(fg as string, bg), fg: fg as string, bg };
 };
 
@@ -399,7 +397,7 @@ describe("播放骨架屏（2026-12-18）", () => {
     );
   });
 
-  it("取址失败显三按钮（重试/切换最快源/返回），转圈消失不只 Toast", async () => {
+  it("取址失败显失败页 A（渐变重试单钮+顶栏单返回，无切换钮/提示词/控件），转圈消失不只 Toast", async () => {
     // 2026-12-21：auto 自动换源后当前源失败会先试换源池，池也无赢家才落失败
     aMode = "fail";
     switchMode = "fail";
@@ -407,9 +405,17 @@ describe("播放骨架屏（2026-12-18）", () => {
     await openFailure(utils);
     utils.getByTestId("player-skeleton");
     expect(utils.getAllByText("骨架测试剧").length).toBeGreaterThan(0);
-    utils.getByLabelText("重试");
-    utils.getByLabelText("切换最快源");
-    utils.getByLabelText("返回");
+    expect(utils.getAllByLabelText("重试")).toHaveLength(1);
+    expect(utils.queryByLabelText("切换最快源")).toBeNull();
+    expect(utils.getAllByLabelText("返回")).toHaveLength(1);
+    utils.getByText("无法获取播放地址");
+    utils.getByTestId("playback-failure-icon");
+    utils.getByTestId("playback-failure-retry-gradient");
+    expect(utils.queryByText(/当前源无法播放|源站响应超时|所有源均未找到|没有其他可用源/)).toBeNull();
+    expect(utils.queryByTestId("player-skeleton-controls")).toBeNull();
+    for (const label of ["播放", "字幕", "画质", "倍速", "选集", "资源", "全屏", "锁屏", "音量", "画中画"]) {
+      expect(utils.queryByLabelText(label)).toBeNull();
+    }
     expect(utils.queryByTestId("player-skeleton-spinner")).toBeNull();
     expect(utils.queryByTestId("player-video-view")).toBeNull();
   });
@@ -428,14 +434,14 @@ describe("播放骨架屏（2026-12-18）", () => {
     expect(utils.queryByTestId("player-skeleton")).toBeNull();
   });
 
-  it("切换最快源：慢源挂死不阻塞，快源先成功即起播", async () => {
-    // 先让 auto 换源池全空落失败，再放行快源验手动切换（2026-12-21 基线更新）
+  it("失败点重试池先行：慢源挂死不阻塞，快源先成功即起播（无切换钮）", async () => {
+    // 先让 auto 换源池全空落失败，再放行快源验重试池先行（D2）
     aMode = "fail";
     switchMode = "fail";
     const utils = await renderHome();
     await openFailure(utils);
     switchMode = "ok";
-    await fireEvent.press(utils.getByLabelText("切换最快源"));
+    await fireEvent.press(utils.getByLabelText("重试"));
     // C 源（排在 B 前）搜索永久挂死：能进播放器即证明并发竞速、先成功者胜
     await waitFor(() => utils.getByTestId("player-video-view"), { timeout: 6000 });
     await waitFor(
@@ -471,7 +477,7 @@ describe("播放骨架屏（2026-12-18）", () => {
     expect(mockPlayer.replace).not.toHaveBeenCalled();
   });
 
-  it("换源预算 2 秒：全源挂死满 2 秒回失败三按钮，不无限转圈（假时钟）", async () => {
+  it("换源池预算 8 秒：全源挂死满 8 秒回失败页 A，旧 2 秒点不提前落态（假时钟）", async () => {
     aMode = "fail";
     switchMode = "hang";
     const utils = await renderHome();
@@ -484,19 +490,20 @@ describe("播放骨架屏（2026-12-18）", () => {
       ] as any,
     });
     try {
-      await act(async () => { fireEvent.press(utils.getByLabelText("切换最快源")); });
+      await act(async () => { fireEvent.press(utils.getByLabelText("重试")); });
       // 换源中回骨架 loading
       utils.getByTestId("player-skeleton-spinner");
-      // 1.999 秒：预算未满，不得提前落失败
-      await act(async () => { await jest.advanceTimersByTimeAsync(1999); });
+      // 旧预算点 2 秒：不得提前落失败（慢赢家活路，主线①b）
+      await act(async () => { await jest.advanceTimersByTimeAsync(2000); });
       expect(utils.queryByTestId("player-skeleton-spinner")).toBeTruthy();
       expect(utils.queryByLabelText("切换最快源")).toBeNull();
-      // 满 2 秒：预算耗尽，回失败三按钮
-      await act(async () => { await jest.advanceTimersByTimeAsync(1); });
+      // 池预算 8 秒是上限非下限：候选两段腿超时先耗尽可提前落态，
+      // 但不得晚于 8 秒。推进满 8 秒必回失败页 A，不无限转圈。
+      await act(async () => { await jest.advanceTimersByTimeAsync(6000); });
       await act(async () => {});
-      utils.getByLabelText("重试");
-      utils.getByLabelText("切换最快源");
-      utils.getByLabelText("返回");
+      expect(utils.getAllByLabelText("重试")).toHaveLength(1);
+      expect(utils.queryByLabelText("切换最快源")).toBeNull();
+      expect(utils.getAllByLabelText("返回")).toHaveLength(1);
       expect(utils.queryByTestId("player-skeleton-spinner")).toBeNull();
     } finally {
       jest.useRealTimers();
@@ -508,7 +515,8 @@ describe("播放骨架屏（2026-12-18）", () => {
   it("P1 目标集不存在不得拿第1集冒充起播，应落失败态（首取址+换源）", async () => {
     // 历史续播目标第 2 集；A 源只有第 1 集。2026-12-21 auto 自动换源后，
     // B 源若有第 2 集会合法胜出起播，故首取址阶段 B 也只有第 1 集、C 挂死，
-    // 池满预算（D1：池启动后 2 秒、最坏约 2.6 秒）落失败态，不得冒充起播。
+    // 池满预算（2026-12-23 新口径：池启动后 8 秒、总约 8.6 秒）落失败态，
+    // 不得冒充起播。
     aMode = "short";
     switchMode = "short";
     const utils = await renderHome();
@@ -520,7 +528,7 @@ describe("播放骨架屏（2026-12-18）", () => {
     });
     try {
       await act(async () => { fireEvent.press(utils.getByLabelText("继续播")); });
-      await act(async () => { await jest.advanceTimersByTimeAsync(2600); });
+      await act(async () => { await jest.advanceTimersByTimeAsync(8700); });
       await act(async () => {});
     } finally {
       jest.useRealTimers();
@@ -529,11 +537,11 @@ describe("播放骨架屏（2026-12-18）", () => {
     expect(
       mockPlayer.replace.mock.calls.some((c: any[]) => /[ab]\.com\/1\.m3u8/.test(String(c[0]?.uri || c[0] || ""))),
     ).toBe(false);
-    utils.getByLabelText("重试");
-    utils.getByLabelText("切换最快源");
-    utils.getByLabelText("返回");
+    expect(utils.getAllByLabelText("重试")).toHaveLength(1);
+    expect(utils.queryByLabelText("切换最快源")).toBeNull();
+    expect(utils.getAllByLabelText("返回")).toHaveLength(1);
 
-    // 换源路径同口径：B 命中但也只有第 1 集、C 挂死，满 2 秒预算回失败态，
+    // 重试换源路径同口径：B 命中但也只有第 1 集、C 挂死，满 8 秒池预算回失败态，
     // 不得拿 b.com 第 1 集冒充第 2 集起播
     switchMode = "short";
     jest.useFakeTimers({
@@ -543,23 +551,23 @@ describe("播放骨架屏（2026-12-18）", () => {
       ] as any,
     });
     try {
-      await act(async () => { fireEvent.press(utils.getByLabelText("切换最快源")); });
-      await act(async () => { await jest.advanceTimersByTimeAsync(2000); });
+      await act(async () => { fireEvent.press(utils.getByLabelText("重试")); });
+      await act(async () => { await jest.advanceTimersByTimeAsync(8000); });
       await act(async () => {});
       expect(utils.queryByTestId("player-video-view")).toBeNull();
       expect(
         mockPlayer.replace.mock.calls.some((c: any[]) => String(c[0]?.uri || c[0] || "").includes("b.com/1.m3u8")),
       ).toBe(false);
-      utils.getByLabelText("重试");
-      utils.getByLabelText("切换最快源");
-      utils.getByLabelText("返回");
+      expect(utils.getAllByLabelText("重试")).toHaveLength(1);
+      expect(utils.queryByLabelText("切换最快源")).toBeNull();
+      expect(utils.getAllByLabelText("返回")).toHaveLength(1);
       expect(utils.queryByTestId("player-skeleton-spinner")).toBeNull();
     } finally {
       jest.useRealTimers();
     }
   });
 
-  it("P2 启用源>8快源排后：2秒内快源被请求并起播（假时钟）", async () => {
+  it("P2 启用源>8快源排后：hedge不abort首波，排队取槽后快源被请求并起播（假时钟）", async () => {
     aMode = "fail";
     // A（默认，失败）+ 8 个挂死源 + 快源 B 排最后，共 10 个启用源；
     // 换源池 9 个 > 全局请求并发上限 8，快源不得被饿死在队列里
@@ -578,8 +586,11 @@ describe("播放骨架屏（2026-12-18）", () => {
       ]),
     );
     const utils = await renderHome();
-    // 2026-12-21：auto 取址当前源失败即启动换源池（不再等手动切换），
-    // P2 改验 auto 池：点击后 2 秒内快源须被请求并起播，断言强度不变。
+    // 2026-12-23 新口径：hedge 不再 abort 首波换下一波（旧 P2 靠此
+    // 在 2 秒内饿不死快源），全局槽 8 不变、排队取槽。断言面改为
+    // 三面：①hedge 窗口过后首波在途未被 abort；②槽满时排队快源
+    // 不超槽扇出（零请求）；③首波一源落定释放槽后快源被请求并
+    // 起播第 2 集（排队不饿死、池预算 8 秒内）。
     const mark = searchRequests.length;
     jest.useFakeTimers({
       doNotFake: [
@@ -589,8 +600,19 @@ describe("播放骨架屏（2026-12-18）", () => {
     });
     try {
       await act(async () => { fireEvent.press(utils.getByLabelText("继续播")); });
-      // 预算 2 秒内（推进 1999ms）：快源 B 必须已被真正发出搜索请求
-      await act(async () => { await jest.advanceTimersByTimeAsync(1999); });
+      // 越过 hedge 上限 1000ms（池 600ms 启动+1100ms）：首波在途
+      // 不得被 hedge abort，排队快源 B 不得超槽扇出
+      await act(async () => { await jest.advanceTimersByTimeAsync(1700); });
+      await act(async () => {});
+      const firstWave = searchRequests.slice(mark).filter((r) => r.url.includes("cms-slow"));
+      // 首波多源在途占槽（具体数随前序残留浮动，B 零请求才是排队证据）
+      expect(new Set(firstWave.map((r) => r.url)).size).toBeGreaterThanOrEqual(5);
+      expect(firstWave.every((r) => r.signal && !r.signal.aborted)).toBe(true);
+      expect(searchRequests.slice(mark).some((r) => r.url.includes("cms-b.example.com"))).toBe(false);
+      expect(utils.queryByTestId("player-skeleton-spinner")).toBeTruthy();
+      // 首波落定（空结果）释放槽：排队快源取槽被请求并起播
+      await act(async () => { slowGate.resolve(jsonRes({ list: [] })); });
+      await act(async () => { await jest.advanceTimersByTimeAsync(50); });
       await act(async () => {});
       const issued = searchRequests.slice(mark).map((r) => r.url);
       expect(issued.some((u) => u.includes("cms-b.example.com"))).toBe(true);
@@ -601,9 +623,10 @@ describe("播放骨架屏（2026-12-18）", () => {
       ).toBe(true);
       expect(utils.queryByTestId("player-skeleton")).toBeNull();
     } finally {
-      // 清理：推进满预算触发 abort，释放 8 个挂死源占的全局槽，
+      slowGate.resolve(jsonRes({ list: [] }));
+      // 清理：推进满池预算触发 abort，释放挂死源占的全局槽，
       // 防红态泄漏污染后续用例（假定时器切回真实会丢弃未触发的预算定时器）
-      await act(async () => { await jest.advanceTimersByTimeAsync(2000); });
+      await act(async () => { await jest.advanceTimersByTimeAsync(10000); });
       jest.useRealTimers();
     }
   });
@@ -614,7 +637,7 @@ describe("播放骨架屏（2026-12-18）", () => {
     const utils = await renderHome();
     await openFailure(utils);
     const mark = searchRequests.length;
-    await fireEvent.press(utils.getByLabelText("切换最快源"));
+    await fireEvent.press(utils.getByLabelText("重试"));
     utils.getByTestId("player-skeleton-spinner");
     // B/C 两源搜索已在途（挂死）
     await waitFor(() => expect(searchRequests.length - mark).toBeGreaterThanOrEqual(2), { timeout: 6000 });
@@ -626,62 +649,46 @@ describe("播放骨架屏（2026-12-18）", () => {
     expect(inFlight.map((r) => !!r.signal?.aborted)).toEqual(inFlight.map(() => true));
   });
 
-  // ---- UI 验收阻断 B1/B2（样式断言，修复前应红） ----
+  // ---- UI 验收阻断 B1/B2（失败页 A 口径，2026-12-23） ----
 
-  // 整改第3轮（封顶轮）复核：横排 flex:1 + numberOfLines=1 仍截断
-  // "Switch to fastest source"，属真缺陷，本用例保留红、不改口径放行。
-  it("B1 英文三按钮不溢出：竖排或有界flex防溢出", async () => {
+  it("B1 英文失败页 A 不溢出：无切换长文案钮，Retry 单钮 220 有界、Back 顶栏单返回", async () => {
     aMode = "fail";
     switchMode = "fail";
     await AsyncStorage.setItem("luna-language", "en");
-    const labels = ["Retry", "Switch to fastest source", "Back"];
     const utils = await renderHome("Continue");
-    await openFailure(utils, "Continue", "Switch to fastest source");
-    // 英文文案完整渲染（不靠缩短文案躲溢出）
-    labels.forEach((label) => utils.getByText(label));
+    await openFailure(utils, "Continue", "Switch to fastest source", "Retry", "Back");
+    // 英文文案完整渲染；长文案切换钮不存在（不靠截断躲溢出）
+    utils.getByText("Retry");
+    expect(utils.queryByText("Switch to fastest source")).toBeNull();
+    expect(utils.queryByLabelText("Switch to fastest source")).toBeNull();
+    expect(utils.getAllByLabelText("Retry")).toHaveLength(1);
+    expect(utils.getAllByLabelText("Back")).toHaveLength(1);
 
-    const btns = labels.map((label) => skeletonButton(utils, label));
-    // 三钮最近共同祖先 = 按钮容器（容忍每钮外包一层 View 的改法）
-    let container: any = null;
-    for (let i = btns[0].ancestors.length - 1; i >= 0 && !container; i--) {
-      const cand = btns[0].ancestors[i];
-      if (btns.every((b) => b.ancestors.includes(cand))) container = cand;
-    }
-    expect(container).not.toBeNull();
-    const cStyle = flatStyle(container.props?.style);
-    const btnStyles = btns.map((b) => flatStyle(b.node.props?.style));
-    const textStyles = btns.map((b, i) => buttonTextStyle(b.node, labels[i]));
-
-    const isRow = cStyle.flexDirection === "row" || cStyle.flexDirection === "row-reverse";
-    // 横排防溢出三件套：容器有界（否则收缩/换行无界可依）+
-    // (换行 或 每钮可收缩) + 文字不强制单行截断
-    const bounded =
-      cStyle.width === "100%" || cStyle.maxWidth === "100%" || cStyle.alignSelf === "stretch";
-    const wraps = cStyle.flexWrap === "wrap" || cStyle.flexWrap === "wrap-reverse";
-    const shrinkable = btnStyles.every(
-      (s) => (typeof s.flexShrink === "number" && s.flexShrink >= 1) ||
-        (typeof s.flex === "number" && s.flex >= 1),
-    );
-    const textWrappable = textStyles.every((s) => s.numberOfLines !== 1);
-    const antiOverflow = !isRow || (bounded && (wraps || shrinkable) && textWrappable);
-
-    if (!antiOverflow) {
-      throw new Error(
-        `B1 英文三按钮横排溢出未防：container=${JSON.stringify(cStyle)} ` +
-          `buttons=${JSON.stringify(btnStyles)} texts=${JSON.stringify(textStyles)}；` +
-          `须竖排，或横排容器有界(width/maxWidth:100%或alignSelf:stretch)+` +
-          `flexWrap:wrap/每钮flexShrink>=1+文字非单行截断`,
-      );
-    }
+    const { node: retry, ancestors } = skeletonButton(utils, "Retry");
+    const retryS = flatStyle(retry.props?.style);
+    // 单钮定宽 220 + maxWidth 100% 有界：360 小屏内容宽 328 内不溢出
+    expect(retryS.width).toBe(220);
+    expect(retryS.maxWidth).toBe("100%");
+    expect(retryS.width).toBeLessThanOrEqual(360 - 32);
+    expect(retryS.minHeight).toBe(48);
+    // 失败内容容器有界（width 100% + maxWidth 420）且竖排居中
+    const wrap = ancestors[ancestors.length - 1];
+    const wrapS = flatStyle(wrap?.props?.style);
+    expect(wrapS.width).toBe("100%");
+    expect(wrapS.maxWidth).toBe(420);
+    expect(wrapS.flexDirection ?? "column").toBe("column");
+    // Retry 文字样式在位（单行但钮宽足够容纳英文短文案）
+    const textS = buttonTextStyle(retry, "Retry");
+    expect(typeof textS.fontSize).toBe("number");
   });
 
-  it("B2 深色三按钮文字对比度≥4.5", async () => {
+  it("B2 深色失败页 A 文字/图标对比度≥4.5（重试/顶栏返回，.55 压暗最坏底）", async () => {
     aMode = "fail";
     switchMode = "fail";
     await AsyncStorage.setItem("luna-theme-mode", "dark");
     const utils = await renderHome();
     await openFailure(utils);
-    const results = ["重试", "切换最快源", "返回"].map((label) => ({
+    const results = ["重试", "返回"].map((label) => ({
       label,
       ...buttonContrast(utils, label),
     }));
@@ -693,13 +700,13 @@ describe("播放骨架屏（2026-12-18）", () => {
     }
   });
 
-  it("B2 浅色三按钮文字对比度≥4.5（防深色修复硬编码改坏浅色）", async () => {
+  it("B2 浅色失败页 A 文字/图标对比度≥4.5（防深色修复硬编码改坏浅色）", async () => {
     aMode = "fail";
     switchMode = "fail";
     await AsyncStorage.setItem("luna-theme-mode", "light");
     const utils = await renderHome();
     await openFailure(utils);
-    const results = ["重试", "切换最快源", "返回"].map((label) => ({
+    const results = ["重试", "返回"].map((label) => ({
       label,
       ...buttonContrast(utils, label),
     }));
@@ -712,7 +719,7 @@ describe("播放骨架屏（2026-12-18）", () => {
   });
 
   it("B2 深色loading顶栏返回图标对比度≥4.5（2026-12-21 骨架统一播放器界面，图标钮无文字）", async () => {
-    // aMode 默认 gate：骨架 loading 态，返回钮与失败三按钮同色系
+    // aMode 默认 gate：骨架 loading 态，返回钮与失败页 A 同色系
     await AsyncStorage.setItem("luna-theme-mode", "dark");
     const utils = await renderHome();
     await fireEvent.press(utils.getByLabelText("继续播"));

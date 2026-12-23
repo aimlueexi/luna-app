@@ -9,7 +9,8 @@
 //    +继续查找、loading 结束；迟到结果不回写。默认封顶 12000ms。
 // ③ 去重：历史点按+提交、填充+提交同词每源只查 1 次且结果不被清；
 //    全失败后提交=重试开新轮；继续查找只查 unchecked+熔断源。
-// ④ 不支持标定：纯文本「暂不支持搜索」首轮标定、第二轮跳过+计数行；
+// ④ 不支持标定：纯文本「暂不支持搜索」首轮标定、第二轮跳过零请求
+//    且不显提示行（2026-12-23 方案 A，内部计数查日志见 search-head）；
 //    data 层合成 {msg,list:[]}；分类/详情/豆瓣正常 JSON 回归不受影响。
 // ⑤ 纯健康序+并发 6：健康序前 6 先启动，慢默认源不占首槽，在途 ≤6；
 //    先回先显+进度「已查 N/M」。
@@ -327,7 +328,7 @@ describe("方案A：提交去重", () => {
 });
 
 describe("方案A：不支持搜索标定", () => {
-  it("B8 纯文本「暂不支持搜索」首轮标定，第二轮跳过+计数行", async () => {
+  it("B8 纯文本「暂不支持搜索」首轮标定，第二轮跳过零请求无提示行", async () => {
     await seed([src(1), src(2, { isDefault: true })]);
     rule = (u) => {
       if (!u.includes("wd=")) return defaultRule(u);
@@ -347,7 +348,7 @@ describe("方案A：不支持搜索标定", () => {
     expect(s1AfterRound1).toBeGreaterThanOrEqual(1);
     await fireEvent.changeText(input, "标定片二");
     await waitFor(() => u.getByText("标定片二"), { timeout: 4000 });
-    await waitFor(() => u.getByText("已跳过 1 个不支持搜索的源"), { timeout: 4000 });
+    expect(u.queryByText(/已跳过/)).toBeNull();
     expect(wdCountFrom(1)).toBe(s1AfterRound1); // 第二轮零请求
   });
 
