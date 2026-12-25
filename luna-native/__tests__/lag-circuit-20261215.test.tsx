@@ -170,11 +170,11 @@ describe("B方案：熔断跳过/半开探活", () => {
 });
 
 describe("B方案：搜索参数/继续查找", () => {
-  it("C4a 参数默认值：单请求8秒、搜索封顶12秒、豆瓣8秒、分类8秒", () => {
+  it("C4a 参数默认值：单请求8秒、搜索封顶12秒、豆瓣4秒、分类8秒", () => {
     expect(TIMEOUT_SEARCH).toBe(8000);
     const app = appHooks();
     expect(app.__getSearchDeadlineMsForTest?.()).toBe(12000);
-    expect(app.__getDoubanDeadlineMsForTest?.()).toBe(8000);
+    expect(app.__getDoubanDeadlineMsForTest?.()).toBe(4000);
     expect(app.__getCategoryDeadlineMsForTest?.()).toBe(8000);
   });
 

@@ -468,7 +468,7 @@ describe("首页操作日志", () => {
     failFlags.latest = true; failFlags.douban = true;
     await seedApp({});
     const ui = await renderApp();
-    await waitFor(() => ui.getAllByText("加载失败，点击重试").length >= 1, { timeout: 8000 });
+    await waitFor(() => expect(ui.getAllByText("加载失败，点击重试").length).toBeGreaterThanOrEqual(2), { timeout: 8000 });
     failFlags.latest = false; failFlags.douban = false;
     await clearLogs();
     for (const btn of ui.getAllByText("加载失败，点击重试")) {

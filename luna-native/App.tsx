@@ -160,7 +160,9 @@ export const __setSearchDebounceMsForTest = (ms: number) => {
 // 搜索封顶（方案 A，Lu 确认）：12 秒含防抖、从接受查询起算；
 // 独立落态定时器保证封顶必落态，不依赖 fetch 响应 abort
 let searchDeadlineMs = 12000;
-let doubanDeadlineMs = 8000;
+// 豆瓣点卡封顶（四问题批④）：包含候选等待 8→4 秒，独立落态定时器
+// 保证封顶必落态，不依赖在途请求响应 abort；迟到结果丢弃
+let doubanDeadlineMs = 4000;
 let categoryDeadlineMs = 8000;
 let detailDeadlineMs = 8000;
 export const __setSearchDeadlineMsForTest = (ms: number | null) => { searchDeadlineMs = ms ?? 12000; };
@@ -170,7 +172,14 @@ export const __setSearchDeadlineMsForTest = (ms: number | null) => { searchDeadl
 const SEARCH_PER_SOURCE_MS = 6000;
 const SEARCH_MIN_EFFECTIVE_MS = 4000;
 const SEARCH_CONCURRENCY = 6;
-export const __setDoubanDeadlineMsForTest = (ms: number | null) => { doubanDeadlineMs = ms ?? 8000; };
+// 豆瓣点卡单源固定预算（四问题批③）：每任务固定 3000 不按封顶剩余
+// 切分；effective=min(3000,remain)，remain<2000 不启动进 unchecked，
+// list 腿 listCap=clamp(effective-1000,1500,2000)：回落名义预算
+// （3000 账面扣排队）恒 ≥1000，墙钟保底 ≥1000 仅 effective≥2500
+// 成立，effective∈[2000,2500) 墙钟回落 ∈[500,1000) 为接受边缘
+const DOUBAN_PER_SOURCE_MS = 3000;
+const DOUBAN_MIN_EFFECTIVE_MS = 2000;
+export const __setDoubanDeadlineMsForTest = (ms: number | null) => { doubanDeadlineMs = ms ?? 4000; };
 export const __setCategoryDeadlineMsForTest = (ms: number | null) => { categoryDeadlineMs = ms ?? 8000; };
 export const __setDetailDeadlineMsForTest = (ms: number | null) => { detailDeadlineMs = ms ?? 8000; };
 export const __getSearchDeadlineMsForTest = () => searchDeadlineMs;
@@ -216,13 +225,52 @@ function normalizeTitle(s: string): string {
 function dedupeTitleKey(s: string): string {
   return String(s || "").toLowerCase().replace(/[\s·・:：\-—_.,，。!！?？'"“”‘’()（）[\]【】]/g, "");
 }
+// 剥季数后缀（四问题批②）：只剥尾部「第X季/Season N/S02/S2」
+// （含括号/方括号包裹、重复尾缀循环剥、尾分隔符清理），
+// 供点卡原名+剥后名双查与匹配层同步。
+// S 形态须与前文有空格或紧贴中文结尾，防误剥英文标题尾字母数字；
+// 剥后为空/<2 字/不变返回原名（不双查），误剥靠原名同查兜底。
+export function stripSeasonSuffix(title: string): string {
+  const original = String(title || "");
+  const t = original.trim();
+  if (!t) return original;
+  const seasonCore = "(?:第[0-9一二三四五六七八九十百]+季|season\\s*\\d{1,2}|s0?\\d{1,2})";
+  const stripOnce = (cur: string): string => {
+    let stripped = cur
+      .replace(new RegExp(`\\s*(?:（\\s*${seasonCore}\\s*）|\\(\\s*${seasonCore}\\s*\\)|【\\s*${seasonCore}\\s*】|\\[\\s*${seasonCore}\\s*\\])\\s*$`, "i"), "")
+      .replace(/\s*第[0-9一二三四五六七八九十百]+季\s*$/, "")
+      .replace(/\s*season\s*\d{1,2}\s*$/i, "");
+    if (stripped === cur) {
+      const m = /[Ss]0?\d{1,2}\s*$/.exec(cur);
+      if (m && m.index > 0) {
+        const before = cur[m.index - 1];
+        if (/\s/.test(before) || /[\u4e00-\u9fff]/.test(before)) {
+          stripped = cur.slice(0, m.index);
+        }
+      }
+    }
+    if (stripped === cur) return cur;
+    // 剥后尾部分隔符残留清理，查询词不带尾随分隔符
+    return stripped.trim().replace(/[\s\-—:：·・|/]+$/, "").trim();
+  };
+  // 重复尾缀循环剥至稳定；每轮剥后为空/<2 字即停在上一轮
+  let current = t;
+  for (;;) {
+    const next = stripOnce(current);
+    if (next === current || next.length < 2) break;
+    current = next;
+  }
+  return current === t ? original : current;
+}
 function doubanMatchTier(name: string, title: string): number {
   const n = String(name || "").trim();
   const t = String(title || "").trim();
   if (!n || !t) return -1;
   if (n === t) return 0;
-  const nn = normalizeTitle(n);
-  const nt = normalizeTitle(t);
+  // tier 恒以原标题判定；双方先剥季数后缀再规范化，使 S02 形态
+  // 与无后缀/第X季收录同为 tier1（不改 normalizeTitle 本体防外溢）
+  const nn = normalizeTitle(stripSeasonSuffix(n));
+  const nt = normalizeTitle(stripSeasonSuffix(t));
   if (!nn || !nt) return -1;
   if (nn === nt) return 1;
   if (nn.includes(nt)) return 2;
@@ -691,91 +739,227 @@ function AppContent() {
         const poolKey = pool.map((x) => x.api).sort().join("|");
         doubanOpeningRef.current = true;
         setDoubanOpening(true);
-        (async () => {
-          // 并发 4 先到先得：精确/规范化精确命中立即直达详情，不等慢源；
-          // 包含候选收集后按源优先级+标题长度差排序（年份不一致排除），全部查完才用。
-          // 单源超时 8 秒 ac=list 小响应；代次被导航作废后迟到结果全部丢弃。
-          const settled: PromiseSettledResult<any[]>[] = [];
-          const pendingFails: string[] = [];
-          let roundOk = 0;
-          const contains: Array<{ hit: any; src: VideoSource; srcIdx: number; lenDiff: number }> = [];
-          let done = false;
-          let cursor = 0;
+        (() => {
+          // 双查任务队列（四问题批②③）：任务=(源,查询词)，按
+          // (srcIdx,查询序) 交错——健康序靠前源的原名+剥后名先查；
+          // 无后缀退化单查。并发 4 不加压代理；精确/tier1 立即进
+          // 详情，包含候选等全部落定或 4 秒封顶取最优（srcIdx→
+          // 查询序→lenDiff，年份不一致排除），无命中落搜索复用。
+          const strippedTitle = stripSeasonSuffix(item.title);
+          const queries = strippedTitle !== item.title ? [item.title, strippedTitle] : [item.title];
+          type DoubanTask = { src: VideoSource; srcIdx: number; query: string; queryIdx: number };
+          const tasks: DoubanTask[] = [];
+          ordered.forEach((src, srcIdx) => {
+            queries.forEach((query, queryIdx) => {
+              tasks.push({ src, srcIdx, query, queryIdx });
+            });
+          });
+          const concurrency = Math.min(4, tasks.length);
+          // 启动门下限随封顶等比缩小（同搜索批手法）：生产封顶
+          // 4000 时 remain<2000 不启动；测试注入小封顶时不整轮零启动
+          const minEffectiveMs = Math.min(DOUBAN_MIN_EFFECTIVE_MS, Math.ceil(doubanDeadlineMs / 2));
           const deadline = Date.now() + doubanDeadlineMs;
           const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-          const deadlineTimer = ctrl ? setTimeout(() => ctrl.abort(), doubanDeadlineMs) : null;
+          // 每源证据（worker 只记证据不落账）：健康账终局合并唯一
+          // 落账点 finalizeHealth，优先级 success>unsupported>fail；
+          // settled 按源合并双查并集去重
+          type SrcState = {
+            anySuccess: boolean; successMs?: number;
+            anyUnsupported: boolean; anyFail: boolean; anySettled: boolean;
+            taskStates: Array<"pending" | "settled" | "gateSkipped">;
+          };
+          const srcStates: SrcState[] = ordered.map(() => ({
+            anySuccess: false, anyUnsupported: false, anyFail: false,
+            anySettled: false, taskStates: queries.map(() => "pending" as const),
+          }));
+          const settledBySrc = new Map<number, { items: Array<{ item: any; queryIdx: number; seq: number }>; keys: Set<string>; reason?: any }>();
+          let settledSeq = 0;
+          const contains: Array<{ hit: any; src: VideoSource; srcIdx: number; queryIdx: number; lenDiff: number }> = [];
+          const containsKeys = new Map<string, number>();
+          let done = false;
+          let landed = false;
+          let cursor = 0;
+          let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
           const finish = () => {
             if (!isCurrent()) return;
             doubanOpeningRef.current = false;
             setDoubanOpening(false);
           };
+          // 健康账唯一落账点（幂等、作废轮零落账）：success 恒落 ok
+          // 并清 unsupported 标；unsupported/fail 须同源全部任务已
+          // 落定或启动门跳过才落，证据不全（在途/未拉取）不落账；
+          // fail 另须本轮有源成功（全败不批量熔断），unsupported 不受此限
+          let healthFinalized = false;
+          const finalizeHealth = () => {
+            if (healthFinalized || !isCurrent()) return;
+            healthFinalized = true;
+            const roundOk = srcStates.filter((x) => x.anySuccess).length;
+            ordered.forEach((src, i) => {
+              const st = srcStates[i];
+              if (st.anySuccess) { recordHealthOk(src.api, st.successMs ?? 0); return; }
+              if (st.taskStates.some((x) => x === "pending")) return;
+              if (st.anyUnsupported) { recordHealthFail(src.api, true); return; }
+              if (st.anyFail && roundOk > 0) recordHealthFail(src.api);
+            });
+          };
+          const buildSettled = (): PromiseSettledResult<any[]>[] =>
+            [...settledBySrc.entries()]
+              .sort((a, b) => a[0] - b[0])
+              .map(([, entry]) => entry.items.length > 0 || entry.reason === undefined
+                ? {
+                    status: "fulfilled" as const,
+                    value: [...entry.items]
+                      .sort((a, b) => a.queryIdx - b.queryIdx || a.seq - b.seq)
+                      .map((x) => x.item),
+                  }
+                : { status: "rejected" as const, reason: entry.reason });
+          // 独立落态（四问题批④）：封顶定时器与 worker 全部落定竞速，
+          // 先到者落态；封顶到即 abort 在途并按已收集快照落态，迟到
+          // 结果以 landed 标志丢弃、不回写已发布 settled/健康账
+          const land = (byDeadline: boolean) => {
+            if (landed || done) return;
+            landed = true;
+            if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+            if (byDeadline) ctrl?.abort();
+            finalizeHealth();
+            if (!isCurrent()) return;
+            finish();
+            if (contains.length > 0) {
+              contains.sort((a, b) => a.srcIdx - b.srcIdx || a.queryIdx - b.queryIdx || a.lenDiff - b.lenDiff);
+              const { hit, src } = contains[0];
+              openCmsDetail(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""));
+              return;
+            }
+            const uncheckedOrdered = ordered.filter((_, i) => !srcStates[i].anySettled);
+            const uncheckedSources = [...uncheckedOrdered, ...skippedCircuit]
+              .filter((x, i, arr) => arr.findIndex((y) => y.api === x.api) === i);
+            preloadedSearchRef.current = {
+              query: item.title,
+              settled: buildSettled(),
+              at: Date.now(),
+              poolKey,
+              unchecked: uncheckedOrdered.length + skipped.length,
+              uncheckedSources,
+            };
+            setSearchQuery(item.title);
+            setSearchAutoFocus(false);
+            setShowSearch(true);
+          };
+          deadlineTimer = setTimeout(() => land(true), doubanDeadlineMs);
           const worker = async () => {
-            while (cursor < ordered.length && !done && isCurrent()) {
-              if (Date.now() >= deadline) return;
-              const srcIdx = cursor++;
-              const src = ordered[srcIdx];
+            while (cursor < tasks.length && !done && !landed && isCurrent()) {
+              const task = tasks[cursor++];
+              const { src, srcIdx, query, queryIdx } = task;
+              const state = srcStates[srcIdx];
+              // 全并行交错：同源原名/剥后名可并行在途，不等同源
+              // 任务落定；不支持搜索不跳过同源剩余任务
+              const remain = deadline - Date.now();
+              const effective = Math.min(DOUBAN_PER_SOURCE_MS, remain);
+              // 启动门：剩余不足保底不启动（不发注定超时的请求），
+              // 该源无任一任务落定时计 unchecked 落部分态可续查
+              if (effective < minEffectiveMs) {
+                state.taskStates[queryIdx] = "gateSkipped";
+                continue;
+              }
+              const listCap = Math.min(2000, Math.max(1500, effective - 1000));
               const t0 = Date.now();
               let queueWaitMs = 0;
+              let d: any;
               try {
-                const d = await searchCmsByTitle(src.api, item.title, Math.min(TIMEOUT_SEARCH, Math.max(1, deadline - Date.now())), ctrl?.signal, "interactive", true, (ms) => { queueWaitMs += ms; });
-                if (String(d?.msg || "").includes("不支持搜索")) { recordHealthFail(src.api, true); continue; }
-                recordHealthOk(src.api, Math.max(0, Date.now() - t0 - queueWaitMs));
-                roundOk += 1;
-                if (!isCurrent() || done) return;
-                const list = sanitizeCmsList(d?.list);
-                settled.push({
-                  status: "fulfilled",
-                  value: list.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")),
-                });
-                let best: any = null;
-                let bestTier = 99;
-                for (const v of list) {
-                  const tier = doubanMatchTier(String(v?.vod_name || ""), item.title);
-                  if (tier >= 0 && tier <= 1 && tier < bestTier) {
-                    best = v;
-                    bestTier = tier;
-                  } else if (tier === 2) {
-                    const itemYear = String((item as any).year || "").trim();
-                    const vodYear = String(v?.vod_year || "").trim();
-                    if (itemYear && vodYear && itemYear !== vodYear) continue;
-                    contains.push({
-                      hit: v,
-                      src,
-                      srcIdx,
-                      lenDiff: Math.abs(normalizeTitle(String(v?.vod_name || "")).length - normalizeTitle(item.title).length),
-                    });
+                // 单源固定 3000 不切分，墙钟由封顶 abort 兜底；
+                // 原名任务回落照常，剥后任务空 list 不回落防双倍
+                d = await searchCmsByTitle(src.api, query, DOUBAN_PER_SOURCE_MS, ctrl?.signal, "interactive", queryIdx === 0, (ms) => { queueWaitMs += ms; }, { listCapMs: listCap, rememberedHedgeMs: 1500 });
+              } catch (e: any) {
+                if (landed || done || ctrl?.signal.aborted) return;
+                // 单源自身超时（外层未 abort）与普通失败同记证据；
+                // 代理网络错不记 fail 证据（终局不落账）
+                state.anySettled = true;
+                state.taskStates[queryIdx] = "settled";
+                if (!isProxyNetworkError(e)) state.anyFail = true;
+                if (isCurrent() && !settledBySrc.has(srcIdx)) {
+                  settledBySrc.set(srcIdx, { items: [], keys: new Set(), reason: e });
+                }
+                continue;
+              }
+              if (landed || done) return;
+              state.anySettled = true;
+              state.taskStates[queryIdx] = "settled";
+              if (String(d?.msg || "").includes("不支持搜索")) {
+                state.anyUnsupported = true;
+                if (isCurrent() && !settledBySrc.has(srcIdx)) {
+                  settledBySrc.set(srcIdx, { items: [], keys: new Set(), reason: new Error("不支持搜索") });
+                }
+                continue;
+              }
+              if (!state.anySuccess) {
+                state.anySuccess = true;
+                state.successMs = Math.max(0, Date.now() - t0 - queueWaitMs);
+              }
+              if (!isCurrent()) continue;
+              const list = sanitizeCmsList(d?.list);
+              let entry = settledBySrc.get(srcIdx);
+              if (!entry) {
+                entry = { items: [], keys: new Set() };
+                settledBySrc.set(srcIdx, entry);
+              }
+              entry.reason = undefined;
+              for (const v of list) {
+                const mapped = mapCmsVod(v, src.name, src.api, src.detailUrl || "");
+                const cmsId = String(mapped.cmsId || "");
+                const key = cmsId && cmsId !== "0" && cmsId !== "undefined"
+                  ? `id:${cmsId}`
+                  : `t:${mapped.title}|${mapped.year}`;
+                if (!entry.keys.has(key)) {
+                  entry.keys.add(key);
+                  entry.items.push({ item: mapped, queryIdx, seq: settledSeq++ });
+                }
+              }
+              let best: any = null;
+              let bestTier = 99;
+              for (const v of list) {
+                const tier = doubanMatchTier(String(v?.vod_name || ""), item.title);
+                if (tier >= 0 && tier <= 1 && tier < bestTier) {
+                  best = v;
+                  bestTier = tier;
+                } else if (tier === 2) {
+                  const itemYear = String((item as any).year || "").trim();
+                  const vodYear = String(v?.vod_year || "").trim();
+                  if (itemYear && vodYear && itemYear !== vodYear) continue;
+                  const cand = {
+                    hit: v,
+                    src,
+                    srcIdx,
+                    queryIdx,
+                    lenDiff: Math.abs(
+                      normalizeTitle(stripSeasonSuffix(String(v?.vod_name || ""))).length -
+                      normalizeTitle(stripSeasonSuffix(item.title)).length,
+                    ),
+                  };
+                  const cKey = `${srcIdx}|${String(v?.vod_id ?? "")}|${String(v?.vod_name || "")}`;
+                  const prevIdx = containsKeys.get(cKey);
+                  if (prevIdx === undefined) {
+                    containsKeys.set(cKey, contains.length);
+                    contains.push(cand);
+                  } else if (contains[prevIdx].queryIdx > queryIdx) {
+                    contains[prevIdx] = cand;
                   }
                 }
-                if (best && !done && isCurrent()) {
-                  done = true;
-                  ctrl?.abort();
-                  finish();
-                  openCmsDetail(mapCmsVod(best, src.name, src.api, src.detailUrl || ""));
-                  return;
-                }
-              } catch (e: any) {
-                if (ctrl?.signal.aborted || e?.name === "AbortError") return;
-                if (!isProxyNetworkError(e)) pendingFails.push(src.api);
-                if (isCurrent() && !done) settled.push({ status: "rejected", reason: e });
+              }
+              if (best && !done && !landed && isCurrent()) {
+                done = true;
+                landed = true;
+                if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+                ctrl?.abort();
+                finalizeHealth();
+                finish();
+                openCmsDetail(mapCmsVod(best, src.name, src.api, src.detailUrl || ""));
+                return;
               }
             }
           };
-          await Promise.all(Array.from({ length: Math.min(4, ordered.length) }, () => worker()));
-          // 全轮无一成功多为代理/网络故障，不批量熔断；有成功才落失败账
-          if (roundOk > 0) pendingFails.forEach((api) => recordHealthFail(api));
-          if (deadlineTimer) clearTimeout(deadlineTimer);
-          if (done || !isCurrent()) return;
-          finish();
-          if (contains.length > 0) {
-            contains.sort((a, b) => a.srcIdx - b.srcIdx || a.lenDiff - b.lenDiff);
-            const { hit, src } = contains[0];
-            openCmsDetail(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""));
-            return;
-          }
-          preloadedSearchRef.current = { query: item.title, settled, at: Date.now(), poolKey, unchecked: Math.max(0, ordered.length - settled.length) + skipped.length, uncheckedSources: skippedCircuit };
-          setSearchQuery(item.title);
-          setSearchAutoFocus(false);
-          setShowSearch(true);
+          void Promise.all(Array.from({ length: concurrency }, () => worker()))
+            .then(() => land(false))
+            .catch(() => land(false));
         })();
         return;
       }
@@ -2001,26 +2185,66 @@ function AppContent() {
     }
     let cancelled = false;
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    let routeInfo: { route: "direct" | "proxy"; ms: number } | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let wakeRetry: (() => void) | null = null;
+    // 自动重试间隔 500ms 可取消：切标签/关推荐/卸载清理时唤醒等待
+    // 并以 cancelled 作废，旧重试不发、迟到结果不写状态
+    const waitRetry = () => new Promise<void>((resolve) => {
+      wakeRetry = resolve;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        wakeRetry = null;
+        resolve();
+      }, 500);
+    });
     logFeedback(`操作 首页 豆瓣 加载开始: 标签=${doubanTag} 类型=${doubanDisplayType}`);
     setDoubanState("loading");
-    fetchDouban(doubanEndpoint, doubanDisplayType, doubanTag, ctrl?.signal, (info) => { routeInfo = info; })
-      .then((items) => {
+    // attempt 上限 2（首载+自动重试 1 次，局部计数禁 nonce 自环）：
+    // 首败（抛错/0 条）保持 loading 不闪失败行，间隔后同参重试；
+    // 二败才落失败行+手动重试。手动重试/切标签各开新一轮仍 ≤2。
+    void (async () => {
+      for (let attempt = 1; attempt <= 2; attempt++) {
         if (cancelled) return;
-        setDoubanItems(items);
-        const routeText = routeInfo ? ` 路由=${routeInfo.route === "direct" ? "直连" : "代理"} 耗时=${routeInfo.ms}ms` : "";
-        logFeedback(items.length > 0 ? `操作 首页 豆瓣 加载完成成功: ${items.length}条 标签=${doubanTag}${routeText}` : `操作 首页 豆瓣 加载失败: 0条 标签=${doubanTag}${routeText}`);
-        setDoubanState(items.length > 0 ? "ok" : "fail");
-      })
-      .catch(() => {
-        if (!cancelled) {
+        let routeInfo: { route: "direct" | "proxy"; ms: number } | null = null;
+        let items: VideoItem[];
+        try {
+          items = await fetchDouban(doubanEndpoint, doubanDisplayType, doubanTag, ctrl?.signal, (info) => { routeInfo = info; });
+        } catch {
+          if (cancelled || ctrl?.signal.aborted) return;
+          if (attempt < 2) {
+            logFeedback(`操作 首页 豆瓣 加载失败自动重试: 标签=${doubanTag} 第${attempt}次失败`);
+            await waitRetry();
+            continue;
+          }
           logFeedback(`操作 首页 豆瓣 加载失败: 标签=${doubanTag}`);
           setDoubanItems([]);
           setDoubanState("fail");
+          return;
         }
-      });
+        if (cancelled || ctrl?.signal.aborted) return;
+        const route = routeInfo as { route: "direct" | "proxy"; ms: number } | null;
+        const routeText = route ? ` 路由=${route.route === "direct" ? "直连" : "代理"} 耗时=${route.ms}ms` : "";
+        if (items.length > 0) {
+          setDoubanItems(items);
+          logFeedback(`操作 首页 豆瓣 加载完成成功: ${items.length}条 标签=${doubanTag}${routeText} 第${attempt}次`);
+          setDoubanState("ok");
+          return;
+        }
+        if (attempt < 2) {
+          logFeedback(`操作 首页 豆瓣 加载失败自动重试: 标签=${doubanTag} 第${attempt}次失败 0条${routeText}`);
+          await waitRetry();
+          continue;
+        }
+        setDoubanItems(items);
+        logFeedback(`操作 首页 豆瓣 加载失败: 0条 标签=${doubanTag}${routeText}`);
+        setDoubanState("fail");
+        return;
+      }
+    })();
     return () => {
       cancelled = true;
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      if (wakeRetry) { const wake = wakeRetry; wakeRetry = null; wake(); }
       ctrl?.abort();
     };
   }, [ready, recommendOn, doubanEndpoint, doubanDisplayType, doubanTag, doubanRetryNonce]);

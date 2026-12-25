@@ -1,0 +1,1478 @@
+// QA 基线（2026-12-25，豆瓣四问题整批，变更单 CR-20261225-douban-four，
+// 架构师定案）。只 QA 改用例，开发只改业务代码。断言即验收标准：
+// ① 豆瓣加载自动重试：attempt 上限 2、首败（抛错/0条）保持 loading
+//    不闪失败行、间隔 500ms、二败才落失败行、手动重试开新一轮仍 ≤2、
+//    切标签/卸载（abort）不重试、禁 nonce 自环（计数封顶）。
+// ② 剥季数双查：stripSeasonSuffix 具名导出（第X季中文数字/括号/
+//    Season N/S02/S2，只剥尾部；剥后空/<2/不变返回原名不双查）；
+//    tier 恒以原标题判定（剥后名命中无后缀条目=tier1 立即进详情；
+//    错季条目同 tier1 为已知取舍，显式钉预期）；原名任务恒在查
+//    （英文尾数字误剥靠双查兜底）；剥后任务 allowFallback=false。
+// ③ 预算保底：单源固定 3000 不切分、listCap=clamp(eff-1000,1500,2000)
+//    （eff=3000 时 list 腿 2000、回落腿保底 ≥1000）、启动门 remain<2000
+//    不启动计 unchecked（继续查找只查未查源）、任务队列按
+//    (srcIdx,查询序) 交错、健康账每源每轮至多一次、settled 双查
+//    并集按 id 去重落搜索复用不重查。
+// ④ 封顶 4000+独立落态：默认 4000（null 复位 4000）；包含候选 4 秒
+//    封顶采用、请求不响应 abort 也落态、迟到结果丢弃不抢页。
+// 性能/CI 稳定（章程用例规范7条）：deferred gate 逐个放行、假时钟
+// 推进预算/封顶、条件等待；无固定真实 sleep（仅 waitFor 超时上限与
+// 健康落盘防抖的条件等待），mock 延迟不作排序依据（健康种子定序）。
+// 健康账隔离：点卡类用例让最新上映失败（不记健康 ok），防污染断言。
+// §14 审查整改裁定（2026-12-25）追加口径：全并行交错（排队剥后不
+// 等同源原名）、不支持不跳过同源剩余任务、健康账终局合并唯一落账
+// （success>unsupported>fail>不落账；证据不全/作废轮不落账；成功
+// 清 unsupported 标）、listCap 边缘回落墙钟 [500,1000) 接受、strip
+// 分隔符清理/循环剥/SEASON 大写/方括号。旧 H4「剥后不发」预期作废，
+// 改 U4 新口径。U1/Q1/F1 对整改前代码为红（修前失败证据）。
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
+import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import App, { __setSearchDebounceMsForTest } from "../App";
+import { setProxyBases } from "../src/data";
+import { unwrapProxyUrl } from "./mock-fetch";
+
+jest.mock("@react-native-async-storage/async-storage", () =>
+  require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
+);
+
+const res = (body: any, status = 200) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  json: async () => body,
+  text: async () => JSON.stringify(body),
+});
+let vodSeq = 1000;
+const vod = (name: string, extra: any = {}) => ({
+  vod_id: extra.vod_id ?? ++vodSeq, vod_name: name, vod_pic: "",
+  type_name: "电视剧", vod_year: 2024, vod_hits: 10,
+  vod_play_url: "第1集$https://a.com/1.m3u8", ...extra,
+});
+/** 相关但标题不匹配条目（演员命中保相关性、不触发回落、tier=-1） */
+const related = (wd: string) => vod(`无关条目${++vodSeq}`, { vod_actor: wd });
+const api = (n: number) => `https://s${n}.example.com/api`;
+const src = (n: number, extra: any = {}) => ({ id: `s${n}`, name: `源${n}`, api: api(n), enabled: true, ...extra });
+const fastHealth = (ns: number[]) =>
+  Object.fromEntries(ns.map((n) => [api(n), { fails: 0, lastMs: n * 100, lastOkAt: Date.now() }]));
+
+type Entry = { u: string; at: number; abortAt?: number };
+let requested: Entry[] = [];
+let rule: (u: string, init?: any) => any = () => res({ list: [], class: [] });
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: any) => void;
+  const promise = new Promise<T>((r, j) => { resolve = r; reject = j; });
+  return { promise, resolve, reject };
+}
+type Gate = ReturnType<typeof deferred<any>> & { key: string; done: boolean };
+const gates: Gate[] = [];
+const gate = (key: string) => {
+  const g = deferred<any>() as Gate;
+  g.key = key;
+  g.done = false;
+  gates.push(g);
+  return g.promise;
+};
+const resolveGate = (g: Gate, v: any) => { if (!g.done) { g.done = true; g.resolve(v); } };
+const hangRejecters: Array<(e: any) => void> = [];
+const hangUntilAbort = (init?: any) =>
+  new Promise((_resolve, reject) => {
+    hangRejecters.push(reject); // afterEach 统一拒绝，防挂死请求占全局槽污染下一例
+    const sig = init?.signal;
+    if (!sig) return;
+    if (sig.aborted) return reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+    sig.addEventListener?.("abort", () =>
+      reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+  });
+
+const mockFetch = jest.fn(async (url: string, init?: any) => {
+  const u = unwrapProxyUrl(url);
+  const entry: Entry = { u, at: Date.now() };
+  requested.push(entry);
+  const sig = init?.signal;
+  if (sig) {
+    if (sig.aborted) entry.abortAt = Date.now();
+    else sig.addEventListener?.("abort", () => { entry.abortAt = Date.now(); });
+  }
+  return rule(u, init);
+});
+
+async function seed(sources: any[], extra: Record<string, any> = {}) {
+  // 健康精确断言隔离：前例 App 实例卸载后异步完成的落账会以 500ms
+  // 防抖 persist 写旧健康快照（实测 H3 偶发被前例 ok 账覆盖），
+  // 种健康账前先排空该窗口再写种子，防跨例污染
+  const healthExtra = extra["luna-source-health"];
+  if (healthExtra && Object.values(healthExtra).some((v: any) => v?.lastFailAt)) {
+    await new Promise((r) => setTimeout(r, 550));
+  }
+  await AsyncStorage.clear();
+  await AsyncStorage.setItem("luna-language", "zh-CN");
+  await AsyncStorage.setItem("luna-disclaimer-accepted", "1");
+  await AsyncStorage.setItem("luna-video-sources", JSON.stringify(sources));
+  for (const [k, v] of Object.entries(extra)) {
+    await AsyncStorage.setItem(k, typeof v === "string" ? v : JSON.stringify(v));
+  }
+}
+const doubanReqs = () => requested.filter((e) => e.u.includes("search_subjects"));
+const doubanTagOf = (u: string) => decodeURIComponent(/tag=([^&]+)/.exec(u)?.[1] || "");
+const wdEntries = () => requested.filter((e) => e.u.includes("wd="));
+const wdOf = (u: string) => decodeURIComponent(/wd=([^&]+)/.exec(u)?.[1] || "");
+const wdSourceOf = (u: string) => Number(/s(\d+)\.example/.exec(u)?.[1]);
+const wdList = () => wdEntries().map((e) => `${wdSourceOf(e.u)}:${wdOf(e.u)}`);
+const healthOf = async (a: string) => {
+  const raw = await AsyncStorage.getItem("luna-source-health");
+  return raw ? JSON.parse(raw)[a] : undefined;
+};
+/** §14 健康精确种子：fails=1/lastFailAt 固定，落账与否逐字段可判 */
+const healthSeed = (ns: number[], fails = 1) => {
+  const lastFailAt = Date.now() - 60000;
+  const entry = (n: number) => ({
+    fails, lastMs: n * 100, lastFailAt, lastOkAt: lastFailAt - 1000, unsupportedSearch: false,
+  });
+  return {
+    seed: Object.fromEntries(ns.map((n) => [api(n), entry(n)])),
+    entry, lastFailAt,
+  };
+};
+/** 按 (源,wd) 找未放行 gate（并行实锤：同源两 wd gate 并存） */
+const gateFor = (n: number, wd: string) =>
+  gates.find((g) => !g.done && wdSourceOf(g.key) === n && wdOf(g.key) === wd);
+const appHooks = () => require("../App") as any;
+const FAIL_ROW = "加载失败，点击重试";
+
+/** CMS 非 wd 请求：详情 ids 回一条；最新上映按 latestOk 成/败 */
+const cmsBase = (latestOk: boolean) => (u: string) => {
+  if (u.includes("ids=")) return res({ list: [vod("详情条目")] });
+  if (!latestOk) throw new TypeError("Network request failed");
+  return res({ list: [vod("首页最新片")], class: [] });
+};
+const subjects = (title: string, year = 2024) =>
+  res({ subjects: [{ id: "d1", title, cover: "", url: "https://movie.douban.com/subject/1", year }] });
+
+/** 渲染首页并等豆瓣卡上屏（wd 规则由调用方在 rule 里接管） */
+async function renderHome(title: string) {
+  const u = await render(<App />);
+  await waitFor(() => u.getByText(title), { timeout: 6000 });
+  return u;
+}
+const useFake = () =>
+  jest.useFakeTimers({
+    doNotFake: [
+      "requestAnimationFrame", "cancelAnimationFrame", "setImmediate",
+      "clearImmediate", "queueMicrotask", "nextTick", "performance", "hrtime",
+    ] as any,
+  });
+const advance = async (ms: number) => {
+  await act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+  await act(async () => {});
+};
+const actFire = async (fn: () => any) => { await act(async () => { await fn(); }); };
+/** 逐轮放行全部 gate（相关条目），直到落搜索页 */
+async function drainToSearch(u: any, title: string) {
+  for (let i = 0; i < 16; i++) {
+    if (u.queryByDisplayValue(title)) return;
+    const pending = gates.filter((g) => !g.done);
+    if (pending.length === 0) { await act(async () => {}); continue; }
+    await act(async () => {
+      pending.forEach((g) => resolveGate(g, res({ list: [related(wdOf(g.key) || title)] })));
+    });
+  }
+  await waitFor(() => u.getByDisplayValue(title), { timeout: 4000 });
+}
+
+beforeEach(() => {
+  __setSearchDebounceMsForTest(0);
+  requested = [];
+  gates.length = 0;
+  rule = (u) => (u.includes("search_subjects") ? res({ subjects: [] }) : cmsBase(true)(u));
+  setProxyBases("", "");
+  (globalThis as any).fetch = mockFetch;
+  mockFetch.mockClear();
+});
+afterEach(async () => {
+  // 先切默认规则再排空：放行 gate 后 worker 会启动后续任务，
+  // 新请求须立即落定，防挂死占全局槽污染下一例（跨例槽泄漏实测）
+  rule = (u) => (u.includes("search_subjects") ? res({ subjects: [] }) : cmsBase(true)(u));
+  for (let i = 0; i < 8; i++) {
+    gates.forEach((g) => resolveGate(g, res({ list: [] })));
+    hangRejecters.splice(0).forEach((r) => r(Object.assign(new Error("aborted"), { name: "AbortError" })));
+    await act(async () => {});
+    if (gates.every((g) => g.done) && hangRejecters.length === 0) break;
+  }
+  jest.useRealTimers();
+  __setSearchDebounceMsForTest(500);
+  appHooks().__setDoubanDeadlineMsForTest?.(null);
+  setProxyBases("", "");
+  await act(async () => { cleanup(); });
+});
+
+// ================= ① 豆瓣加载自动重试 =================
+describe("① 豆瓣加载自动重试（上限2/500ms/首败不闪失败行）", () => {
+  it("D1 首败抛错：保持 loading 无失败行，500ms 后自动重试成功上屏，计数=2", async () => {
+    await seed([src(1)]);
+    let calls = 0;
+    rule = (u) => {
+      if (u.includes("search_subjects")) {
+        calls += 1;
+        return calls === 1 ? gate(u) : subjects("重试成功片");
+      }
+      return cmsBase(true)(u);
+    };
+    const u = await render(<App />);
+    await waitFor(() => expect(doubanReqs()).toHaveLength(1), { timeout: 6000 });
+    useFake();
+    await act(async () => { resolveGate(gates[0], res({}, 503)); });
+    // 首败后：无失败行闪现、未到 500ms 不重试
+    expect(u.queryByText(FAIL_ROW)).toBeNull();
+    await advance(499);
+    expect(doubanReqs()).toHaveLength(1);
+    expect(u.queryByText(FAIL_ROW)).toBeNull();
+    await advance(1);
+    expect(doubanReqs()).toHaveLength(2);
+    await act(async () => {});
+    expect(u.queryByText("重试成功片")).toBeTruthy();
+    expect(u.queryByText(FAIL_ROW)).toBeNull();
+  });
+
+  it("D2 首败 0 条：自动重试成功上屏，计数=2", async () => {
+    await seed([src(1)]);
+    let calls = 0;
+    rule = (u) => {
+      if (u.includes("search_subjects")) {
+        calls += 1;
+        return calls === 1 ? gate(u) : subjects("零条重试片");
+      }
+      return cmsBase(true)(u);
+    };
+    const u = await render(<App />);
+    await waitFor(() => expect(doubanReqs()).toHaveLength(1), { timeout: 6000 });
+    useFake();
+    await act(async () => { resolveGate(gates[0], res({ subjects: [] })); });
+    await advance(499);
+    expect(doubanReqs()).toHaveLength(1);
+    expect(u.queryByText(FAIL_ROW)).toBeNull();
+    await advance(1);
+    expect(doubanReqs()).toHaveLength(2);
+    await act(async () => {});
+    expect(u.queryByText("零条重试片")).toBeTruthy();
+  });
+
+  it("D3 两败才落失败行且计数封顶2（禁 nonce 自环）；手动重试开新一轮仍 ≤2 并成功", async () => {
+    await seed([src(1)]);
+    let calls = 0;
+    rule = (u) => {
+      if (u.includes("search_subjects")) {
+        calls += 1;
+        return calls === 1 ? gate(u) : calls <= 3 ? res({}, 503) : subjects("手动重试片");
+      }
+      return cmsBase(true)(u);
+    };
+    const u = await render(<App />);
+    await waitFor(() => expect(doubanReqs()).toHaveLength(1), { timeout: 6000 });
+    useFake();
+    await act(async () => { resolveGate(gates[0], res({}, 503)); });
+    await advance(500);
+    expect(doubanReqs()).toHaveLength(2);
+    await act(async () => {});
+    expect(u.queryByText(FAIL_ROW)).toBeTruthy(); // 二败才出现
+    await advance(10000);
+    expect(doubanReqs()).toHaveLength(2); // 不自环
+    await actFire(() => fireEvent.press(u.getByText(FAIL_ROW)));
+    await act(async () => {});
+    expect(doubanReqs()).toHaveLength(3); // 手动重试新一轮首发
+    expect(u.queryByText(FAIL_ROW)).toBeNull(); // 新一轮首败不闪失败行
+    await advance(500);
+    expect(doubanReqs()).toHaveLength(4);
+    await act(async () => {});
+    expect(u.queryByText("手动重试片")).toBeTruthy();
+  });
+
+  it("D4 首载成功零重试：计数=1，推进 5 秒不增发", async () => {
+    await seed([src(1)]);
+    rule = (u) => (u.includes("search_subjects") ? subjects("首载成功片") : cmsBase(true)(u));
+    const u = await renderHome("首载成功片");
+    useFake();
+    await advance(5000);
+    expect(doubanReqs()).toHaveLength(1);
+    expect(u.queryByText("首载成功片")).toBeTruthy();
+  });
+
+  it("D5 冷门标签两败 0 条：计数封顶=2 落失败行，不循环", async () => {
+    await seed([src(1)]);
+    let calls = 0;
+    rule = (u) => {
+      if (u.includes("search_subjects")) {
+        calls += 1;
+        return calls === 1 ? gate(u) : res({ subjects: [] });
+      }
+      return cmsBase(true)(u);
+    };
+    const u = await render(<App />);
+    await waitFor(() => expect(doubanReqs()).toHaveLength(1), { timeout: 6000 });
+    useFake();
+    await act(async () => { resolveGate(gates[0], res({ subjects: [] })); });
+    await advance(500);
+    expect(doubanReqs()).toHaveLength(2);
+    await act(async () => {});
+    expect(u.queryByText(FAIL_ROW)).toBeTruthy();
+    await advance(10000);
+    expect(doubanReqs()).toHaveLength(2);
+  });
+
+  it("D6 重试等待期切标签：旧标签重试不发、迟到不写，新标签正常加载", async () => {
+    await seed([src(1)]);
+    const calls: Record<string, number> = {};
+    rule = (u) => {
+      if (u.includes("search_subjects")) {
+        const tag = doubanTagOf(u);
+        calls[tag] = (calls[tag] || 0) + 1;
+        if (tag === "最新") return res({}, 503);
+        return subjects("热门标签片");
+      }
+      return cmsBase(true)(u);
+    };
+    const u = await renderHome("热门标签片");
+    useFake();
+    await actFire(() => fireEvent.press(u.getByText("最新")));
+    await act(async () => {});
+    expect(calls["最新"]).toBe(1);
+    expect(u.queryByText(FAIL_ROW)).toBeNull(); // 首败保持 loading
+    await advance(250); // 重试等待期中途切回热门
+    await actFire(() => fireEvent.press(u.getByText("热门")));
+    await act(async () => {});
+    await advance(2000);
+    expect(calls["最新"]).toBe(1); // 旧重试被作废
+    expect(calls["热门"]).toBe(2);
+    expect(u.queryByText("热门标签片")).toBeTruthy();
+    expect(u.queryByText(FAIL_ROW)).toBeNull();
+  });
+
+  it("D7a 重试等待期卸载：旧重试不发、不写状态", async () => {
+    await seed([src(1)]);
+    let calls = 0;
+    rule = (u) => {
+      if (u.includes("search_subjects")) {
+        calls += 1;
+        return calls === 1 ? res({}, 503) : subjects("不应出现片");
+      }
+      return cmsBase(true)(u);
+    };
+    const u = await render(<App />);
+    await waitFor(() => expect(doubanReqs()).toHaveLength(1), { timeout: 6000 });
+    useFake();
+    await advance(250);
+    expect(u.queryByText(FAIL_ROW)).toBeNull();
+    await act(async () => { u.unmount(); });
+    await advance(5000);
+    expect(doubanReqs()).toHaveLength(1);
+  });
+
+  it("D7b 重试等待期关推荐：旧重试不发、失败行不现；重开推荐新一轮正常加载", async () => {
+    await seed([src(1)]);
+    let calls = 0;
+    rule = (u) => {
+      if (u.includes("search_subjects")) {
+        calls += 1;
+        return calls === 1 ? res({}, 503) : subjects("重开推荐片");
+      }
+      return cmsBase(true)(u);
+    };
+    const u = await render(<App />);
+    await waitFor(() => expect(doubanReqs()).toHaveLength(1), { timeout: 6000 });
+    useFake();
+    await advance(250); // 重试等待期中途（500ms 未到）
+    expect(u.queryByText(FAIL_ROW)).toBeNull();
+    // 整 App 导航关推荐：我的 → 推荐与过滤 → 启用豆瓣热门推荐
+    await actFire(() => fireEvent.press(u.getByLabelText("我的")));
+    await actFire(() => fireEvent.press(u.getByText("推荐与过滤")));
+    await actFire(() => fireEvent.press(u.getAllByLabelText("启用豆瓣热门推荐")[0]));
+    await advance(5000); // 旧重试窗口早过
+    expect(doubanReqs()).toHaveLength(1); // 旧重试被作废，未发
+    expect(u.queryByText(FAIL_ROW)).toBeNull();
+    // 重开推荐：新一轮正常加载上屏
+    await actFire(() => fireEvent.press(u.getAllByLabelText("启用豆瓣热门推荐")[0]));
+    await act(async () => {});
+    expect(doubanReqs()).toHaveLength(2);
+    await actFire(() => fireEvent.press(u.getByLabelText("首页")));
+    await act(async () => {});
+    expect(u.queryByText("重开推荐片")).toBeTruthy();
+    expect(u.queryByText(FAIL_ROW)).toBeNull();
+  });
+});
+
+// ================= ② stripSeasonSuffix 纯函数 =================
+describe("② stripSeasonSuffix 剥季数后缀（只剥尾部/守卫）", () => {
+  const strip = () => appHooks().stripSeasonSuffix;
+  const cases: Array<[string, string]> = [
+    ["家族计划 第二季", "家族计划"],
+    ["家族计划第2季", "家族计划"],
+    ["某某传 第十二季", "某某传"],
+    ["某某传（第二季）", "某某传"],
+    ["Family Plan Season 2", "Family Plan"],
+    ["Family Plan Season2", "Family Plan"],
+    ["家族计划 S02", "家族计划"],
+    ["家族计划S2", "家族计划"],
+    ["Family Plan S02", "Family Plan"],
+    ["某某传", "某某传"], // 无后缀不变
+    ["第二季", "第二季"], // 剥后为空→原名
+    ["某 第二季", "某 第二季"], // 剥后 <2 字→原名
+    ["A Season 2", "A Season 2"], // 剥后 <2 字→原名
+    ["某某传 第二季 外传", "某某传 第二季 外传"], // 只剥尾部
+    ["某某传S", "某某传S"], // 无数字不剥
+    // §14.4 必覆盖：分隔符残留清理（剥后 wd 干净）
+    ["某某传 - 第二季", "某某传"],
+    ["某某传—第二季", "某某传"],
+    ["某某传：第二季", "某某传"],
+    ["某某传:第二季", "某某传"],
+    ["某某传·第二季", "某某传"],
+    ["某某传・第二季", "某某传"],
+    ["某某传|第二季", "某某传"],
+    ["某某传/第二季", "某某传"],
+    // §14.4 必覆盖：重复尾缀循环剥至稳定（每轮 <2 字守卫，剥不动停）
+    ["某某传 第二季 第二季", "某某传"],
+    ["某某传 第二季 S02", "某某传"],
+    ["某 第二季 第二季", "某 第二季"], // 再剥剩 <2 字，停在上一轮
+    // §14.4 必覆盖：SEASON 全大写 / 方括号包裹 / 百位中文数字
+    ["Family Plan SEASON 2", "Family Plan"],
+    ["某某传【第二季】", "某某传"],
+    ["某某传[第二季]", "某某传"],
+    ["某某传 第一百季", "某某传"],
+    // §14.4 明确不覆盖：钉死退化单查（返回原名，不算缺陷）
+    ["某某传 第２季", "某某传 第２季"], // 全角数字
+    ["某某传 S02E01", "某某传 S02E01"], // 集数尾缀
+    ["第二季 某某传", "第二季 某某传"], // 季数前缀
+    ["某某传 第二季（上）", "某某传 第二季（上）"],
+    ["某某传 第二季 上", "某某传 第二季 上"],
+    ["某某传 第二季！", "某某传 第二季！"], // 尾随标点
+    ["某某传 第 2 季", "某某传 第 2 季"], // 字间空格
+    ["某某传 第两季", "某某传 第两季"],
+    ["某某传 第零季", "某某传 第零季"],
+    ["FamilyPlanS2", "FamilyPlanS2"], // 英文紧贴防型号误剥
+    ["Model S02", "Model"], // 纯英文尾数字型号名误剥已知，原名同查兜底（T7）
+  ];
+  it("S0 stripSeasonSuffix 具名导出为函数", () => {
+    expect(typeof strip()).toBe("function");
+  });
+  cases.forEach(([input, expected]) => {
+    it(`S 剥后缀「${input}」→「${expected}」`, () => {
+      expect(typeof strip()).toBe("function");
+      expect(strip()(input)).toBe(expected);
+    });
+  });
+});
+
+// ================= ② 双查集成 =================
+describe("② 点卡双查（原名+剥后名/tier 原标题判定）", () => {
+  it("T1 原名查空、剥后名命中无后缀条目 tier1 进详情；双 wd 都发", async () => {
+    await seed([src(1)]);
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("wd=")) {
+        return wdOf(u) === "家族计划"
+          ? res({ list: [vod("家族计划")] })
+          : res({ list: [related(wdOf(u))] });
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    await fireEvent.press(u.getByLabelText("家族计划 第二季"));
+    await waitFor(() => u.getByText("立即播放"), { timeout: 3000 });
+    expect(wdList()).toContain("1:家族计划 第二季");
+    expect(wdList()).toContain("1:家族计划");
+    expect(u.getAllByText("家族计划").length).toBeGreaterThan(0);
+  });
+
+  it("T2 错季显式预期：剥后名查回第一季同 tier1 进详情（已知取舍钉死）", async () => {
+    await seed([src(1)]);
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("wd=")) {
+        return wdOf(u) === "家族计划"
+          ? res({ list: [vod("家族计划第一季")] })
+          : res({ list: [related(wdOf(u))] });
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    await fireEvent.press(u.getByLabelText("家族计划 第二季"));
+    await waitFor(() => u.getByText("立即播放"), { timeout: 3000 });
+    expect(u.getAllByText("家族计划第一季").length).toBeGreaterThan(0);
+  });
+
+  it("T3 S02 形态匹配层同步：原名查回「第二季」条目 tier1 进详情", async () => {
+    await seed([src(1)]);
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 S02");
+      if (u.includes("wd=")) {
+        return wdOf(u) === "家族计划 S02"
+          ? res({ list: [vod("家族计划第二季")] })
+          : res({ list: [related(wdOf(u))] });
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 S02");
+    await fireEvent.press(u.getByLabelText("家族计划 S02"));
+    await waitFor(() => u.getByText("立即播放"), { timeout: 3000 });
+    expect(wdList()).toContain("1:家族计划");
+  });
+
+  it("T4 原名 tier0 精确命中不等待剥后任务（剥后 gate 挂死也进详情）", async () => {
+    await seed([src(1)]);
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("wd=")) {
+        return wdOf(u) === "家族计划" ? gate(u) : res({ list: [vod("家族计划 第二季")] });
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    await fireEvent.press(u.getByLabelText("家族计划 第二季"));
+    await waitFor(() => u.getByText("立即播放"), { timeout: 3000 });
+    expect(u.queryByTestId("douban-open-loading")).toBeNull();
+  });
+
+  it("T5 无后缀标题退化单查：每源只发原名 1 次", async () => {
+    await seed([src(1), src(2)], { "luna-source-health": fastHealth([1, 2]) });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("某某传");
+      if (u.includes("wd=")) return res({ list: [related(wdOf(u))] });
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("某某传");
+    await fireEvent.press(u.getByLabelText("某某传"));
+    await waitFor(() => u.getByDisplayValue("某某传"), { timeout: 6000 });
+    expect(wdList().sort()).toEqual(["1:某某传", "2:某某传"]);
+  });
+
+  it("T6 剥后 <2 字不双查：只发原名", async () => {
+    await seed([src(1)]);
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("某 第二季");
+      if (u.includes("wd=")) return res({ list: [related(wdOf(u))] });
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("某 第二季");
+    await fireEvent.press(u.getByLabelText("某 第二季"));
+    await waitFor(() => u.getByDisplayValue("某 第二季"), { timeout: 6000 });
+    expect(wdList()).toEqual(["1:某 第二季"]);
+  });
+
+  it("T7 英文尾数字误剥兜底：原名任务仍在查且 tier0 命中进详情", async () => {
+    await seed([src(1)]);
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("Model S02");
+      if (u.includes("wd=")) {
+        return wdOf(u) === "Model S02"
+          ? res({ list: [vod("Model S02")] })
+          : res({ list: [related(wdOf(u))] });
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("Model S02");
+    await fireEvent.press(u.getByLabelText("Model S02"));
+    await waitFor(() => u.getByText("立即播放"), { timeout: 3000 });
+    expect(wdList()).toContain("1:Model S02");
+    expect(wdList()).toContain("1:Model");
+  });
+
+  it("T8 剥后任务 allowFallback=false：空 list 不发 videolist；原名任务回落照常", async () => {
+    await seed([src(1)]);
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("wd=")) return res({ list: [] });
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    await fireEvent.press(u.getByLabelText("家族计划 第二季"));
+    await waitFor(() => u.getByDisplayValue("家族计划 第二季"), { timeout: 6000 });
+    const videolistWd = wdEntries().filter((e) => e.u.includes("ac=videolist")).map((e) => wdOf(e.u));
+    expect(videolistWd).toEqual(["家族计划 第二季"]);
+    expect(wdList()).toContain("1:家族计划");
+  });
+
+  it("T9 任务队列交错：首批 4 任务序=源1原/源1剥/源2原/源2剥，并发不超 4", async () => {
+    await seed([src(1), src(2), src(3), src(4)], { "luna-source-health": fastHealth([1, 2, 3, 4]) });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("wd=")) return gate(u);
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    await fireEvent.press(u.getByLabelText("家族计划 第二季"));
+    await waitFor(() => expect(wdEntries().length).toBe(4), { timeout: 6000 });
+    await act(async () => {});
+    expect(wdEntries()).toHaveLength(4);
+    expect(wdList()).toEqual(["1:家族计划 第二季", "1:家族计划", "2:家族计划 第二季", "2:家族计划"]);
+    expect(u.queryByTestId("douban-open-loading")).toBeTruthy();
+  });
+});
+
+// ================= ③ 预算保底/启动门/记账 =================
+describe("③ 单源预算保底与启动门", () => {
+  it("B1 单源固定3000+listCap2000：list 腿 1999ms 不 abort、2000ms abort 落态", async () => {
+    await seed([src(1)]);
+    rule = (u, init) => {
+      if (u.includes("search_subjects")) return subjects("预算保底片");
+      if (u.includes("wd=")) return hangUntilAbort(init);
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("预算保底片");
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText("预算保底片")));
+    await act(async () => {});
+    expect(wdEntries()).toHaveLength(1);
+    const entry = wdEntries()[0];
+    await advance(1999);
+    expect(entry.abortAt).toBeUndefined();
+    await advance(1);
+    expect(entry.abortAt).toBeDefined();
+    expect(entry.abortAt! - entry.at).toBe(2000);
+    await act(async () => {});
+    expect(u.queryByDisplayValue("预算保底片")).toBeTruthy();
+  });
+
+  it("B2 list 占满近 listCap 回落：回落腿预算 ≥1000ms（不被 60% 切分饿死）", async () => {
+    await seed([src(1)]);
+    rule = (u, init) => {
+      if (u.includes("search_subjects")) return subjects("回落保底片");
+      if (u.includes("ac=videolist") && u.includes("wd=")) return hangUntilAbort(init);
+      if (u.includes("wd=")) return gate(u);
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("回落保底片");
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText("回落保底片")));
+    await act(async () => {});
+    await advance(1900);
+    await act(async () => { resolveGate(gates[0], res({ list: [] })); });
+    await act(async () => {});
+    const fallback = wdEntries().find((e) => e.u.includes("ac=videolist"));
+    expect(fallback).toBeTruthy();
+    await advance(999);
+    expect(fallback!.abortAt).toBeUndefined();
+    await advance(301);
+    expect(fallback!.abortAt).toBeDefined();
+    expect(fallback!.abortAt! - fallback!.at).toBeGreaterThanOrEqual(1000);
+    expect(fallback!.abortAt! - fallback!.at).toBeLessThanOrEqual(1300);
+  });
+
+  it("B3 启动门：remain<2000 后排源不启动计 unchecked 落部分态，继续查找只查未查源", async () => {
+    await seed([src(1), src(2), src(3), src(4), src(5), src(6)], {
+      "luna-source-health": fastHealth([1, 2, 3, 4, 5, 6]),
+    });
+    let phase = 1;
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("启动门片");
+      if (u.includes("wd=")) return phase === 1 ? gate(u) : res({ list: [related(wdOf(u))] });
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("启动门片");
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText("启动门片")));
+    await act(async () => {});
+    expect(wdEntries()).toHaveLength(4); // 并发 4
+    await advance(2100); // remain=1900<2000
+    await act(async () => {
+      gates.forEach((g) => resolveGate(g, res({ list: [related("启动门片")] })));
+    });
+    await act(async () => {});
+    // 源5/6 不启动（零请求），落搜索部分态+继续查找
+    expect(new Set(wdEntries().map((e) => wdSourceOf(e.u)))).toEqual(new Set([1, 2, 3, 4]));
+    expect(u.queryByDisplayValue("启动门片")).toBeTruthy();
+    expect(u.queryByText(/部分源未查完/)).toBeTruthy();
+    expect(u.queryByText("继续查找")).toBeTruthy();
+    // 继续查找只查 unchecked 的源5/6
+    phase = 2;
+    const before = wdEntries().length;
+    jest.useRealTimers();
+    await fireEvent.press(u.getByText("继续查找"));
+    await waitFor(() => expect(wdEntries().length).toBeGreaterThan(before), { timeout: 6000 });
+    await waitFor(() => expect(u.queryByText(/部分源未查完/)).toBeNull(), { timeout: 6000 });
+    const continued = wdEntries().slice(before).map((e) => wdSourceOf(e.u));
+    expect(new Set(continued)).toEqual(new Set([5, 6]));
+  });
+});
+
+describe("③ 健康账每源一次/settled 合并", () => {
+  it("H1 双查一成一败：终局只记 ok，fails 恰清零/unsupportedSearch 恰假/lastFailAt 不变", async () => {
+    const hs = healthSeed([1]);
+    await seed([src(1)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("wd=")) {
+        return wdOf(u) === "家族计划" ? res({ list: [related("家族计划")] }) : res({}, 500);
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText("家族计划 第二季")));
+    await act(async () => {});
+    expect(u.queryByDisplayValue("家族计划 第二季")).toBeTruthy(); // 终局已落搜索
+    expect(wdList()).toContain("1:家族计划");
+    await advance(600); // 健康落盘防抖 500ms 窗口过后读账
+    const h = await healthOf(api(1));
+    expect(h.fails).toBe(0);
+    expect(h.unsupportedSearch).toBe(false);
+    expect(h.lastFailAt).toBe(hs.lastFailAt);
+  });
+
+  it("H2 双查双败且他源成功：该源 fails 恰 +1（不双记），他源恰清零", async () => {
+    const hs = healthSeed([1, 2]);
+    await seed([src(1), src(2)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("wd=")) {
+        return wdSourceOf(u) === 1 ? res({}, 500) : res({ list: [related(wdOf(u))] });
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText("家族计划 第二季")));
+    await act(async () => {});
+    expect(u.queryByDisplayValue("家族计划 第二季")).toBeTruthy();
+    expect(wdList()).toContain("2:家族计划"); // 双查上下文（修前红）
+    await advance(600);
+    const h1 = await healthOf(api(1));
+    expect(h1.fails).toBe(2); // 种子 1 + 恰 1
+    expect(h1.unsupportedSearch).toBe(false);
+    expect(h1.lastFailAt).toBeGreaterThan(hs.lastFailAt);
+    const h2 = await healthOf(api(2));
+    expect(h2.fails).toBe(0);
+    expect(h2.unsupportedSearch).toBe(false);
+    expect(h2.lastFailAt).toBe(hs.lastFailAt);
+  });
+
+  it("H3 全源双查全败：不批量熔断，健康账与种子快照逐字段不变", async () => {
+    const hs = healthSeed([1, 2]);
+    await seed([src(1), src(2)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("wd=")) return res({}, 500);
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText("家族计划 第二季")));
+    await act(async () => {});
+    // 先等终局落搜索页，再等健康落盘防抖窗口过后读账；
+    // 禁以「storage 非空」为等待条件（种子已使其恒真，§14.5）
+    expect(u.queryByDisplayValue("家族计划 第二季")).toBeTruthy();
+    expect(wdList()).toContain("1:家族计划");
+    expect(wdList()).toContain("2:家族计划");
+    await advance(600);
+    expect(await healthOf(api(1))).toEqual(hs.entry(1));
+    expect(await healthOf(api(2))).toEqual(hs.entry(2));
+  });
+
+
+  it("H5 无命中落搜索复用 settled 双查并集去重：不重查、无部分态", async () => {
+    await seed([src(1), src(2)], { "luna-source-health": fastHealth([1, 2]) });
+    const dup = vod("并集甲", { vod_id: 555, vod_actor: "家族计划 第二季" });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("wd=")) {
+        if (wdSourceOf(u) === 1 && wdOf(u) === "家族计划 第二季") return res({ list: [dup] });
+        if (wdSourceOf(u) === 1) return res({ list: [{ ...dup, vod_actor: "家族计划" }, vod("并集乙", { vod_actor: "家族计划" })] });
+        return res({ list: [related(wdOf(u))] });
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    await fireEvent.press(u.getByLabelText("家族计划 第二季"));
+    await waitFor(() => u.getByDisplayValue("家族计划 第二季"), { timeout: 6000 });
+    await waitFor(() => u.getByText("并集乙"), { timeout: 3000 }); // 剥后任务结果进 settled
+    expect(u.getAllByText("并集甲")).toHaveLength(1); // 同源同条目去重
+    expect(u.queryByText(/部分源未查完/)).toBeNull(); // unchecked=0
+    const count = wdEntries().length;
+    await act(async () => {});
+    expect(wdEntries()).toHaveLength(count); // 落搜索不重查
+  });
+});
+
+// ================= ④ 封顶 4000+独立落态 =================
+describe("④ 封顶 4000 与独立落态", () => {
+  it("C1 默认封顶 4000，注入后 null 复位回 4000", () => {
+    const hooks = appHooks();
+    expect(hooks.__getDoubanDeadlineMsForTest()).toBe(4000);
+    hooks.__setDoubanDeadlineMsForTest(1234);
+    expect(hooks.__getDoubanDeadlineMsForTest()).toBe(1234);
+    hooks.__setDoubanDeadlineMsForTest(null);
+    expect(hooks.__getDoubanDeadlineMsForTest()).toBe(4000);
+  });
+
+  it("C2 8 源全慢+包含候选：3999ms 不落、4000ms 封顶采用包含候选进详情", async () => {
+    await seed([1, 2, 3, 4, 5, 6, 7, 8].map((n) => src(n)), {
+      "luna-source-health": fastHealth([1, 2, 3, 4, 5, 6, 7, 8]),
+    });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("wd=")) {
+        if (wdSourceOf(u) === 1 && wdOf(u) === "家族计划 第二季") {
+          return res({ list: [vod("家族计划外传")] }); // tier2 包含候选
+        }
+        return gate(u); // 其余挂死（不响应 abort）
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText("家族计划 第二季")));
+    await act(async () => {});
+    await advance(3999);
+    expect(u.queryByText("立即播放")).toBeNull();
+    await advance(1);
+    await act(async () => {});
+    expect(u.queryByText("立即播放")).toBeTruthy();
+    expect(u.getAllByText("家族计划外传").length).toBeGreaterThan(0);
+    expect(u.queryByTestId("douban-open-loading")).toBeNull();
+  });
+
+  it("C3 请求不响应 abort：4000ms 独立落态落搜索，迟到精确命中不抢页", async () => {
+    await seed([src(1), src(2)], { "luna-source-health": fastHealth([1, 2]) });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("wd=")) {
+        if (wdSourceOf(u) === 1) return res({ list: [related(wdOf(u))] });
+        return gate(u); // 源2 双任务挂死不响应 abort
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText("家族计划 第二季")));
+    await act(async () => {});
+    await advance(3999);
+    expect(u.queryByDisplayValue("家族计划 第二季")).toBeNull();
+    await advance(1);
+    await act(async () => {});
+    expect(u.queryByDisplayValue("家族计划 第二季")).toBeTruthy(); // 封顶落态
+    expect(u.queryByTestId("douban-open-loading")).toBeNull();
+    // 迟到精确命中丢弃，不抢页开详情
+    await act(async () => {
+      gates.forEach((g) => resolveGate(g, res({ list: [vod("家族计划 第二季")] })));
+    });
+    await advance(1000);
+    expect(u.queryByText("立即播放")).toBeNull();
+    expect(u.queryByDisplayValue("家族计划 第二季")).toBeTruthy();
+  });
+
+  it("C4 包含候选年份不一致排除（双查同候选也不采用）落搜索", async () => {
+    await seed([src(1)]);
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季", 2024);
+      if (u.includes("wd=")) return res({ list: [vod("家族计划外传", { vod_year: 2020 })] });
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    await fireEvent.press(u.getByLabelText("家族计划 第二季"));
+    await waitFor(() => u.getByDisplayValue("家族计划 第二季"), { timeout: 6000 });
+    expect(u.queryByText("立即播放")).toBeNull();
+    expect(wdList()).toContain("1:家族计划");
+  });
+
+  it("C5 包含候选原名优先于剥后（同源同 tier 不按 lenDiff 抢）", async () => {
+    await seed([src(1)]);
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("wd=")) {
+        return wdOf(u) === "家族计划"
+          ? res({ list: [vod("家族计划外传")] }) // 更短
+          : res({ list: [vod("家族计划特别篇")] }); // 原名候选
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    await fireEvent.press(u.getByLabelText("家族计划 第二季"));
+    await waitFor(() => u.getByText("立即播放"), { timeout: 3000 });
+    expect(u.getAllByText("家族计划特别篇").length).toBeGreaterThan(0);
+    expect(wdList()).toContain("1:家族计划");
+  });
+});
+
+// ================= 代次作废/防重入 =================
+describe("代次作废与防重入（双查迟到不抢页）", () => {
+  it("G1 匹配中切 tab：双查迟到精确命中不打开详情", async () => {
+    await seed([src(1)]);
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("wd=")) return gate(u);
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    await fireEvent.press(u.getByLabelText("家族计划 第二季"));
+    await waitFor(() => expect(wdEntries()).toHaveLength(2), { timeout: 3000 });
+    await fireEvent.press(u.getByLabelText("分类"));
+    await act(async () => {
+      gates.forEach((g) => resolveGate(g, res({ list: [vod("家族计划 第二季")] })));
+    });
+    await act(async () => {});
+    expect(u.queryByText("立即播放")).toBeNull();
+  });
+
+  it("G2 重复点卡防重入：双查只发一轮（原+剥各 1 次）", async () => {
+    await seed([src(1)]);
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("wd=")) return gate(u);
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    await fireEvent.press(u.getByLabelText("家族计划 第二季"));
+    await waitFor(() => expect(wdEntries()).toHaveLength(2), { timeout: 3000 });
+    // 匹配中卡片仍在首页且可点（§14.5：缺失即失败，禁条件跳过），
+    // 连点不得重入，请求数恰为一轮
+    const again = u.queryByLabelText("家族计划 第二季");
+    expect(again).toBeTruthy();
+    await fireEvent.press(again!);
+    await fireEvent.press(again!);
+    await act(async () => {});
+    expect(wdEntries()).toHaveLength(2);
+    await act(async () => {
+      gates.forEach((g) => resolveGate(g, res({ list: [vod("家族计划")] })));
+    });
+    await waitFor(() => u.getByText("立即播放"), { timeout: 3000 });
+  });
+});
+
+// ================= §14.1/14.2 首波不支持（U） =================
+const ORIG = "家族计划 第二季";
+const STRIP = "家族计划";
+const UNSUPPORTED = () => res({ msg: "暂不支持搜索", list: [] });
+
+describe("§14 U 首波/排队不支持与清标（不支持不跳过同源剩余任务）", () => {
+  it("U1 首波原名 unsupported、剥后在途成功：落搜索含结果，健康 ok 清标 fails 恰0", async () => {
+    const hs = healthSeed([1]);
+    await seed([src(1)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) {
+        return wdOf(u) === ORIG ? UNSUPPORTED() : gate(u);
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(ORIG);
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    // 原名已回不支持，剥后仍在途（两 wd 都已发，未落态）
+    expect(wdList()).toEqual([`1:${ORIG}`, `1:${STRIP}`]);
+    expect(u.queryByTestId("douban-open-loading")).toBeTruthy();
+    const g = gateFor(1, STRIP);
+    expect(g).toBeTruthy();
+    await act(async () => {
+      resolveGate(g!, res({ list: [vod("剥后成功条目", { vod_actor: STRIP })] }));
+    });
+    await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
+    expect(u.queryByText("剥后成功条目")).toBeTruthy(); // settled reason 被成功并集覆盖
+    await advance(600);
+    const h = await healthOf(api(1));
+    expect(h.fails).toBe(0);
+    expect(h.unsupportedSearch).toBe(false); // 成功清标（整改前红：即时标定不清除）
+    expect(h.lastFailAt).toBe(hs.lastFailAt);
+  });
+
+  it("U2 反序：剥后 unsupported、原名在途成功，同断言清标", async () => {
+    const hs = healthSeed([1]);
+    await seed([src(1)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) {
+        return wdOf(u) === STRIP ? UNSUPPORTED() : gate(u);
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(ORIG);
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    expect(wdList()).toEqual([`1:${ORIG}`, `1:${STRIP}`]);
+    const g = gateFor(1, ORIG);
+    expect(g).toBeTruthy();
+    await act(async () => {
+      resolveGate(g!, res({ list: [vod("原名成功条目", { vod_actor: ORIG })] }));
+    });
+    await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
+    expect(u.queryByText("原名成功条目")).toBeTruthy();
+    await advance(600);
+    const h = await healthOf(api(1));
+    expect(h.fails).toBe(0);
+    expect(h.unsupportedSearch).toBe(false);
+    expect(h.lastFailAt).toBe(hs.lastFailAt);
+  });
+
+  it("U3 双 unsupported：两任务都发，只标定一次 fails 恰 +1", async () => {
+    const hs = healthSeed([1]);
+    await seed([src(1)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) return UNSUPPORTED();
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(ORIG);
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
+    expect(wdList()).toEqual([`1:${ORIG}`, `1:${STRIP}`]);
+    await advance(600);
+    const h = await healthOf(api(1));
+    expect(h.fails).toBe(2); // 种子 1 + 恰 1
+    expect(h.unsupportedSearch).toBe(true);
+  });
+
+  it("U4 排队源原名 unsupported：剥后任务照常发出（旧 H4 预期作废），双不支持终局标定一次", async () => {
+    const hs = healthSeed([1, 2, 3, 4]);
+    await seed([src(1), src(2), src(3), src(4)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) {
+        // 源4 排队（任务序 7/8）：双任务均回不支持；其余 gate 逐个放行
+        if (wdSourceOf(u) === 4) return UNSUPPORTED();
+        return gate(u);
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(ORIG);
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    for (let i = 0; i < 16 && !u.queryByDisplayValue(ORIG); i++) {
+      const pending = gates.filter((g) => !g.done);
+      await act(async () => {
+        pending.forEach((g) => resolveGate(g, res({ list: [related(wdOf(g.key) || ORIG)] })));
+      });
+    }
+    expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
+    const s4 = wdEntries().filter((e) => wdSourceOf(e.u) === 4);
+    expect(s4.map((e) => wdOf(e.u))).toEqual([ORIG, STRIP]); // 剥后照常发出
+    expect(wdList()).toContain(`1:${STRIP}`);
+    await advance(600);
+    const h4 = await healthOf(api(4));
+    expect(h4.fails).toBe(2); // 种子 1 + 恰 1
+    expect(h4.unsupportedSearch).toBe(true);
+    const h1 = await healthOf(api(1));
+    expect(h1.fails).toBe(0);
+    expect(h1.unsupportedSearch).toBe(false);
+  });
+});
+
+// ================= §14.1 排队交错并行（Q） =================
+describe("§14 Q 排队交错并行（剥后不等同源原名落定）", () => {
+  const rel = async (n: number, wd: string) => {
+    const g = gateFor(n, wd);
+    expect(g).toBeTruthy();
+    await act(async () => { resolveGate(g!, res({ list: [related(wd)] })); });
+    await act(async () => {});
+  };
+
+  it("Q1 首波 gate 占满逐个放行：拉取序交错，排队源剥后在原名未落定时已发出（并行实锤）", async () => {
+    await seed([src(1), src(2), src(3), src(4)], { "luna-source-health": fastHealth([1, 2, 3, 4]) });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) return gate(u);
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(ORIG);
+    await fireEvent.press(u.getByLabelText(ORIG));
+    await waitFor(() => expect(wdEntries()).toHaveLength(4), { timeout: 6000 });
+    expect(wdList()).toEqual([`1:${ORIG}`, `1:${STRIP}`, `2:${ORIG}`, `2:${STRIP}`]);
+    await rel(1, ORIG);
+    expect(wdList()).toEqual([`1:${ORIG}`, `1:${STRIP}`, `2:${ORIG}`, `2:${STRIP}`, `3:${ORIG}`]);
+    await rel(1, STRIP);
+    // 关键：源3 原名 gate 未放行，剥后已发出（整改前红：串行等待占槽）
+    expect(gateFor(3, ORIG)).toBeTruthy();
+    expect(wdList()).toEqual([
+      `1:${ORIG}`, `1:${STRIP}`, `2:${ORIG}`, `2:${STRIP}`, `3:${ORIG}`, `3:${STRIP}`,
+    ]);
+    await rel(2, ORIG);
+    await rel(2, STRIP);
+    expect(gateFor(4, ORIG)).toBeTruthy(); // 源4 双 wd 并存在途
+    expect(wdList()).toEqual([
+      `1:${ORIG}`, `1:${STRIP}`, `2:${ORIG}`, `2:${STRIP}`,
+      `3:${ORIG}`, `3:${STRIP}`, `4:${ORIG}`, `4:${STRIP}`,
+    ]);
+    await drainToSearch(u, ORIG);
+  });
+
+  it("Q2 排队源（第3源）剥后命中 tier1 进详情，原名 gate 未放行不阻塞", async () => {
+    await seed([src(1), src(2), src(3), src(4)], { "luna-source-health": fastHealth([1, 2, 3, 4]) });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) return gate(u);
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(ORIG);
+    await fireEvent.press(u.getByLabelText(ORIG));
+    await waitFor(() => expect(wdEntries()).toHaveLength(4), { timeout: 6000 });
+    await rel(1, ORIG);
+    await rel(1, STRIP);
+    const gStrip = gateFor(3, STRIP);
+    expect(gStrip).toBeTruthy(); // 排队源剥后已发出
+    expect(gateFor(3, ORIG)).toBeTruthy(); // 原名仍在途
+    await act(async () => { resolveGate(gStrip!, res({ list: [vod(STRIP)] })); });
+    await waitFor(() => u.getByText("立即播放"), { timeout: 3000 });
+    expect(gateFor(3, ORIG)).toBeTruthy(); // 进详情不等待原名
+  });
+
+  it("Q3 8 源双查：启动集合与 unchecked 与门/封顶一致（覆盖面上限钉死）", async () => {
+    await seed([1, 2, 3, 4, 5, 6, 7, 8].map((n) => src(n)), {
+      "luna-source-health": fastHealth([1, 2, 3, 4, 5, 6, 7, 8]),
+    });
+    let phase = 1;
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) return phase === 1 ? gate(u) : res({ list: [related(wdOf(u))] });
+      return cmsBase(false)(u);
+    };
+    const exp = (ns: number[]) => ns.flatMap((n) => [`${n}:${ORIG}`, `${n}:${STRIP}`]);
+    const resolvePending = async () => {
+      const pending = gates.filter((g) => !g.done);
+      await act(async () => {
+        pending.forEach((g) => resolveGate(g, res({ list: [related(wdOf(g.key) || ORIG)] })));
+      });
+      await act(async () => {});
+    };
+    const u = await renderHome(ORIG);
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    expect(wdList()).toEqual(exp([1, 2])); // 并发 4
+    await advance(1000);
+    await resolvePending(); // t=1000 remain3000 → 源3/4 双查启动
+    expect(wdList()).toEqual(exp([1, 2, 3, 4]));
+    await advance(1000);
+    await resolvePending(); // t=2000 remain恰2000 → 源5/6 双查启动
+    expect(wdList()).toEqual(exp([1, 2, 3, 4, 5, 6]));
+    await advance(1);
+    await resolvePending(); // t=2001 remain1999 → 源7/8 不启动
+    expect(wdList()).toEqual(exp([1, 2, 3, 4, 5, 6])); // 恰 12 任务
+    expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
+    expect(u.queryByText("部分源未查完，其余响应较慢")).toBeTruthy();
+    // unchecked 恰为源7/8：继续查找只查这两源
+    phase = 2;
+    const before = wdEntries().length;
+    await actFire(() => fireEvent.press(u.getByText("继续查找")));
+    await advance(10);
+    await act(async () => {});
+    expect(wdEntries().slice(before).map((e) => `${wdSourceOf(e.u)}:${wdOf(e.u)}`))
+      .toEqual([`7:${ORIG}`, `8:${ORIG}`]);
+    expect(u.queryByText("部分源未查完，其余响应较慢")).toBeNull();
+  });
+});
+
+// ================= §14.2 健康终局合并（F） =================
+describe("§14 F 健康终局合并（证据不全不落账/作废零落账）", () => {
+  it("F1 原名 fail、剥后在途时他源精确命中：该源 fails 不递增（pendingFail 不提前）", async () => {
+    const hs = healthSeed([1, 2]);
+    await seed([src(1), src(2)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) {
+        if (wdSourceOf(u) === 1 && wdOf(u) === ORIG) return res({}, 500);
+        if (wdSourceOf(u) === 2 && wdOf(u) === ORIG) return res({ list: [vod(ORIG)] });
+        return gate(u); // 源1 剥后在途、源2 剥后在途
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(ORIG);
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    expect(u.queryByText("立即播放")).toBeTruthy(); // 他源精确命中进详情
+    expect(gateFor(1, STRIP)).toBeTruthy(); // 命中时源1 剥后仍在途
+    await advance(600);
+    expect(await healthOf(api(1))).toEqual(hs.entry(1)); // 整改前红：pendingFail 提前落账
+    const h2 = await healthOf(api(2));
+    expect(h2.fails).toBe(0);
+    expect(h2.unsupportedSearch).toBe(false);
+  });
+
+  it("F2 原名 fail、剥后在途时封顶落态：fails 不递增", async () => {
+    const hs = healthSeed([1, 2]);
+    await seed([src(1), src(2)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) {
+        if (wdSourceOf(u) === 1 && wdOf(u) === ORIG) return res({}, 500);
+        if (wdSourceOf(u) === 1) return gate(u);
+        return res({ list: [related(wdOf(u))] });
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(ORIG);
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    await advance(3999);
+    expect(u.queryByDisplayValue(ORIG)).toBeNull();
+    await advance(1); // 封顶落态，源1 剥后仍在途
+    await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
+    await advance(600);
+    expect(await healthOf(api(1))).toEqual(hs.entry(1));
+    expect((await healthOf(api(2))).fails).toBe(0);
+  });
+
+  it("F3 unsupported 已落定、剥后在途时封顶：不标定", async () => {
+    const hs = healthSeed([1, 2]);
+    await seed([src(1), src(2)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) {
+        if (wdSourceOf(u) === 1 && wdOf(u) === ORIG) return UNSUPPORTED();
+        if (wdSourceOf(u) === 1) return gate(u);
+        return res({ list: [related(wdOf(u))] });
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(ORIG);
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    await advance(4000);
+    await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
+    await advance(600);
+    expect(await healthOf(api(1))).toEqual(hs.entry(1)); // 未标定、fails 不变
+  });
+
+  it("F4 双 fail + 他源 success：fails 恰 +1", async () => {
+    const hs = healthSeed([1, 2]);
+    await seed([src(1), src(2)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) {
+        return wdSourceOf(u) === 1 ? res({}, 500) : res({ list: [related(wdOf(u))] });
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(ORIG);
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
+    await advance(600);
+    const h1 = await healthOf(api(1));
+    expect(h1.fails).toBe(2);
+    expect(h1.unsupportedSearch).toBe(false);
+    expect(h1.lastFailAt).toBeGreaterThan(hs.lastFailAt);
+  });
+
+  it("F5a fail + proxyFail(503) + 他源 success：fails 恰 +1", async () => {
+    const hs = healthSeed([1, 2]);
+    await seed([src(1), src(2)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) {
+        if (wdSourceOf(u) === 1) return wdOf(u) === ORIG ? res({}, 500) : res({}, 503);
+        return res({ list: [related(wdOf(u))] });
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(ORIG);
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
+    await advance(600);
+    expect((await healthOf(api(1))).fails).toBe(2);
+    expect((await healthOf(api(1))).unsupportedSearch).toBe(false);
+  });
+
+  it("F5b 双 proxyFail(503) + 他源 success：fails 不递增", async () => {
+    const hs = healthSeed([1, 2]);
+    await seed([src(1), src(2)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) {
+        return wdSourceOf(u) === 1 ? res({}, 503) : res({ list: [related(wdOf(u))] });
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(ORIG);
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
+    await advance(600);
+    expect(await healthOf(api(1))).toEqual(hs.entry(1));
+  });
+
+  it("F6 roundOk=0 双 unsupported：照常标定；同轮双 fail 源不落账", async () => {
+    const hs = healthSeed([1, 2]);
+    await seed([src(1), src(2)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) {
+        return wdSourceOf(u) === 1 ? UNSUPPORTED() : res({}, 500);
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(ORIG);
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
+    await advance(600);
+    const h1 = await healthOf(api(1));
+    expect(h1.fails).toBe(2);
+    expect(h1.unsupportedSearch).toBe(true);
+    expect(await healthOf(api(2))).toEqual(hs.entry(2));
+  });
+
+  it("F7 作废轮迟到 unsupported+success：健康账零变化、不抢页", async () => {
+    const hs = healthSeed([1]);
+    await seed([src(1)], { "luna-source-health": hs.seed });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(ORIG);
+      if (u.includes("wd=")) return gate(u);
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(ORIG);
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    expect(wdEntries()).toHaveLength(2);
+    await actFire(() => fireEvent.press(u.getByLabelText("分类"))); // 作废本轮
+    const gOrig = gateFor(1, ORIG);
+    const gStrip = gateFor(1, STRIP);
+    expect(gOrig).toBeTruthy();
+    expect(gStrip).toBeTruthy();
+    await act(async () => { resolveGate(gOrig!, UNSUPPORTED()); });
+    await act(async () => {
+      resolveGate(gStrip!, res({ list: [related(STRIP)] }));
+    });
+    await act(async () => {});
+    await advance(600);
+    expect(u.queryByText("立即播放")).toBeNull();
+    expect(await healthOf(api(1))).toEqual(hs.entry(1));
+  });
+});
+
+// ================= §14.3/14.5 启动门边缘（E） =================
+describe("§14 E 启动门边缘与 listCap 边缘", () => {
+  const TITLE = "启动门边缘片";
+  const setup5 = async (listRule: (u: string, init?: any) => any) => {
+    await seed([src(1), src(2), src(3), src(4), src(5)], {
+      "luna-source-health": fastHealth([1, 2, 3, 4, 5]),
+    });
+    rule = (u, init) => {
+      if (u.includes("search_subjects")) return subjects(TITLE);
+      if (u.includes("wd=")) return listRule(u, init);
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(TITLE);
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(TITLE)));
+    await act(async () => {});
+    expect(wdEntries()).toHaveLength(4); // 并发 4，源5 排队
+    return u;
+  };
+  const relGate = async (n: number, wd: string) => {
+    const g = gateFor(n, wd);
+    expect(g).toBeTruthy();
+    await act(async () => { resolveGate(g!, res({ list: [related(wd)] })); });
+    await act(async () => {});
+  };
+
+  it("E1a remain 恰 2000：排队任务启动", async () => {
+    const u = await setup5((u) => gate(u));
+    await advance(2000); // remain=2000
+    await relGate(1, TITLE);
+    expect(wdList()).toEqual([1, 2, 3, 4, 5].map((n) => `${n}:${TITLE}`));
+    expect(u.queryByTestId("douban-open-loading")).toBeTruthy();
+  });
+
+  it("E1b remain 1999：排队任务不启动，计 unchecked 落部分态", async () => {
+    const u = await setup5((u) => gate(u));
+    await advance(2001); // remain=1999
+    await relGate(1, TITLE);
+    expect(wdEntries()).toHaveLength(4);
+    for (const n of [2, 3, 4]) await relGate(n, TITLE);
+    expect(wdEntries()).toHaveLength(4); // 源5 零请求
+    expect(u.queryByDisplayValue(TITLE)).toBeTruthy();
+    expect(u.queryByText("部分源未查完，其余响应较慢")).toBeTruthy();
+  });
+
+  it("E2a effective=2000 时 listCap 恰 1500（list 腿 1499 不 abort、1500 abort）", async () => {
+    await setup5((u, init) => (wdSourceOf(u) === 5 ? hangUntilAbort(init) : gate(u)));
+    await advance(2000);
+    await relGate(1, TITLE); // 源5 于 remain2000 启动，effective=2000
+    const entry = wdEntries().find((e) => wdSourceOf(e.u) === 5);
+    expect(entry).toBeTruthy();
+    await advance(1499);
+    expect(entry!.abortAt).toBeUndefined();
+    await advance(1);
+    expect(entry!.abortAt).toBeDefined();
+    expect(entry!.abortAt! - entry!.at).toBe(1500);
+  });
+
+  it("E2b effective=2000 回落墙钟约 500 为接受边缘（list 占满近 listCap 后封顶截断）", async () => {
+    await setup5((u, init) => {
+      if (u.includes("ac=videolist") && u.includes("wd=")) return hangUntilAbort(init);
+      return gate(u);
+    });
+    await advance(2000);
+    await relGate(1, TITLE); // 源5 effective=2000，listCap=1500
+    await advance(1499); // list 占 1499（1500 恰与 list 超时竞速，留 1ms 分辨）
+    const g5 = gateFor(5, TITLE);
+    expect(g5).toBeTruthy();
+    await act(async () => { resolveGate(g5!, res({ list: [] })); }); // 空 list 触发回落
+    await act(async () => {});
+    const fallback = wdEntries().find((e) => e.u.includes("ac=videolist"));
+    expect(fallback).toBeTruthy();
+    await advance(500);
+    expect(fallback!.abortAt).toBeUndefined();
+    await advance(1); // 封顶 4000 到，墙钟回落 501ms（≈500 边缘 +1ms 分辨）
+    expect(fallback!.abortAt).toBeDefined();
+    expect(fallback!.abortAt! - fallback!.at).toBe(501);
+    expect(fallback!.abortAt! - fallback!.at).toBeGreaterThanOrEqual(500);
+    expect(fallback!.abortAt! - fallback!.at).toBeLessThan(1000);
+  });
+
+  it("E2c effective=2500 回落墙钟 ≥1000", async () => {
+    await setup5((u, init) => {
+      if (u.includes("ac=videolist") && u.includes("wd=")) return hangUntilAbort(init);
+      return gate(u);
+    });
+    await advance(1500); // remain=2500
+    await relGate(1, TITLE); // 源5 effective=2500，listCap=1500
+    await advance(1499);
+    const g5 = gateFor(5, TITLE);
+    expect(g5).toBeTruthy();
+    await act(async () => { resolveGate(g5!, res({ list: [] })); });
+    await act(async () => {});
+    const fallback = wdEntries().find((e) => e.u.includes("ac=videolist"));
+    expect(fallback).toBeTruthy();
+    await advance(999);
+    expect(fallback!.abortAt).toBeUndefined();
+    await advance(2); // 封顶到，墙钟回落 1001ms
+    expect(fallback!.abortAt).toBeDefined();
+    expect(fallback!.abortAt! - fallback!.at).toBeGreaterThanOrEqual(1000);
+  });
+
+  it("E3 小封顶注入 minEffective 等比缩小：封顶1000 不整轮零启动，remain恰500 排队启动", async () => {
+    await seed([src(1), src(2), src(3), src(4), src(5)], {
+      "luna-source-health": fastHealth([1, 2, 3, 4, 5]),
+    });
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects(TITLE);
+      if (u.includes("wd=")) return gate(u);
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome(TITLE);
+    appHooks().__setDoubanDeadlineMsForTest(1000); // minEffective=min(2000,500)=500
+    useFake();
+    await actFire(() => fireEvent.press(u.getByLabelText(TITLE)));
+    await act(async () => {});
+    expect(wdEntries()).toHaveLength(4); // 未整轮零启动
+    await advance(500); // remain=500=minEffective
+    await relGate(1, TITLE);
+    expect(wdList()).toEqual([1, 2, 3, 4, 5].map((n) => `${n}:${TITLE}`));
+  });
+});
