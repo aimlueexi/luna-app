@@ -47,8 +47,12 @@ import { useThemeTokens, type ThemeTokens } from "./theme";
 // 首次打开播放器的手势提示：每个 App 会话只弹一次（与原型一致）
 let sessionHintShown = false;
 
-// 缓冲无进展自动切源等待毫秒数（默认 15000）；仅测试可注入改小，
-// 用真实定时器跑，避免假定时器与真实异步探活在 CI 慢机器上互相冻住
+// 自动切源双阶段等待毫秒数：未出画面起播阶段默认 8000，出画面后
+// 中途持续缓冲阶段默认 15000；仅测试可注入改小
+let firstFrameSwitchMs = 8000;
+export const __setFirstFrameSwitchMsForTest = (ms: number) => {
+  firstFrameSwitchMs = ms;
+};
 let bufferSwitchMs = 15000;
 export const __setBufferSwitchMsForTest = (ms: number) => {
   bufferSwitchMs = ms;
@@ -175,6 +179,9 @@ export function PlayerPage({
   const isDrama = !isLive && (item.episodes || 1) > 1;
 
   const [isPlaying, setIsPlaying] = useState(true);
+  // 用户经 togglePlay 主动暂停（区别于缓冲/报错的 isPlaying=false）：
+  // 挂起自动切源计时，attempt 变化清零
+  const [userPaused, setUserPaused] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [locked, setLocked] = useState(false);
   const [brightness, setBrightness] = useState(1);
@@ -184,6 +191,9 @@ export function PlayerPage({
   const [slowBuffer, setSlowBuffer] = useState(false);
   const [muted, setMuted] = useState(false);
   const [hasFrame, setHasFrame] = useState(false);
+  // 首帧闩锁绑定的 attemptKey（见下方 attemptKey 定义）：键不匹配
+  // 即未出画面；与停转圈用的 hasFrame 分开判据
+  const [frameSeenKey, setFrameSeenKey] = useState("");
   const [scrubbing, setScrubbing] = useState(false);
   const [scrubTime, setScrubTime] = useState(0);
   const [seekIndicator, setSeekIndicator] = useState<any>(null);
@@ -219,6 +229,24 @@ export function PlayerPage({
   // 骨架盖住期间的 busy 在骨架关闭露出错误层时清零，不锁死下层
   useEffect(() => { if (!accessibilityHidden) setFailureBusy(null); }, [accessibilityHidden]);
   const [retryTick, setRetryTick] = useState(0);
+  // 一次起播尝试的身份：换片/切源/切集/重 launch/错误层重试任一
+  // 变化即新 attempt。基础键切回来回（ep1→ep2→ep1/旧源）会与旧
+  // attempt 相同，故基础键每次变化递增单调代次 attemptSeq 并入键：
+  // 切回旧集/旧源也是新 attempt，旧计时与首帧闩锁不得复活（M1）
+  const attemptBaseKey = `${playIdentity}|${selectedEpisode}|${launchTick ?? 0}|${retryTick}`;
+  const attemptSeqRef = useRef<{ base: string; seq: number }>({ base: "", seq: 0 });
+  if (attemptSeqRef.current.base !== attemptBaseKey) {
+    attemptSeqRef.current = { base: attemptBaseKey, seq: attemptSeqRef.current.seq + 1 };
+  }
+  const attemptKey = `${attemptBaseKey}|${attemptSeqRef.current.seq}`;
+  const frameSeen = frameSeenKey === attemptKey;
+  const frameSeenKeyRef = useRef("");
+  const attemptStartRef = useRef<{ key: string; ts: number }>({ key: "", ts: 0 });
+  if (attemptStartRef.current.key !== attemptKey) {
+    attemptStartRef.current = { key: attemptKey, ts: Date.now() };
+  }
+  // 新 attempt 不继承上一 attempt 的用户暂停挂起
+  useEffect(() => { setUserPaused(false); }, [attemptKey]);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [bufferedPos, setBufferedPos] = useState(0);
@@ -269,6 +297,10 @@ export function PlayerPage({
     onQosEvent,
     resumePosition,
     playIdentity,
+    attemptKey,
+    frameSeen,
+    userPaused,
+    accessibilityHidden: !!accessibilityHidden,
     launchTick: launchTick ?? 0,
     streamUrl,
     title: item.title,
@@ -390,9 +422,11 @@ export function PlayerPage({
   };
 
   const togglePlay = () => {
-    if (stateRef.current.isPlaying) player.pause();
+    const wasPlaying = !!stateRef.current.isPlaying;
+    if (wasPlaying) player.pause();
     else player.play();
-    setIsPlaying(!stateRef.current.isPlaying);
+    setUserPaused(wasPlaying);
+    setIsPlaying(!wasPlaying);
     resetHideTimer();
   };
   const seekBy = (delta: number) => {
@@ -552,6 +586,21 @@ export function PlayerPage({
   // 轨道就绪后偏好变更/晚到轨道补应用（M3）
   useEffect(() => { applyQualityRef.current(trackHeights); }, [prefs.quality, trackHeights]);
 
+  // 首帧判据：readyToPlay 或 playingChange(true) 到达即出画面
+  // （广告片头同算），sourceLoad 不算；每 attempt 只置位记日志一次
+  const markFrameSeen = (criterion: string) => {
+    const s = stateRef.current;
+    const key = String(s.attemptKey || "");
+    if (!key || frameSeenKeyRef.current === key) return;
+    frameSeenKeyRef.current = key;
+    setFrameSeenKey(key);
+    const start = attemptStartRef.current;
+    const elapsed = start.key === key ? Math.max(0, Date.now() - start.ts) : 0;
+    logFeedback(`操作 播放器 首帧 ${criterion}: ${s.title || ""} 第${s.selectedEpisode || 1}集 attempt耗时=${elapsed}ms`);
+  };
+  const markFrameSeenRef = useRef(markFrameSeen);
+  markFrameSeenRef.current = markFrameSeen;
+
   // 播放器事件订阅
   useEffect(() => {
     const subs: any[] = [];
@@ -584,6 +633,7 @@ export function PlayerPage({
         if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
         slowBufferTimerRef.current = setTimeout(() => setSlowBuffer(true), slowBufferMs);
       } else if (p.status === "readyToPlay") {
+        markFrameSeenRef.current("readyToPlay");
         setBuffering(false);
         setSlowBuffer(false);
         if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
@@ -602,6 +652,7 @@ export function PlayerPage({
     on("playingChange", (p: any) => {
       setIsPlaying(!!p.isPlaying);
       if (p.isPlaying) {
+        markFrameSeenRef.current("playingChange(true)");
         setBuffering(false);
         setSlowBuffer(false);
         if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
@@ -767,27 +818,35 @@ export function PlayerPage({
   const bufferingRef = useRef(false);
   bufferingRef.current = buffering;
   const autoSwitchRef = useRef<{ title: string; tried: Set<string>; count: number }>({ title: "", tried: new Set(), count: 0 });
-  // 同一播放身份只自动切一次（probes 变化/骨架开关重跑 effect 不重复
-  // 触发）；切源后身份变化才允许下一次（上限 2 次共用计数）
+  // 同一 attempt 只自动切一次（probes 变化/骨架开关重跑 effect 不重复
+  // 触发）。pending 键 attemptKey（含单调代次、launchTick/retryTick），
+  // 不只键 playIdentity：切走再切回同源同集是新 attempt（代次递增），
+  // 旧 pending 不得复活拦截；同 attempt 防重复不变，总次数上限 2 兜底。
+  // attemptKey 已含 launchTick，无需再靠 launchTick 清除 pending。
   const autoSwitchPendingRef = useRef("");
-  useEffect(() => { autoSwitchPendingRef.current = ""; }, [launchTick]);
   // 切源后旧 error 态重置前 effect 重跑不得对新源再触发自动切
   // （二次误切）；新源真报错时 statusChange 更新错误归属身份
-  const triggerAutoSwitch = (reason: "error" | "buffering"): boolean => {
+  const triggerAutoSwitch = (reason: "error" | "buffering" | "first-frame-timeout"): boolean => {
     const st = autoSwitchRef.current;
     if (st.title !== item.title) {
       autoSwitchRef.current = { title: item.title, tried: new Set(), count: 0 };
     }
     const cur = autoSwitchRef.current;
-    if (cur.count >= 2) return false;
-    if (autoSwitchPendingRef.current === playIdentity) return false;
+    if (cur.count >= 2) {
+      logFeedback(`操作 播放器 自动切源被拒绝: ${item.title} 第${selectedEpisode}集 reason=${reason} 原因=已达上限2次`);
+      return false;
+    }
+    if (autoSwitchPendingRef.current === attemptKey) {
+      logFeedback(`操作 播放器 自动切源被拒绝: ${item.title} 第${selectedEpisode}集 reason=${reason} 原因=同attempt切源进行中`);
+      return false;
+    }
     if (item.cmsSourceApi) cur.tried.add(item.cmsSourceApi);
     const best = fastestOtherSource(probesRef.current, videoSources, item.cmsSourceApi);
     if (onAutoSwitch) {
       // M1：走 resolver 换源池（池内按名竞速、排除当前/已试源），
       // 探活全 streamfail 时池仍可胜出；探活最快仅作乐观 Toast，
       // App 落定后以实际赢家 Toast 校正
-      autoSwitchPendingRef.current = playIdentity;
+      autoSwitchPendingRef.current = attemptKey;
       cur.count += 1;
       logFeedback(`操作 播放器 自动切源走换源池: ${item.title} 第${selectedEpisode}集 reason=${reason} 第${cur.count}次 排除=${cur.tried.size}个`);
       if (best && !cur.tried.has(best.src.api)) {
@@ -797,13 +856,18 @@ export function PlayerPage({
       return true;
     }
     // 无 resolver 回调的旧调用方：探活单源回落
-    if (!best || cur.tried.has(best.src.api)) return false;
+    if (!best || cur.tried.has(best.src.api)) {
+      logFeedback(`操作 播放器 自动切源被拒绝: ${item.title} 第${selectedEpisode}集 reason=${reason} 原因=无可用候选源`);
+      return false;
+    }
     cur.tried.add(best.src.api);
     cur.count += 1;
     showToast(tf("autoSwitchToast", { v0: best.src.name }));
     onSwitchSource(best.src, resumeSeconds(), true);
     return true;
   };
+  const triggerAutoSwitchRef = useRef(triggerAutoSwitch);
+  triggerAutoSwitchRef.current = triggerAutoSwitch;
   useEffect(() => {
     if (!error || isLive || sheet || accessibilityHidden) return;
     if (errorIdentityRef.current !== playIdentity) return;
@@ -813,20 +877,54 @@ export function PlayerPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [error, probes, sheet, accessibilityHidden]);
 
-  // 缓冲无进展自动切源：持续缓冲 15 秒仍未恢复（分片死/中途断流），
-  // 走 resolver 换源池并带进度续播；与报错自动切共用次数上限。
+  // 探活只挂 buffering=true 时触发（起播计时本身不依赖 buffering，
+  // 覆盖无 loading 事件的挂死；探活结果供切源选源/Toast 用）
   useEffect(() => {
     if (!buffering || error || isLive || !item.title || accessibilityHidden) return;
     probe(item.title);
-    const bufferingIdentity = playIdentity;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [buffering, error, accessibilityHidden]);
+
+  // 自动切源双阶段计时（frameSeen 互斥，与报错共用上限 2 次、走
+  // resolver 换源池带进度续播；直播永不切，error 清计时）：
+  // 未出画面锚 attempt 落定计 firstFrameSwitchMs；出画面后持续
+  // buffering 计 bufferSwitchMs。抽屉/骨架遮盖/用户暂停挂起，
+  // 恢复重计满阈值；切集/换片/重试 attempt 变化重计，卸载清理。
+  // 回调读 stateRef 最新值判定挂起/身份，不读 effect 旧闭包。
+  const switchTimerSuspended = (key: string): boolean => {
+    const s = stateRef.current;
+    return (
+      s.attemptKey !== key ||
+      !!s.sheet ||
+      !!s.accessibilityHidden ||
+      !!s.userPaused ||
+      !!s.error ||
+      !!s.isLive
+    );
+  };
+  useEffect(() => {
+    if (frameSeen || error || isLive || !item.title || sheet || accessibilityHidden || userPaused) return;
+    const key = attemptKey;
     const timer = setTimeout(() => {
-      if (!bufferingRef.current || sheet) return;
-      if (stateRef.current.playIdentity !== bufferingIdentity) return;
-      triggerAutoSwitch("buffering");
+      if (switchTimerSuspended(key)) return;
+      if (frameSeenKeyRef.current === key) return;
+      triggerAutoSwitchRef.current("first-frame-timeout");
+    }, firstFrameSwitchMs);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [frameSeen, error, isLive, item.title, sheet, accessibilityHidden, userPaused, attemptKey]);
+  useEffect(() => {
+    if (!frameSeen || !buffering || error || isLive || !item.title || sheet || accessibilityHidden || userPaused) return;
+    const key = attemptKey;
+    const timer = setTimeout(() => {
+      if (switchTimerSuspended(key)) return;
+      if (!bufferingRef.current) return;
+      if (frameSeenKeyRef.current !== key) return;
+      triggerAutoSwitchRef.current("buffering");
     }, bufferSwitchMs);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [buffering, error, accessibilityHidden]);
+  }, [frameSeen, buffering, error, isLive, item.title, sheet, accessibilityHidden, userPaused, attemptKey]);
 
   // 外挂字幕：设置里保存的默认字幕 URL；.vtt 直通解析，.srt 先经 srtToVtt 转码。
   // expo-video 无外挂字幕文件 API，改为自渲染覆盖层；拉取/转换失败不显示字幕、Toast 提示。

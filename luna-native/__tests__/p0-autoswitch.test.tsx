@@ -275,8 +275,8 @@ describe("P0：播放失败自动切源", () => {
   }, 40000);
 });
 
-describe("P0：15 秒缓冲超时切源", () => {
-  it("P0-2.1 持续缓冲满 15 秒自动切最快源（14.9 秒不切、15 秒切）", async () => {
+describe("P0：出画面后 15 秒中途缓冲超时切源", () => {
+  it("P0-2.1 出画面后中途持续缓冲满 15 秒自动切最快源（14.9 秒不切、15 秒切）", async () => {
     const utils = await renderApp();
     await openPlayer(utils);
     // 缓冲超时回调读 probesRef 快照，探活未落定时 best 为空、永不切源
@@ -284,6 +284,10 @@ describe("P0：15 秒缓冲超时切源", () => {
     // 播放到 42 秒后开始缓冲
     mockPlayer.currentTime = 42;
     await emit("timeUpdate", { currentTime: 42, bufferedPosition: 42 });
+    // B+ 双阶段：本例测中途缓冲，须先出画面（readyToPlay 置 frameSeen 闩锁）
+    // 再 loading，否则属未出画面起播阶段、8 秒即切，与 15 秒预期冲突；
+    // 且在切假定时器前 emit，清掉已锚定的起播计时，中途计时自 loading 起算
+    await emit("statusChange", { status: "readyToPlay" });
     // 探活已落定才切假定时器：只驱动缓冲计时与 Toast 过期，不冻住探活链
     useBufferFakeTimers();
     await emit("statusChange", { status: "loading" });
@@ -298,12 +302,15 @@ describe("P0：15 秒缓冲超时切源", () => {
   }, 40000);
 
   // sourceLoad 经 stateRef 读最新 resumePosition，切源后 resumeOverride 续播位置须应用
-  it("P0-2.3 缓冲切源后续播位置应用", async () => {
+  it("P0-2.3 出画面后中途缓冲切源后续播位置应用", async () => {
     const utils = await renderApp();
     await openPlayer(utils);
     await settleProbes(utils);
     mockPlayer.currentTime = 42;
     await emit("timeUpdate", { currentTime: 42, bufferedPosition: 42 });
+    // B+ 双阶段：同 P0-2.1，先 readyToPlay 出画面再 loading，
+    // 本例测中途缓冲 15 秒切源（未出画面则 8 秒起播超时切，续播语义不成立）
+    await emit("statusChange", { status: "readyToPlay" });
     useBufferFakeTimers();
     await emit("statusChange", { status: "loading" });
     await advance(15000);
@@ -314,9 +321,14 @@ describe("P0：15 秒缓冲超时切源", () => {
     expect(mockPlayer.currentTime).toBe(42);
   }, 40000);
 
-  it("P0-2.2 缓冲在 15 秒内恢复则不切源", async () => {
+  it("P0-2.2 出画面后中途缓冲在 15 秒内恢复则不切源", async () => {
     const utils = await renderApp();
     await openPlayer(utils);
+    // B+ 双阶段：同 P0-2.1/2.3，先 readyToPlay 出画面再 loading 转中途场景；
+    // 未出画面属起播阶段、8 秒即切，推进 12 秒恢复不切是假覆盖。
+    // 且在切假定时器前 emit，清掉已锚定的起播计时，中途计时自 loading 起算，
+    // 12 秒恢复点仍在 15 秒阈值内
+    await emit("statusChange", { status: "readyToPlay" });
     useBufferFakeTimers();
     await emit("statusChange", { status: "loading" });
     await advance(12000);

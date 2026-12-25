@@ -43,7 +43,7 @@
 | # | 检查点 | 跑法 | 证据 |
 |---|---|---|---|
 | 5.1 | 取址选 .m3u8 组、双组源不取云播 | A | mainline-issues-unit-20261223.test.ts |
-| 5.2 | 换源池 8s 封顶、只转圈、失败页单重试钮 | A | failure-page-a-20261223.test.tsx, switch-progress-20261223.test.tsx, p0-autoswitch.test.tsx |
+| 5.2 | 换源池 8s 封顶、只转圈、失败页单重试钮；未出画面缓冲 8s 自动换源（中途 15s、上限 2 次） | A | failure-page-a-20261223.test.tsx, switch-progress-20261223.test.tsx, p0-autoswitch.test.tsx, buffer-timeout-switch-20261225.test.tsx |
 | 5.3 | 播放器骨架 1s 内到界面、横屏切换 | A | player-skeleton-20261218.test.tsx, player-landscape-20261218.test.tsx, player.test.tsx |
 | 5.4 | 四入口播放（详情/继续看/记录/追剧） | A+C | mainline-issues-app-20261223.test.tsx + Lu 录屏 |
 | 5.5 | 真机出画面、播放流畅 | C | Lu 录屏（无自动化） |
