@@ -190,9 +190,12 @@ export function PlayerPage({
   const [ended, setEnded] = useState(false);
   const [slowBuffer, setSlowBuffer] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [hasFrame, setHasFrame] = useState(false);
-  // 首帧闩锁绑定的 attemptKey（见下方 attemptKey 定义）：键不匹配
-  // 即未出画面；与停转圈用的 hasFrame 分开判据
+  // 停转圈判据绑定的 attemptKey（见下方 attemptKey 定义）：键不匹配
+  // 即本 attempt 未出画面。置位只有两路：首帧到达（markFrameSeen
+  // 单一入口）或本 attempt 满 6 秒兜底停转圈（定时器绑 attempt）
+  const [hasFrameKey, setHasFrameKey] = useState("");
+  // 首帧闩锁绑定的 attemptKey：键不匹配即未出画面；与停转圈用的
+  // hasFrame 分开判据（6 秒兜底只停转圈，不算首帧、不挂起切源计时）
   const [frameSeenKey, setFrameSeenKey] = useState("");
   const [scrubbing, setScrubbing] = useState(false);
   const [scrubTime, setScrubTime] = useState(0);
@@ -240,6 +243,9 @@ export function PlayerPage({
   }
   const attemptKey = `${attemptBaseKey}|${attemptSeqRef.current.seq}`;
   const frameSeen = frameSeenKey === attemptKey;
+  // 切集/切源/重试（含切回旧集/旧源，代次递增）当帧即未出画面，
+  // 不靠 effect 复位、不继承上一 attempt 的置位
+  const hasFrame = hasFrameKey === attemptKey;
   const frameSeenKeyRef = useRef("");
   const attemptStartRef = useRef<{ key: string; ts: number }>({ key: "", ts: 0 });
   if (attemptStartRef.current.key !== attemptKey) {
@@ -421,20 +427,31 @@ export function PlayerPage({
     hideTimerRef.current = setTimeout(() => setControlsVisible(false), 3000);
   };
 
-  const togglePlay = () => {
+  const togglePlay = (source = "控件") => {
     const wasPlaying = !!stateRef.current.isPlaying;
     if (wasPlaying) player.pause();
     else player.play();
     setUserPaused(wasPlaying);
     setIsPlaying(!wasPlaying);
+    logFeedback(`操作 播放器 ${source} ${wasPlaying ? "暂停" : "播放"}点击`);
     resetHideTimer();
   };
-  const seekBy = (delta: number) => {
-    const d = player.duration || stateRef.current.duration || 0;
-    const cur = player.currentTime || 0;
-    const next = Math.max(0, Math.min(d || 0, cur + delta));
-    player.currentTime = next;
-    setCurrentTime(next);
+  // 直播不可 seek（与进度条隐藏同口径）：守卫直接返回 false，调用方
+  // 据此不显 seek 指示；原生 currentTime 赋值异常不抛穿手势/控件。
+  const seekBy = (delta: number, source = "控件"): boolean => {
+    if (stateRef.current.isLive) return false;
+    try {
+      const d = player.duration || stateRef.current.duration || 0;
+      const cur = player.currentTime || 0;
+      const next = d > 0 ? Math.max(0, Math.min(d, cur + delta)) : Math.max(0, cur + delta);
+      player.currentTime = next;
+      setCurrentTime(next);
+      logFeedback(`操作 播放器 ${source} seek${delta >= 0 ? "快进" : "快退"}${Math.abs(delta)}秒: ${Math.round(cur)}->${Math.round(next)}`);
+      return true;
+    } catch {
+      logFeedback(`操作 播放器 ${source} seek失败已忽略`);
+      return false;
+    }
   };
   const showSeekIndicator = (dir: string) => {
     setSeekIndicator((prev: any) => (prev && prev.dir === dir ? { dir, seconds: prev.seconds + 10 } : { dir, seconds: 10 }));
@@ -447,6 +464,7 @@ export function PlayerPage({
       lockTapRef.current = 0;
       setLocked(false);
       setControlsVisible(true);
+      logFeedback("操作 播放器 手势 双击解锁控制层显示");
       showToast(t("unlocked"));
     } else {
       lockTapRef.current = now;
@@ -523,24 +541,25 @@ export function PlayerPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [streamUrl, retryTick, launchTick]);
 
-  // 换片/换集/同 id 切源时重置播完与缓冲态；错误态随之清除（H1）
+  // 换片/换集/同 id 切源/重试时重置播完与缓冲态；错误态随之清除（H1）。
+  // hasFrame 绑 attemptKey 自动复位，新 attempt 首帧前中心三钮隐藏、
+  // 缓冲提示在场
   useEffect(() => {
     setEnded(false);
     setBuffering(false);
     setSlowBuffer(false);
     setError(false);
-  }, [playIdentity, selectedEpisode, launchTick]);
+  }, [playIdentity, selectedEpisode, launchTick, retryTick]);
   // 换片/切源时简介收起、选集页码回第一页
   useEffect(() => {
     setDescExpanded(false);
     setEpisodePage(0);
   }, [playIdentity]);
 
-  // 打开播放器时重置进度与状态；首次打开给一句手势提示；6 秒不出画面就停掉转圈
+  // 打开播放器时重置进度与状态；首次打开给一句手势提示
   useEffect(() => {
     setCurrentTime(0);
     setDuration(0);
-    setHasFrame(false);
     setBufferedPos(0);
     setLocked(false);
     setSheet(null);
@@ -554,10 +573,19 @@ export function PlayerPage({
       showToast(t("gestureHintText"));
       onGestureHintShown();
     }
-    const frameTimer = setTimeout(() => setHasFrame(true), 6000);
-    return () => clearTimeout(frameTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id]);
+
+  // 6 秒不出画面就停掉转圈：定时器绑 attempt，切集/切源/重试清理
+  // 并为新 attempt 重计；回调捕获 attemptKey 并核当前键，旧定时器
+  // 即使迟到也不得置位/覆盖新 attempt 的 hasFrame
+  useEffect(() => {
+    const key = attemptKey;
+    const frameTimer = setTimeout(() => {
+      if (stateRef.current.attemptKey === key) setHasFrameKey(key);
+    }, 6000);
+    return () => clearTimeout(frameTimer);
+  }, [attemptKey]);
 
   // 倍速落到播放器（长按快进期间不覆盖）
   useEffect(() => {
@@ -586,14 +614,16 @@ export function PlayerPage({
   // 轨道就绪后偏好变更/晚到轨道补应用（M3）
   useEffect(() => { applyQualityRef.current(trackHeights); }, [prefs.quality, trackHeights]);
 
-  // 首帧判据：readyToPlay 或 playingChange(true) 到达即出画面
-  // （广告片头同算），sourceLoad 不算；每 attempt 只置位记日志一次
+  // 首帧判据单一入口：readyToPlay 或 playingChange(true) 到达即出
+  // 画面（广告片头同算），sourceLoad 不算；frameSeen 与停转圈的
+  // hasFrame 同口径同步置位，不得各置各的；每 attempt 只记日志一次
   const markFrameSeen = (criterion: string) => {
     const s = stateRef.current;
     const key = String(s.attemptKey || "");
     if (!key || frameSeenKeyRef.current === key) return;
     frameSeenKeyRef.current = key;
     setFrameSeenKey(key);
+    setHasFrameKey(key);
     const start = attemptStartRef.current;
     const elapsed = start.key === key ? Math.max(0, Date.now() - start.ts) : 0;
     logFeedback(`操作 播放器 首帧 ${criterion}: ${s.title || ""} 第${s.selectedEpisode || 1}集 attempt耗时=${elapsed}ms`);
@@ -637,7 +667,6 @@ export function PlayerPage({
         setBuffering(false);
         setSlowBuffer(false);
         if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
-        setHasFrame(true);
         try {
           const tracks = (player as any).availableVideoTracks || [];
           const hs = tracks.map((tr: any) => tr?.size?.height || tr?.height || 0);
@@ -680,8 +709,8 @@ export function PlayerPage({
       onProgress(pct, current, Math.round((total - current) / 60));
     });
     on("sourceLoad", () => {
+      // sourceLoad 不算首帧，不置 hasFrame（首帧判据见 markFrameSeen）
       setDuration(player.duration || 0);
-      setHasFrame(true);
       // QoS：起播耗时只记一次（换源地址 → 首次 sourceLoad）
       if (stateRef.current.qosEnabled && stateRef.current.onQosEvent && !qosStartRecordedRef.current && qosLaunchTsRef.current > 0) {
         qosStartRecordedRef.current = true;
@@ -993,11 +1022,10 @@ export function PlayerPage({
     }
     const now = Date.now();
     const last = lastTapRef.current;
-    if (last && now - last.time < 300 && last.side === side) {
+    if (last && now - last.time < 350 && last.side === side) {
       if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
       lastTapRef.current = null;
-      seekBy(side === "back" ? -10 : 10);
-      showSeekIndicator(side);
+      if (seekBy(side === "back" ? -10 : 10, "手势双击")) showSeekIndicator(side);
       resetHideTimer();
       return;
     }
@@ -1007,11 +1035,13 @@ export function PlayerPage({
       // Q9：单击只显隐控制层，暂停只点暂停钮（YouTube 惯例）
       if (!stateRef.current.controlsVisible) {
         setControlsVisible(true);
+        logFeedback("操作 播放器 手势 单击控制层显隐: 显示");
         resetHideTimer();
       } else {
         setControlsVisible(false);
+        logFeedback("操作 播放器 手势 单击控制层显隐: 隐藏");
       }
-    }, 280);
+    }, 350);
   };
 
   const gestureResponder = useRef(
@@ -1058,7 +1088,8 @@ export function PlayerPage({
           if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
           const d = playerRef.current?.duration || stateRef.current.duration || 0;
           const w = zoneWidthRef.current || 300;
-          const target = Math.max(0, Math.min(d || 0, (st.time || 0) + scrubDeltaSeconds(dx, w, d || 0)));
+          const rawTarget = (st.time || 0) + scrubDeltaSeconds(dx, w, d || 0);
+          const target = d > 0 ? Math.max(0, Math.min(d, rawTarget)) : Math.max(0, rawTarget);
           scrubTargetRef.current = target;
           setGestureHud({ type: "scrub", value: formatPlayerTime(target), delta: Math.round(target - (st.time || 0)) });
           return;
@@ -1148,6 +1179,7 @@ export function PlayerPage({
     if (!w) return;
     const frac = Math.max(0, Math.min(1, locationX / w));
     const d = player.duration || duration || 0;
+    if (!(d > 0)) return;
     const seekT = frac * d;
     try {
       player.currentTime = seekT;
@@ -1180,6 +1212,7 @@ export function PlayerPage({
   const lockPlayer = () => {
     setLocked(true);
     setControlsVisible(false);
+    logFeedback("操作 播放器 控件 锁屏点击控制层隐藏");
     showToast(t("lockedTapHint"));
   };
 
@@ -1244,9 +1277,7 @@ export function PlayerPage({
             : null,
         ]}
         onLayout={(e) => { setZoneWidth(e.nativeEvent.layout.width); setZoneHeight(e.nativeEvent.layout.height); }}
-        {...gestureResponder.panHandlers}
       >
-        {/* pointerEvents=none：原生视频面不吞触摸，点按/手势落到父层手势区（暂停/返回可达） */}
         <VideoView
           testID="player-video-view"
           pointerEvents="none"
@@ -1257,6 +1288,9 @@ export function PlayerPage({
           nativeControls={false}
           allowsPictureInPicture={pipSupported}
         />
+        {/* 手势层与控件同为兄弟层：控件在上层先接触摸，手势层只接
+            其余区域，父层不参与 responder 协商抢夺控件点按 */}
+        <View style={styles.gestureLayer} {...gestureResponder.panHandlers} />
         {/* 亮度遮罩（RN 无系统亮度 API：<1 黑色遮罩、>1 白色提亮近似） */}
         {brightness > 1 ? <View pointerEvents="none" style={[styles.brightnessMask, { backgroundColor: C.onPurple, opacity: (brightness - 1) * 0.25 }]} /> : null}
         {/* L01 方向切换过渡遮罩：pending 盖住旋转过程，沉浸态落定才翻 */}
@@ -1335,8 +1369,50 @@ export function PlayerPage({
           </View>
         ) : null}
 
-        {/* 暂停态：中央大播放钮 */}
-        {!isPlaying && !ended && !locked && !error ? (
+        {/* 中心三钮：-10/暂停播放/+10，与控制层同显同隐，锁屏/失败隐藏；
+            直播与进度条同口径隐藏 ±10、保留中心暂停/播放；与缓冲提示
+            同口径隐藏：buffering 或首帧前播放中（!hasFrame && isPlaying，
+            未 emit loading 时 buffering 仍为假）整组不出现，不与缓冲
+            提示同屏，底栏播放钮保留；首帧后恢复 */}
+        {controlsVisible && !locked && !error && !buffering && (hasFrame || !isPlaying) && !(ended && isDrama && selectedEpisode < (item.episodes || 1)) ? (
+          <View pointerEvents="box-none" style={styles.centerMask}>
+            <View pointerEvents="box-none" style={[styles.centerRow, landscape ? styles.centerRowLandscape : null]}>
+              {!isLive ? (
+              <Pressable
+                style={styles.centerSideBtn}
+                accessibilityRole="button"
+                accessibilityLabel={t("rewind10")}
+                onPress={() => { seekBy(-10, "中心控件"); resetHideTimer(); }}
+              >
+                <Feather name="rotate-ccw" size={24} color={C.textOnMedia} />
+                <Text style={styles.centerSideText}>10</Text>
+              </Pressable>
+              ) : null}
+              <Pressable
+                style={styles.centerMainBtn}
+                accessibilityRole="button"
+                accessibilityLabel={isPlaying ? t("pause") : t("play")}
+                onPress={() => togglePlay("中心控件")}
+              >
+                <Feather name={isPlaying ? "pause" : "play"} size={28} color={C.textOnMedia} />
+              </Pressable>
+              {!isLive ? (
+              <Pressable
+                style={styles.centerSideBtn}
+                accessibilityRole="button"
+                accessibilityLabel={t("forward10")}
+                onPress={() => { seekBy(10, "中心控件"); resetHideTimer(); }}
+              >
+                <Feather name="rotate-cw" size={24} color={C.textOnMedia} />
+                <Text style={styles.centerSideText}>10</Text>
+              </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
+
+        {/* 暂停态且控制层隐藏：中央大播放钮指示（控制层可见时中心钮承担） */}
+        {!isPlaying && !ended && !locked && !error && !controlsVisible ? (
           <View pointerEvents="none" style={styles.centerMask}>
             <View style={styles.pausedBtn}>
               <Feather name="play" size={26} color={C.textOnMedia} />
@@ -1518,7 +1594,7 @@ export function PlayerPage({
             ) : null}
             <View style={styles.controls} pointerEvents="box-none">
               {!error ? (
-              <Pressable style={styles.ctlBtn} onPress={togglePlay} accessibilityLabel={isPlaying ? t("pause") : t("play")}>
+              <Pressable style={styles.ctlBtn} onPress={() => togglePlay()} accessibilityLabel={isPlaying ? t("pause") : t("play")}>
                 <Feather name={isPlaying ? "pause" : "play"} size={21} color={C.textOnMedia} />
               </Pressable>
               ) : null}
@@ -1778,6 +1854,26 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     overflow: "hidden",
   },
   centerMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
+  gestureLayer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
+  centerRow: { flexDirection: "row", alignItems: "center", gap: 40 },
+  centerRowLandscape: { gap: 72 },
+  centerSideBtn: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: "rgba(0,0,0,0.55)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  centerMainBtn: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: "rgba(0,0,0,0.55)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  centerSideText: { color: C.textOnMedia, fontSize: 11, lineHeight: 13 },
   nextBigBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 28, paddingVertical: 14, minHeight: 52, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 6 },
   nextBigText: { color: C.onPurple, fontSize: 15, fontWeight: "700" },
   hudWrap: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
@@ -1871,9 +1967,9 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   },
   lockBtnText: { fontSize: 15 },
   bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.35)", paddingLeft: (compactControls ? 6 : 10) + leftInset, paddingRight: (compactControls ? 6 : 10) + rightInset, paddingBottom: bottomPadding },
-  progressRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 },
+  progressRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 0 },
   timeText: { color: C.textOnMedia, fontSize: 13, minWidth: 40, textAlign: "center" },
-  track: { flex: 1, height: 24, justifyContent: "center" },
+  track: { flex: 1, height: 36, justifyContent: "center" },
   trackBuffered: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.45)" },
   trackPlayed: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: C.purple },
   trackThumb: { position: "absolute", width: 14, height: 14, borderRadius: 7, backgroundColor: C.textOnMedia, marginLeft: -7 },
@@ -1883,7 +1979,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   transitionMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.45)", alignItems: "center", justifyContent: "center" },
   pipIcon: { width: 22, height: 16, borderWidth: 2, borderColor: C.textOnMedia, borderRadius: 3, justifyContent: "flex-end", alignItems: "flex-end", padding: 1 },
   pipIconInner: { width: 8, height: 6, backgroundColor: C.textOnMedia, borderRadius: 1 },
-  progressRowLandscape: { paddingVertical: 2 },
+  progressRowLandscape: { paddingVertical: 0 },
   ctlText: { color: C.textOnMedia, fontSize: 17 },
   ctlDisabled: { opacity: 0.35 },
   ctlSpacer: { flex: 1 },

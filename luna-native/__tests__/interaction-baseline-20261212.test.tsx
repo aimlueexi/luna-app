@@ -231,15 +231,15 @@ describe("高：Q1-Q3", () => {
     await fireEvent.press(utils.getByLabelText("片901"));
     await waitFor(() => utils.getByText(/播放第1集/));
     await fireEvent.press(utils.getByText(/播放第1集/));
-    await waitFor(() => utils.getByLabelText("暂停"));
+    await waitFor(() => utils.getAllByLabelText("暂停")[1]);
     await fireEvent.press(utils.getByLabelText("画质"));
     await waitFor(() => utils.getByText("1080P"));
     await pressBack();
     // 抽屉关、播放器未关（暂停钮仍在）
     await waitFor(() => expect(utils.queryByText("1080P")).toBeNull());
-    utils.getByLabelText("暂停");
+    utils.getAllByLabelText("暂停")[1];
     await pressBack();
-    await waitFor(() => expect(utils.queryByLabelText("暂停")).toBeNull());
+    await waitFor(() => expect(utils.queryAllByLabelText("暂停")).toHaveLength(0));
   });
 
   it("Q2 偏好画质 720P 起播自动应用（轨道就绪后 maxResolution 高度=720）", async () => {
@@ -267,7 +267,7 @@ describe("高：Q1-Q3", () => {
 describe("中：Q4-Q12/Q16/Q19", () => {
   it("Q4 占位入口隐藏或置灰带待实现（投屏/画中画/自动跳过/广告过滤）", async () => {
     const { utils } = await renderPlayer();
-    await waitFor(() => utils.getByLabelText("暂停"));
+    await waitFor(() => utils.getAllByLabelText("暂停")[1]);
     for (const label of ["投屏", "画中画"]) {
       const node = utils.queryByLabelText(label);
       if (node) {
@@ -311,7 +311,7 @@ describe("中：Q4-Q12/Q16/Q19", () => {
 
   it("Q5 播放器控制层有字幕入口，点开可开关", async () => {
     const { utils } = await renderPlayer();
-    await waitFor(() => utils.getByLabelText("暂停"));
+    await waitFor(() => utils.getAllByLabelText("暂停")[1]);
     const btn = utils.getByLabelText("字幕");
     await fireEvent.press(btn);
     await waitFor(() => {
@@ -385,7 +385,7 @@ describe("中：Q4-Q12/Q16/Q19", () => {
 
   it("Q9 控制层显示时单击只显隐不暂停", async () => {
     const { utils } = await renderPlayer();
-    await waitFor(() => utils.getByLabelText("暂停"));
+    await waitFor(() => utils.getAllByLabelText("暂停")[1]);
     mockPlayer.pause.mockClear();
     await tapZone(utils);
     // 等过 280ms 单击判定窗（条件等待上限 900ms），期间不得 pause

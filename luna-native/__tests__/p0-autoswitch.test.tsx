@@ -212,7 +212,7 @@ const openPlayer = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("播放测试剧"));
   await waitFor(() => utils.getByText(/播放第1集/), { timeout: 15000 });
   await fireEvent.press(utils.getByText(/播放第1集/));
-  await waitFor(() => utils.getByLabelText("暂停"), { timeout: 15000 });
+  await waitFor(() => utils.getAllByLabelText("暂停")[1], { timeout: 15000 });
 };
 const replacedUris = () => mockPlayer.replace.mock.calls.map((c: any[]) => String(c[0]?.uri || ""));
 
@@ -348,7 +348,7 @@ describe("P0：安卓返回键层级顺序", () => {
     await waitFor(() => utils.getByText("资源与测速"), { timeout: 15000 });
     expect(await pressBack()).toBe(true);
     await waitFor(() => expect(utils.queryByText("资源与测速")).toBeNull(), { timeout: 15000 });
-    utils.getByLabelText("暂停");
+    utils.getAllByLabelText("暂停")[1];
   });
 
   it("P0-3.2 详情打开时返回键关详情回列表；搜索打开时关搜索", async () => {
@@ -403,7 +403,7 @@ beforeEach(async () => {
     const utils = await renderApp();
     await waitFor(() => utils.getByText("CCTV-1 综合"), { timeout: 15000 });
     await fireEvent.press(utils.getByLabelText("CCTV-1 综合"));
-    await waitFor(() => utils.getByLabelText("暂停"), { timeout: 15000 });
+    await waitFor(() => utils.getAllByLabelText("暂停")[1], { timeout: 15000 });
     expect(replacedUris().some((u: string) => u.includes("cctv1.m3u8"))).toBe(true);
     expect(utils.queryByLabelText("选集")).toBeNull();
     await waitFor(async () => {

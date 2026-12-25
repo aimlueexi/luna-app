@@ -1346,6 +1346,12 @@ export function mergeCmsClassesCache(
   return out;
 }
 
+export type SourceLatestOptions = {
+  targetCount?: number;
+  topUpDeadlineMs?: number;
+  onProvisional?: (r: SourceLatestResult) => void;
+};
+
 // 最新上映=启动测速竞速（v3，并发 4）：去默认源 1.2 秒优先窗口，最快
 // 非空源立即胜出成为 active 数据源；默认源经 orderSourcesForData 排竞速
 // 首位进首波并发，快源空/失败时默认及其余源兜底，全失败落失败态+逐源
@@ -1353,10 +1359,21 @@ export function mergeCmsClassesCache(
 // 净化后非空即胜出不等 ac=list，净化后空不胜出继续等 ac=list/其余源；
 // 胜出 abort 其余，迟到不覆盖。elapsedMs=胜出源 videolist 段耗时
 // （ac=list 列表回落胜出时为该源总耗时），全失败为整轮耗时。
+// 传 opts 时进暂定补齐：首个非空但 <targetCount（默认 12）先经
+// onProvisional 暂定回调（只供上屏）并继续竞速，后续条数更多者再暂定
+// 回调；等长后到源带 classes 且 best 无表时取带表者为 best（不重复暂定
+// 回调，终局替换上屏），防分类表因等长停在先到无表源而丢失；任一源
+// >=targetCount 立即终局并 abort 全部在途请求（含胜出源
+// 自己的 ac=list，ctrl 不提前移出集合）；暂定后 topUpDeadlineMs（默认
+// 4000）内仍无满额源，或全源落定，取条数最多者终局。暂定胜出源的
+// ac=list 迟到到达时回填 best.classes（仅当它仍是 best），终局取已
+// 到达的分类表；截止先到则 abort 在途 ac=list、取当时已到达者。
+// 不传 opts 保持最快非空立即胜出。
 export async function fetchSourceLatest(
   videoSources: VideoSource[],
   adultFilter: boolean,
   hideAdultSource: boolean,
+  opts?: SourceLatestOptions,
 ): Promise<SourceLatestResult> {
   const pool0 = videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult));
   const nonTest = pool0.filter((x) => !isTestSource(x));
@@ -1364,17 +1381,41 @@ export async function fetchSourceLatest(
   const failures: SourceFailure[] = [];
   if (ordered.length === 0) return { items: [], classes: [], source: null, fellBack: false, failures, elapsedMs: 0 };
   const raceT0 = Date.now();
+  const topUp = !!opts;
+  const targetCount = Math.max(1, Math.floor(opts?.targetCount ?? 12) || 12);
+  const topUpDeadlineMs = Math.max(0, opts?.topUpDeadlineMs ?? 4000);
   return new Promise<SourceLatestResult>((resolve) => {
     let done = false;
     let settled = 0;
     let cursor = 0;
+    let best: SourceLatestResult | null = null;
+    let topUpTimer: ReturnType<typeof setTimeout> | null = null;
     const ctrls = new Set<AbortController>();
     const finish = (r: SourceLatestResult) => {
       if (done) return;
       done = true;
+      if (topUpTimer) { clearTimeout(topUpTimer); topUpTimer = null; }
+      // 全 abort（含胜出源在途 ac=list）：ctrl 只在终局后移出集合
       ctrls.forEach((c) => { try { c.abort(); } catch {} });
+      ctrls.clear();
       failures.sort((a, b) => a.idx - b.idx);
       resolve({ ...r, failures });
+    };
+    const finishBestOrFail = () => {
+      if (best) finish(best);
+      else finish({ items: [], classes: [], source: null, fellBack: false, failures, elapsedMs: Date.now() - raceT0 });
+    };
+    // best 的 ac=list 是否已落定（回填完成）：全源 settled 后终局等它，
+    // 但不占 worker；截止定时器先到则直接终局取已到达分类表
+    let bestListWait: Promise<void> | null = null;
+    let bestListDone = true;
+    const maybeFinish = () => {
+      if (done || settled < ordered.length) return;
+      if (best && !bestListDone && bestListWait) {
+        void bestListWait.then(maybeFinish);
+        return;
+      }
+      finishBestOrFail();
     };
     const worker = async () => {
       while (cursor < ordered.length && !done) {
@@ -1390,34 +1431,64 @@ export async function fetchSourceLatest(
         const pV = fetchJsonViaProxy(`${base}?ac=videolist`, "", "", TIMEOUT_LIST, ctrl?.signal, "background", (ms) => { queueWaitV = ms; }).then((d) => { dv = d; }).catch((e) => { errV = e; });
         const pL = fetchJsonViaProxy(`${base}?ac=list`, "", "", TIMEOUT_LIST, ctrl?.signal, "background", (ms) => { queueWaitL = ms; }).then((d) => { dl = d; }).catch((e) => { errL = e; });
         await pV;
+        if (done) return;
         const videolistMs = Math.max(0, Date.now() - attemptT0 - queueWaitV);
         const listV = sanitizeCmsList(dv?.list);
-        // videolist 净化后非空即胜出，分类表不等（dl 已回则带上，未回为空
-        // 由 App 用缓存表/分类页补取）；畸形全坏按空继续等 ac=list 落定
+        // videolist 净化后非空即胜出/暂定，分类表不等（dl 已回则带上，
+        // 未回暂空、暂定终局前回填，见下）；畸形全坏按空继续等 ac=list
         if (listV.length === 0) await pL;
-        if (ctrl) ctrls.delete(ctrl);
-        settled += 1;
         if (done) return;
         const list = listV.length > 0 ? listV : sanitizeCmsList(dl?.list);
         if (list.length > 0) {
-          finish({
-            items: list.slice(0, 12).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")),
-            classes: Array.isArray(dl?.class) ? dl.class : [],
+          const classOf = (d: any) => (Array.isArray(d?.class) && d.class.length > 0 ? d.class : null);
+          const result: SourceLatestResult = {
+            items: list.slice(0, topUp ? targetCount : 12).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")),
+            classes: classOf(dl) ?? classOf(dv) ?? [],
             source: src,
             fellBack: idx > 0,
             failures,
             // 双腿并行排队重叠，扣较大一腿等待，不重复扣
             elapsedMs: listV.length > 0 ? videolistMs : Math.max(0, Date.now() - attemptT0 - Math.max(queueWaitV, queueWaitL)),
-          });
-          return;
+          };
+          if (!topUp || list.length >= targetCount) {
+            // ctrl 仍在集合内，finish 全 abort 含本源在途 ac=list
+            finish(result);
+            return;
+          }
+          // 条数更多者胜；等长时带 classes 者胜无表 best（分类表不丢，
+          // 源与表同源不串套）；等长同有/同无表保留先到者
+          const equalSwap = !!best && result.items.length === best.items.length && result.classes.length > 0 && best.classes.length === 0;
+          if (!best || result.items.length > best.items.length || equalSwap) {
+            const firstProvisional = !best;
+            best = result;
+            // ac=list 迟到回填：仅当它仍是 best（被条数更多者取代则
+            // 不回填，防别源分类表套用）；worker 不等它、照常取下一源
+            bestListDone = false;
+            bestListWait = pL.then(() => {
+              const lateClasses = classOf(dl);
+              if (best === result) {
+                if (lateClasses) best.classes = lateClasses;
+                bestListDone = true;
+              }
+            });
+            // 等长换带表者不重复暂定（条数未增，终局替换上屏即可）
+            if (!equalSwap) {
+              try { opts?.onProvisional?.({ ...result, failures: [...failures] }); } catch { /* 暂定回调异常不中断竞速 */ }
+            }
+            if (firstProvisional && !done) {
+              topUpTimer = setTimeout(finishBestOrFail, topUpDeadlineMs);
+            }
+          }
+          settled += 1;
+          maybeFinish();
+          continue;
         }
+        settled += 1;
         const err = errV || errL;
         const reason = err ? sourceFailureReason(err) : "暂无数据";
         const code = !err ? "empty" : reason === "超时" ? "timeout" : reason.startsWith("HTTP") ? "http" : "conn";
         failures.push({ id: src.id, name: src.name, api: src.api, reason, code: code as any, httpStatus: code === "http" ? Number(reason.replace(/\D/g, "")) : undefined, idx });
-        if (settled >= ordered.length) {
-          finish({ items: [], classes: [], source: null, fellBack: false, failures, elapsedMs: Date.now() - raceT0 });
-        }
+        maybeFinish();
       }
     };
     const n = Math.min(4, ordered.length);

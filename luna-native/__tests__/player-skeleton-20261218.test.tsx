@@ -388,7 +388,7 @@ describe("播放骨架屏（2026-12-18）", () => {
     utils.getByTestId("player-skeleton");
     await act(async () => { aGate.resolve(jsonRes({ list: [vod701] })); });
     await waitFor(() => utils.getByTestId("player-video-view"), { timeout: 6000 });
-    await waitFor(() => utils.getByLabelText("暂停"), { timeout: 6000 });
+    await waitFor(() => utils.getAllByLabelText("暂停")[1], { timeout: 6000 });
     expect(utils.queryByTestId("player-skeleton")).toBeNull();
     // 续播第 2 集：起播地址为 a.com/2.m3u8
     await waitFor(

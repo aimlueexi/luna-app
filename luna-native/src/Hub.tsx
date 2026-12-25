@@ -34,6 +34,8 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, lang, watchHistory, setWatchHistory, myWatchlist, setMyWatchlist, showToast, openCmsDetail, playItemWithDetail, goHome } = ctx;
+  // 水合未完成（品牌门兜底放行）时清单未知：空态/计数不得下假结论
+  const hydrated = ctx.ready !== false;
   const [hubTabState, setHubTabState] = useState<HubTab>("watchlist");
   const hubTab = tabProp ?? hubTabState;
   const setHubTab = (t: HubTab) => { setHubTabState(t); onTabChange?.(t); };
@@ -191,11 +193,15 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
       </View>
       <View style={styles.sectionHead}>
         <Text style={styles.sectionTitle}>{hubTab === "watchlist" ? t("secWatchlist") : hubTab === "history" ? t("secHistory") : t("secContinue")}</Text>
-        <Text style={styles.sectionCount}>{tf("secCount", { v0: sectionCount })}</Text>
+        <Text style={styles.sectionCount}>{hydrated ? tf("secCount", { v0: sectionCount }) : "…"}</Text>
       </View>
 
       <ScrollView style={styles.flex} contentContainerStyle={styles.listContent} scrollEventThrottle={16} onScroll={(e) => logFeedbackThrottled("hub", `操作 追剧 滚动: ${hubTab} y=${Math.round(e.nativeEvent.contentOffset.y)}`)}>
-        {hubTab === "watchlist" ? (
+        {!hydrated && sectionCount === 0 ? (
+          <View style={styles.empty}>
+            <Text style={styles.emptyDesc}>{t("loadingText")}</Text>
+          </View>
+        ) : hubTab === "watchlist" ? (
           sortedWatchlistItems.length === 0 ? (
             emptyView("bookmark", t("watchlistEmpty"), t("watchlistEmptyHint"), true)
           ) : (

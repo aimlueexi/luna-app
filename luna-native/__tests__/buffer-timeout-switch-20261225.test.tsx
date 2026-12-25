@@ -16,7 +16,7 @@
 // 修前证据口径：__setFirstFrameSwitchMsForTest 尚不存在时注入为 no-op，
 // 用例按旧代码（15s 单阶段、注入中途值 3000）真实跑出红/绿，不以
 // TypeError 冒充失败；19 条单独断言该导出必须存在。
-import { act, cleanup, fireEvent, render } from "@testing-library/react-native";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { Dimensions } from "react-native";
 import * as SafeArea from "react-native-safe-area-context";
@@ -575,10 +575,10 @@ describe("缓冲超时自动换源 B+ 双阶段（架构师 19 条）", () => {
     const { utils, onAutoSwitch } = await renderPlayer();
     await emit("statusChange", { status: "loading" });
     await advance(400);
-    await fireEvent.press(utils.getByLabelText("暂停"));
+    await fireEvent.press(within(utils.getByTestId("player-bottom-bar")).getByLabelText("暂停"));
     await advance(MID_MS * 2);
     expect(onAutoSwitch).not.toHaveBeenCalled();
-    await fireEvent.press(utils.getByLabelText("播放"));
+    await fireEvent.press(within(utils.getByTestId("player-bottom-bar")).getByLabelText("播放"));
     await advance(FIRST_MS - 1);
     expect(onAutoSwitch).not.toHaveBeenCalled();
     await advance(1);
@@ -900,7 +900,7 @@ const runPropertyRounds = async (chunk: number, rounds: number) => {
       } else if (r < 0.82) {
         // 暂停恢复：抽屉开/错误层/控制栏淡出时记 noop
         const label = userPaused ? "播放" : "暂停";
-        const btn = !drawerOpen && !errorActive ? utils.queryByLabelText(label) : null;
+        const btn = !drawerOpen && !errorActive ? utils.queryAllByLabelText(label)[1] ?? null : null; // [1]=底栏钮（[0]中心钮同 label）
         if (btn) {
           seq.push(userPaused ? "resume" : "pause");
           userPaused = !userPaused;

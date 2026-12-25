@@ -75,6 +75,8 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, showToast } = ctx;
+  // 兜底期写动作（日志开关/草稿/清空）禁用，导出反馈保留可用
+  const hydrated = ctx.ready !== false;
   const [enabled, setEnabled] = useState(isFeedbackEnabled());
   const [logCount, setLogCount] = useState(getFeedbackLogs().length);
   const [description, setDescriptionState] = useState(getFeedbackDraft());
@@ -90,7 +92,7 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
   // WCAG 4.5；页内改深红（浅底 5.94:1、白字 6.47:1），深色保持亮红
   const dangerText = C.diagFail;
   const dangerBg = C.dangerBg;
-  const clearDisabled = exporting || logCount === 0;
+  const clearDisabled = exporting || logCount === 0 || !hydrated;
 
   useEffect(() => {
     const sync = () => {
@@ -109,6 +111,7 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
   }, [clearDisabled]);
 
   const toggleEnabled = () => {
+    if (!hydrated) return;
     // 包D-2 关日志先记后关：关闭动作本身落日志，时间线不断环；
     // 开启先开后记。SettingSwitch 通用日志抑制，防重复/被拦截
     if (isFeedbackEnabled()) {
@@ -283,6 +286,7 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
           desc={t("feedbackDiagDesc")}
           on={enabled}
           onToggle={toggleEnabled}
+          disabled={!hydrated}
           suppressLog
         />
       </View>
@@ -299,6 +303,7 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
           accessibilityLabel={t("feedbackDescLabel")}
           maxLength={FEEDBACK_DESC_LIMIT}
           multiline
+          editable={hydrated}
         />
         <Text style={styles.descCount}>{`${description.length}/${FEEDBACK_DESC_LIMIT}`}</Text>
       </View>

@@ -49,7 +49,7 @@
 //   固定 paddingHorizontal 16、card 固定 paddingBottom 20，横屏左 44/右 34/
 //   底 21 时各边都不够。竖屏 insets 左右通常为 0，垫法不得把竖屏抽屉撑变形。）
 // 性能（章程规范7）：条件等待 waitFor，无固定真实 sleep，不渲染全量列表。
-import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render, waitFor, within } from "@testing-library/react-native";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { BackHandler, StatusBar, StyleSheet } from "react-native";
@@ -274,7 +274,7 @@ const openPlayer = async (utils: any) => {
   // 合并等待段：一个 waitFor 同时等落定状态（暂停钮+下方简介标记），
   // 不再四段串行各烧一份预算、末段等附带文本（#34 超时点）
   await waitFor(() => {
-    utils.getByLabelText("暂停");
+    utils.getAllByLabelText("暂停")[1];
     utils.getByText("横屏简介标记文本");
   }, WAIT);
   // 主源已落定，放行备用源列表（空列表迟到不得抢源）并 flush 落定
@@ -395,7 +395,7 @@ describe("播放器横屏方案A（页内横屏）", () => {
     expect(mockEnterFullscreen).not.toHaveBeenCalled();
     expectBelowHidden(utils);
     expect(iconCount(utils, "minimize")).toBeGreaterThan(0);
-    utils.getByLabelText("暂停");
+    utils.getAllByLabelText("暂停")[1];
     fullscreenBtn(utils);
     utils.getByLabelText("返回");
   }, 40000);
@@ -444,7 +444,7 @@ describe("播放器横屏方案A（页内横屏）", () => {
     expect(await pressBack()).toBe(true);
     await waitFor(() => expect(lockCalls()).toEqual([5, 3]), WAIT);
     // 仍在播放器、下方恢复
-    utils.getByLabelText("暂停");
+    utils.getAllByLabelText("暂停")[1];
     fullscreenBtn(utils);
     expectBelowVisible(utils);
     expect(await pressBack()).toBe(true);
@@ -458,7 +458,7 @@ describe("播放器横屏方案A（页内横屏）", () => {
     await waitFor(() => expectBelowHidden(utils), WAIT);
     await fireEvent.press(utils.getByLabelText("返回"));
     await waitFor(() => expect(lockCalls()).toEqual([5, 3]), WAIT);
-    utils.getByLabelText("暂停");
+    utils.getAllByLabelText("暂停")[1];
     expectBelowVisible(utils);
     await fireEvent.press(utils.getByLabelText("返回"));
     await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull(), WAIT);
@@ -508,7 +508,7 @@ describe("播放器横屏方案A（页内横屏）", () => {
     });
     await fireEvent.press(fullscreenBtn(utils));
     await waitFor(() => expect(lockCalls()).toContain(5), WAIT);
-    utils.getByLabelText("暂停");
+    utils.getAllByLabelText("暂停")[1];
     fullscreenBtn(utils);
     expect(mockEnterFullscreen).not.toHaveBeenCalled();
   }, 40000);
@@ -545,11 +545,11 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     // 换源完成仍横屏：下方仍隐藏、未 lock 竖屏、控制行在
     expectBelowHidden(utils);
     expect(lockCalls()).toEqual([5]);
-    utils.getByLabelText("暂停");
+    utils.getAllByLabelText("暂停")[1];
     // 硬件返回先退横屏（不得被换源后重注册的 App 层返回抢先关播放器）
     expect(await pressBack()).toBe(true);
     await waitFor(() => expect(lockCalls()).toEqual([5, 3]), WAIT);
-    utils.getByLabelText("暂停");
+    utils.getAllByLabelText("暂停")[1];
     fullscreenBtn(utils);
     expectBelowVisible(utils);
     expect(await pressBack()).toBe(true);
@@ -584,7 +584,7 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     expect(lockCalls()).toEqual([5]);
     expect(await pressBack()).toBe(true);
     await waitFor(() => expect(lockCalls()).toEqual([5, 3]), WAIT);
-    utils.getByLabelText("暂停");
+    utils.getAllByLabelText("暂停")[1];
     expectBelowVisible(utils);
     expect(await pressBack()).toBe(true);
     await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull(), WAIT);
@@ -606,7 +606,7 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     expectBelowHidden(utils);
     expect(iconCount(utils, "minimize")).toBeGreaterThan(0);
     expect(iconCount(utils, "maximize")).toBe(0);
-    utils.getByLabelText("暂停");
+    utils.getAllByLabelText("暂停")[1];
     // 二次返回关闭播放器逃生，不困死在横屏（卸载清理至多再补一发锁竖）
     expect(await pressBack()).toBe(true);
     await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull(), WAIT);
@@ -622,7 +622,7 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     await waitFor(() => expectBelowHidden(utils), WAIT);
     expect(cumulativeInset(utils.getByLabelText("返回"), "left")).toBeGreaterThanOrEqual(44);
     expect(cumulativeInset(utils.getByLabelText("音量"), "right")).toBeGreaterThanOrEqual(34);
-    expect(cumulativeInset(utils.getByLabelText("暂停"), "left")).toBeGreaterThanOrEqual(44);
+    expect(cumulativeInset(within(utils.getByTestId("player-bottom-bar")).getByLabelText("暂停"), "left")).toBeGreaterThanOrEqual(44);
     expect(cumulativeInset(fullscreenBtn(utils), "right")).toBeGreaterThanOrEqual(34);
   }, 40000);
 

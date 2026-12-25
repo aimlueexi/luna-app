@@ -8,6 +8,7 @@ import {
   AppState,
   BackHandler,
   FlatList,
+  Image,
   Keyboard,
   Modal,
   Pressable,
@@ -20,6 +21,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { Feather, Ionicons } from "@expo/vector-icons";
+import * as SplashScreen from "expo-splash-screen";
 import { GradientFill } from "./src/GradientFill";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { orientationController } from "./src/orientation";
@@ -90,12 +92,21 @@ import { LiveSourcePage, TvboxPage, VideoSourcePage } from "./src/Sources";
 import { FeedbackPage } from "./src/Feedback";
 import { installFeedbackErrorHandlers, logFeedback, logFeedbackThrottled, resetFeedbackState } from "./src/feedbackLog";
 
-// 全局异常生产者：启动即链式包装 ErrorUtils（记诊断日志不吞异常）
+// 注意 ES import 提升：下方 import 与上方 import 一并先求值，本段
+// 语句在全部 import 求值后才执行，并非「启动第一时间」——其它模块
+// 副作用可能先于此发生。故 preventAutoHideAsync 只是模块求值后尽早
+// 保持原生 splash 到 JS 品牌门接管（水合 ready 或 3 秒兜底时 hide），
+// 不能保证 splash 在此之前不被系统自动隐藏；品牌门与 splash 同底色
+// 同图标尺寸（128）使交接无跳变。异常处理器同理为求值后链式包装
+// ErrorUtils（记诊断日志不吞异常），import 期异常不在其覆盖内。
 installFeedbackErrorHandlers();
+try {
+  void SplashScreen.preventAutoHideAsync().catch(() => {});
+} catch { /* splash 不可用不阻断启动 */ }
 import { DEFAULT_FILTER_RULES, DataPage } from "./src/DataConfig";
 import { Sheet, backGuardOpen, landscapeBackGuardOpen } from "./src/Sheet";
 import { loadLockFail, lockRemainingMs, recordLockFail, resetLockFail } from "./src/lockFail";
-import { ThemeContext, getTokens, resolveTheme, useSystemColorScheme, useThemeTokens, type ThemeTokens } from "./src/theme";
+import { ThemeContext, darkTokens, getTokens, resolveTheme, useSystemColorScheme, useThemeTokens, type ThemeTokens } from "./src/theme";
 import type { AdRule, AppCtx, NetworkProxy, TvboxSub } from "./src/ctx";
 import { catLabel, resolveLang, tr, trf, type LangCode, type LangSetting } from "./src/i18n";
 import {
@@ -339,6 +350,19 @@ function AppContent() {
   const tf = useCallback((key: string, vars: Record<string, any>) => trf(lang, key, vars), [lang]);
 
   const [ready, setReady] = useState(false);
+  // 品牌启动门：水合未完成恒深底品牌屏，ready 或 3 秒兜底放行；
+  // 兜底放行后 ready 仍为 false，首页/分类/搜索禁无源/无内容结论
+  const [bootGateTimedOut, setBootGateTimedOut] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setBootGateTimedOut(true), 3000);
+    return () => clearTimeout(timer);
+  }, []);
+  useEffect(() => {
+    if (!ready && !bootGateTimedOut) return;
+    try {
+      void SplashScreen.hideAsync().catch(() => {});
+    } catch { /* splash 已隐藏/不可用不阻断 */ }
+  }, [ready, bootGateTimedOut]);
   const [disclaimerAccepted, setDisclaimerAccepted] = useState(true);
   const [disclaimerExited, setDisclaimerExited] = useState(false);
   const [videoSources, setVideoSources] = useState<VideoSource[]>([]);
@@ -2086,7 +2110,13 @@ function AppContent() {
   const [sourceLatestState, setSourceLatestState] = useState<"idle" | "loading" | "ok" | "fail">("idle");
   const [latestRetryNonce, setLatestRetryNonce] = useState(0);
   const [latestFailures, setLatestFailures] = useState<SourceFailure[]>([]);
-  const latestCacheRef = useRef<VideoItem[]>([]);
+  // 内存缓存同样带源池指纹：换池清零，终局全失败只认同池缓存兜底，
+  // 旧池缓存不得串屏冒充新池 ok
+  const latestCacheRef = useRef<{ items: VideoItem[]; poolKey: string }>({ items: [], poolKey: "" });
+  // 已显示最新上映的出处（源池指纹）：终局单调守卫只认同池已显示，
+  // 换源池时旧池显示不作下限，终局照常替换（源切换语义不破）
+  const latestShownRef = useRef<{ items: VideoItem[]; poolKey: string }>({ items: [], poolKey: "" });
+  const latestGenRef = useRef(0);
   const [activeDataSourceId, setActiveDataSourceId] = useState<string | null>(null);
   const [cmsClasses, setCmsClasses] = useState<any[]>([]);
   // 分类表所属源 api：与当前数据源不一致视为无表，补取刷新（不拿别源的表套当前源）
@@ -2103,13 +2133,36 @@ function AppContent() {
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
+    const gen = ++latestGenRef.current;
     logFeedback("操作 首页 最新上映 加载开始");
     setSourceLatestState("loading");
     const poolKey = videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult)).map((x) => `${x.id}|${x.api}`).sort().join(",") + `|${adultFilter}|${hideAdultSource}`;
+    // 换池清零内存缓存（同池重试保留作失败兜底）
+    if (latestCacheRef.current.poolKey !== poolKey) latestCacheRef.current = { items: [], poolKey: "" };
+    // 换池 interim 立即清旧池显示：新池未暂定/未终局前也不得留旧池
+    // 内容在首页（如开启成人过滤后旧池成人内容）；同池重试 poolKey
+    // 不变，已显示保留不缩水
+    if (latestShownRef.current.poolKey !== poolKey && latestShownRef.current.items.length > 0) {
+      latestShownRef.current = { items: [], poolKey };
+      setSourceLatest([]);
+    }
     let freshResolved = false;
-    // 缓存兜底：绑定源池指纹+过滤状态、24h TTL、条目净化；新数据先到则缓存不覆盖
-    void getItem(K_LATEST_CACHE).then((raw) => {
-      if (cancelled || freshResolved || !raw) return;
+    let provisionalShown = false;
+    // 磁盘缓存读落定追踪：终局落账等它（封顶防死锁），超时后迟到
+    // 缓存并入 floor 并执行延后回写，防终局少条覆盖多条缓存降级
+    let cacheSettled = false;
+    let deferredCacheWrite: (() => void) | null = null;
+    // 单调下限：同池已显示/缓存/暂定三者条数最多者。终局少于下限时
+    // 屏幕不缩水、缓存不降级覆盖（健康/active/分类表/日志照常落账）；
+    // 换池时下限不含旧池已显示，终局替换语义不变。重试同池同理。
+    let floorItems: VideoItem[] =
+      latestShownRef.current.poolKey === poolKey ? latestShownRef.current.items : [];
+    // 缓存兜底：绑定源池指纹+过滤状态、24h TTL、条目净化；只作暂定
+    // 显示（<12 更不作终局），竞速照常跑。迟到缓存（暂定/终局之后才
+    // 读回）同样并入 floor：条数多于已显示时恢复显示，阻止终局少条
+    // 缩水/降级回写；暂定期不顶掉已上屏的暂定新数据，只抬 floor
+    const cachePromise = getItem(K_LATEST_CACHE).then((raw) => {
+      if (!raw) return;
       try {
         const parsed = JSON.parse(raw);
         if (parsed?.poolKey !== poolKey || !parsed?.savedAt || Date.now() - parsed.savedAt > 24 * 3600 * 1000) return;
@@ -2118,26 +2171,91 @@ function AppContent() {
           i && typeof i.id === "string" && typeof i.title === "string" && i.title &&
           (!i.cmsSourceApi || poolApis.has(i.cmsSourceApi)),
         ).map((i: any) => ({ ...i, poster: typeof i.poster === "string" && /^https?:\/\//.test(i.poster) ? i.poster : "" }));
-        if (items.length > 0 && !freshResolved) {
-          latestCacheRef.current = items;
-          setSourceLatest((prev) => (prev.length > 0 ? prev : items));
+        if (items.length === 0) return;
+        if (latestCacheRef.current.poolKey !== poolKey || items.length > latestCacheRef.current.items.length) {
+          latestCacheRef.current = { items, poolKey };
+        }
+        if (items.length > floorItems.length) floorItems = items;
+        if (cancelled || gen !== latestGenRef.current) return;
+        const shown = latestShownRef.current;
+        if (
+          (!freshResolved && !provisionalShown && (shown.poolKey !== poolKey || shown.items.length === 0)) ||
+          (freshResolved && shown.poolKey === poolKey && shown.items.length < items.length)
+        ) {
+          latestShownRef.current = { items, poolKey };
+          setSourceLatest(items);
+          if (freshResolved) setSourceLatestState("ok");
         }
       } catch { /* 坏缓存忽略 */ }
+    }).catch(() => { /* 读失败按无缓存 */ }).finally(() => {
+      cacheSettled = true;
+      if (deferredCacheWrite && !cancelled && gen === latestGenRef.current) deferredCacheWrite();
+      deferredCacheWrite = null;
     });
-    fetchSourceLatest(videoSources, adultFilter, hideAdultSource)
-      .then((r) => {
-        if (cancelled) return;
+    fetchSourceLatest(videoSources, adultFilter, hideAdultSource, {
+      targetCount: 12,
+      topUpDeadlineMs: 4000,
+      // 暂定只上屏：不写缓存/健康/active 源/分类表，终局才落账
+      onProvisional: (r) => {
+        if (cancelled || gen !== latestGenRef.current || r.items.length === 0) return;
+        provisionalShown = true;
+        if (r.items.length > floorItems.length) floorItems = r.items;
+        // 单调守卫只认同池已显示：换池暂定直接替换旧池显示（条数少也换），
+        // 同池才比条数不缩水
+        if (latestShownRef.current.poolKey !== poolKey || latestShownRef.current.items.length <= r.items.length) {
+          latestShownRef.current = { items: r.items, poolKey };
+          setSourceLatest(r.items);
+        }
+        setSourceLatestState("ok");
+        logFeedback(`操作 首页 最新上映 暂定上屏: ${r.items.length}条 源=${r.source?.name || ""} 后台补齐中`);
+      },
+    })
+      .then(async (r) => {
+        // 终局落账等磁盘缓存读落定再判 floor，防缓存 12 条迟到时
+        // 终局 5 条先落账缩水+降级覆盖；封顶 3 秒防存储挂起死锁，
+        // 超时先落账、磁盘回写延后到缓存读落定后按 floor 裁决
+        if (!cacheSettled) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 3000);
+            void cachePromise.then(() => { clearTimeout(timer); resolve(); });
+          });
+        }
+        if (cancelled || gen !== latestGenRef.current) return;
         freshResolved = true;
         if (r.items.length > 0) {
           if (r.source) recordHealthOk(r.source.api, Math.max(1, r.elapsedMs));
-          setSourceLatest(r.items);
-          latestCacheRef.current = r.items;
           setLatestFailures([]);
-          guardedSafeSet(K_LATEST_CACHE, JSON.stringify({ items: r.items, savedAt: Date.now(), poolKey }));
+          if (r.items.length < floorItems.length) {
+            // 终局少于已显示/缓存：屏幕保留下限持有者（同池已显示已
+            // 达下限则不动，避免旧池显示冒充时换成同池缓存），缓存
+            // 不降级覆盖；下限持有者作后续失败兜底
+            if (!(latestShownRef.current.poolKey === poolKey && latestShownRef.current.items.length >= floorItems.length)) {
+              latestShownRef.current = { items: floorItems, poolKey };
+              setSourceLatest(floorItems);
+            }
+            latestCacheRef.current = { items: floorItems, poolKey };
+          } else {
+            latestShownRef.current = { items: r.items, poolKey };
+            setSourceLatest(r.items);
+            latestCacheRef.current = { items: r.items, poolKey };
+            if (cacheSettled) {
+              guardedSafeSet(K_LATEST_CACHE, JSON.stringify({ items: r.items, savedAt: Date.now(), poolKey }));
+            } else {
+              // 缓存读超时未落定：回写延后，迟到缓存并入 floor 后
+              // 若 floor 更长则落 floor 不降级，否则落终局条目
+              deferredCacheWrite = () => {
+                const winner = floorItems.length > r.items.length ? floorItems : r.items;
+                latestCacheRef.current = { items: winner, poolKey };
+                guardedSafeSet(K_LATEST_CACHE, JSON.stringify({ items: winner, savedAt: Date.now(), poolKey }));
+              };
+            }
+          }
         } else {
           setLatestFailures(r.failures || []);
-          if (latestCacheRef.current.length > 0) setSourceLatest(latestCacheRef.current);
-          else setSourceLatest([]);
+          // 全失败只认同池缓存兜底；换池无同池缓存则清空旧池显示落失败态
+          const samePoolCache = latestCacheRef.current.poolKey === poolKey ? latestCacheRef.current.items : [];
+          latestShownRef.current = { items: samePoolCache, poolKey };
+          setSourceLatest(samePoolCache);
         }
         // ac=list 失败致分类表为空时回落该源未过期缓存表，不让分类页只剩固定签
         const freshClasses = sanitizeCmsClasses(r.classes);
@@ -2147,12 +2265,12 @@ function AppContent() {
         setCmsClassesApi(r.source && effectiveClasses.length > 0 ? r.source.api : null);
         if (r.source && freshClasses.length > 0) persistCmsClasses(r.source.api, freshClasses);
         setActiveDataSourceId(r.source ? r.source.id : null);
-        logFeedback(r.items.length > 0 ? `操作 首页 最新上映 加载完成成功: ${r.items.length}条 源=${r.source?.name || ""}` : `操作 首页 最新上映 加载失败: 0条 失败源${(r.failures || []).length}个`);
-        setSourceLatestState(r.items.length > 0 || latestCacheRef.current.length > 0 ? "ok" : "fail");
+        logFeedback(r.items.length > 0 ? `操作 首页 最新上映 加载完成成功: ${r.items.length}条 源=${r.source?.name || ""}${r.items.length < floorItems.length ? ` 终局少于已显示/缓存保留${floorItems.length}条不缩水` : ""}` : `操作 首页 最新上映 加载失败: 0条 失败源${(r.failures || []).length}个`);
+        setSourceLatestState(r.items.length > 0 || (latestCacheRef.current.poolKey === poolKey && latestCacheRef.current.items.length > 0) ? "ok" : "fail");
         if (r.fellBack && r.source) showToast(tf("srcFallback", { v0: r.source.name }));
       })
       .catch(() => {
-        if (!cancelled) { logFeedback("操作 首页 最新上映 加载失败"); setSourceLatestState("fail"); }
+        if (!cancelled && gen === latestGenRef.current) { logFeedback("操作 首页 最新上映 加载失败"); setSourceLatestState("fail"); }
       });
     return () => {
       cancelled = true;
@@ -3264,6 +3382,8 @@ function AppContent() {
   const [filledQuery, setFilledQuery] = useState<string | null>(null);
 
   const recordSearch = useCallback((q: string) => {
+    // 兜底期（ready=false）存量历史未知，提交落盘会覆盖存量，早退
+    if (!ready) return;
     markPersistExplicit(K_SEARCH_HISTORY);
     const query = q.trim();
     if (!query) return;
@@ -3273,7 +3393,7 @@ function AppContent() {
       guardedSafeSet(K_SEARCH_HISTORY, JSON.stringify(next));
       return next;
     });
-  }, [markPersistExplicit, guardedSafeSet]);
+  }, [ready, markPersistExplicit, guardedSafeSet]);
   // 同词提交语义（方案 A D3，Lu 确认；整改轮1 L1 补全空）：有结果
   // 不重查（去重守卫挡住），全失败/全空（done-ok 无结果）/部分态无
   // 结果提交=重试——filledQuery 已为 null 时 effect 不会因提交重跑，
@@ -3835,6 +3955,13 @@ function AppContent() {
   ).slice(0, 20);
 
   const renderHome = () => {
+    if (!ready) {
+      return (
+        <View style={styles.emptyWrap}>
+          <ActivityIndicator color={C.purpleBright} />
+        </View>
+      );
+    }
     if (videoSources.length === 0) {
       return (
         <View style={styles.emptyWrap}>
@@ -4047,6 +4174,7 @@ function AppContent() {
         classesLoading={classesFetchState === "loading" && !(cmsClasses.length > 0 && cmsClassesApi === categorySource()?.api)}
         classesFailed={classesFetchState === "fail" && !(cmsClasses.length > 0 && cmsClassesApi === categorySource()?.api)}
         hasSources={!!categorySource()}
+        ready={ready}
         onRetry={() => setCategoryRetryNonce((n) => n + 1)}
         onGoConfig={() => {
           logFeedback("操作 分类 无源空态 去配置视频源 点击 数据与配置");
@@ -4065,6 +4193,13 @@ function AppContent() {
 
   const renderSearch = () => {
     const q = searchQuery.trim();
+    if (!ready && q !== "") {
+      return (
+        <View style={styles.flex}>
+          <Text style={styles.searchLoading}>{t("loadingText")}</Text>
+        </View>
+      );
+    }
     // 方案 A：进度只在单行区头右侧报一次，加载行只保留「加载中」本身
     const loadingLine = <Text style={styles.searchLoading}>{t("loadingText")}</Text>;
     if (q === "" || q === filledQuery) {
@@ -4198,7 +4333,7 @@ function AppContent() {
                   <Text style={styles.secondaryBtnText}>{t("changeKeyword")}</Text>
                 </Pressable>
               )}
-              {videoSources.filter((x) => x.enabled).length === 0 ? (
+              {ready && videoSources.filter((x) => x.enabled).length === 0 ? (
                 <Pressable
                   style={styles.primaryBtn}
                   onPress={() => {
@@ -4257,6 +4392,7 @@ function AppContent() {
 
   // ---- 批次 4：共享上下文 / 通知列表 / 追剧候选池 / 恢复出厂 ----
   const ctx: AppCtx = {
+    ready,
     lang,
     t,
     tf,
@@ -4353,6 +4489,8 @@ function AppContent() {
     noticeList.push({ item: h, title: t("homeContinue"), body: displayTimeLeft(lang, h.timeLeft || ""), key: noticeKey(h) });
   }
   const markNoticeRead = (keys: string[]) => {
+    // 兜底期（ready=false）存量已读未知，落盘会清空存量，早退
+    if (!ready) return;
     markPersistExplicit("luna-notice-read");
     const ids = [...new Set([...noticeReadIds, ...keys])].slice(-50);
     setNoticeReadIds(ids);
@@ -4453,6 +4591,21 @@ function AppContent() {
     { id: "watchlist", label: t("navWatchlist"), icon: "heart", iconOutline: "heart-outline" },
     { id: "profile", label: t("navProfile"), icon: "person", iconOutline: "person-outline" },
   ];
+
+  if (!ready && !bootGateTimedOut) {
+    return (
+      <ThemeContext.Provider value={theme}>
+        <View testID="boot-brand-gate" style={styles.bootGate}>
+          <StatusBar barStyle="light-content" />
+          <Image source={require("./assets/luna-app-icon.png")} style={styles.bootIcon} resizeMode="contain" />
+          <Text style={styles.bootLogo}>
+            Luna <Text style={styles.bootLogoTv}>TV</Text>
+          </Text>
+          <ActivityIndicator size="small" color={darkTokens.purpleBright} />
+        </View>
+      </ThemeContext.Provider>
+    );
+  }
 
   if (disclaimerExited) {
     return (
@@ -4913,6 +5066,7 @@ function CategoryBody({
   classesLoading,
   classesFailed,
   hasSources,
+  ready,
   onRetry,
   onGoConfig,
   hasMore,
@@ -4932,6 +5086,7 @@ function CategoryBody({
   classesLoading?: boolean;
   classesFailed?: boolean;
   hasSources?: boolean;
+  ready?: boolean;
   onRetry: () => void;
   onGoConfig: () => void;
   hasMore: boolean;
@@ -5024,7 +5179,9 @@ function CategoryBody({
   );
 
   const emptyView =
-    cmsState === "fail" ? (
+    ready === false ? (
+      <Text style={styles.categoryLoading}>{t("loadingText")}</Text>
+    ) : cmsState === "fail" ? (
       <Pressable style={styles.retryBar} onPress={() => { logFeedback("操作 分类 加载失败重试点击"); onRetry(); }}>
         <Feather name="refresh-cw" size={14} color={C.purpleBright} /><Text style={styles.retryBarText}>{t("loadFailRetry")}</Text>
       </Pressable>
@@ -5118,6 +5275,10 @@ const makeStyles = (C: ThemeTokens) =>
     paddingBottom: 4,
   },
   logo: { color: C.text, fontSize: 20, fontWeight: "700" },
+  bootGate: { flex: 1, backgroundColor: darkTokens.bg, alignItems: "center", justifyContent: "center", gap: 18 },
+  bootIcon: { width: 128, height: 128, borderRadius: 20 },
+  bootLogo: { color: darkTokens.textOnMedia, fontSize: 28, fontWeight: "700" },
+  bootLogoTv: { color: darkTokens.blue },
   bellBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   headerActions: { flexDirection: "row", alignItems: "center" },
   bellText: { fontSize: 17 },

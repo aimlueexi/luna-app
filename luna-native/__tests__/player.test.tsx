@@ -119,7 +119,7 @@ const openPlayer = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("播放测试剧"));
   await waitFor(() => utils.getByText(/播放第1集/), WAIT);
   await fireEvent.press(utils.getByText(/播放第1集/));
-  await waitFor(() => utils.getByLabelText("暂停"), WAIT);
+  await waitFor(() => utils.getAllByLabelText("暂停")[1], WAIT);
 };
 
 describe("播放器（批次 3）", () => {

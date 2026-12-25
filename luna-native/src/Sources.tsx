@@ -178,6 +178,8 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
   // 深色紫底白字、主题绿/红；组件内不写硬编码色
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, videoSources, setVideoSources, showToast } = ctx;
+  // 水合未完成（品牌门兜底放行）时源清单未知：显加载态，不下无源结论
+  const hydrated = ctx.ready !== false;
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<VideoSource | null>(null);
   const [showAdd, setShowAdd] = useState(false);
@@ -203,7 +205,10 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
   // 诊断启动时刻快照（包C-7 报告头），导出时不取当前时间串账
   const [diagStartedAt, setDiagStartedAt] = useState("");
   const exportReady = !diagnosing && diagResults.length > 0;
-  const diagDisabled = diagnosing || videoSources.length === 0;
+  // 兜底期（!hydrated）源清单未知：增删改/导入/诊断（可换默认）/导出
+  // 全部禁用，防写动作在水合完成时被存量覆盖丢失（与诊断期同口径叠加）
+  const writeDisabled = diagnosing || !hydrated;
+  const diagDisabled = writeDisabled || videoSources.length === 0;
   // 诊断按钮可见文案与 accessibilityLabel 共用同一字符串：诊断中带
   // N/M 进度随逐源落定更新（读屏可听进度），未诊断/完成为「网络诊断」
   const diagLabel = diagnosing
@@ -276,7 +281,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
   };
 
   const saveSource = () => {
-    if (diagnosing) return; // M2：诊断期间增删改禁用（入口已 disabled，此为旁路兜底）
+    if (diagnosing || !hydrated) return; // M2：诊断/兜底期间增删改禁用（入口已 disabled，此为旁路兜底）
     const n = name.trim();
     const a = api.trim();
     if (!n || !a) {
@@ -324,7 +329,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
   };
 
   const importFromText = (rawText: string, via = "粘贴") => {
-    if (diagnosing) return; // M2：诊断期间导入禁用（选文件/URL 异步回来也挡）
+    if (diagnosing || !hydrated) return; // M2：诊断/兜底期间导入禁用（选文件/URL 异步回来也挡）
     const raw = rawText.trim();
     if (!raw) {
       showToast(t("pasteJsonFirst"));
@@ -547,7 +552,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
   const onDiagnose = () => {
     // M1 单飞：模块守卫同步占位，同 tick 第二击/卸载重进叠跑都被挡；
     // 空源与诊断中不启动（按钮同时 disabled）
-    if (diagFlight || diagnosing || videoSources.length === 0) return;
+    if (diagFlight || diagnosing || !hydrated || videoSources.length === 0) return;
     const controller = new AbortController();
     diagFlight = { controller };
     diagCtrlRef.current = controller;
@@ -600,30 +605,32 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
     <View>
       <View style={styles.ops}>
         <Pressable
-          style={[styles.opPrimary, diagnosing ? styles.opDisabled : null]}
+          style={[styles.opPrimary, writeDisabled ? styles.opDisabled : null]}
           accessibilityLabel={t("addVideo")}
-          disabled={diagnosing}
-          accessibilityState={{ disabled: diagnosing }}
+          disabled={writeDisabled}
+          accessibilityState={{ disabled: writeDisabled }}
           onPress={() => openAdd()}
         >
-          {diagnosing ? null : <GradientFill />}
-          <Feather name="plus" size={14} color={diagnosing ? C.disabledText : C.onPurple} /><Text style={[styles.opPrimaryText, diagnosing ? styles.opDisabledText : null]}>{t("addVideo")}</Text>
+          {writeDisabled ? null : <GradientFill />}
+          <Feather name="plus" size={14} color={writeDisabled ? C.disabledText : C.onPurple} /><Text style={[styles.opPrimaryText, writeDisabled ? styles.opDisabledText : null]}>{t("addVideo")}</Text>
         </Pressable>
         <Pressable
-          style={[styles.opGhost, diagnosing ? styles.opDisabled : null]}
+          style={[styles.opGhost, writeDisabled ? styles.opDisabled : null]}
           accessibilityLabel={t("import")}
-          disabled={diagnosing}
-          accessibilityState={{ disabled: diagnosing }}
+          disabled={writeDisabled}
+          accessibilityState={{ disabled: writeDisabled }}
           onPress={() => { logFeedback("操作 视频源 导入 打开点击"); setShowImport(true); }}
         >
-          <Text style={[styles.opGhostText, diagnosing ? styles.opDisabledText : null]}>{t("import")}</Text>
+          <Text style={[styles.opGhostText, writeDisabled ? styles.opDisabledText : null]}>{t("import")}</Text>
         </Pressable>
         <Pressable
-          style={styles.opGhost}
+          style={[styles.opGhost, !hydrated ? styles.opDisabled : null]}
           accessibilityLabel={t("export")}
+          disabled={!hydrated}
+          accessibilityState={{ disabled: !hydrated }}
           onPress={() => { logFeedback(`操作 视频源 导出点击: ${videoSources.length}个源`); void shareJson(JSON.stringify(videoSources, null, 2), () => showToast(t("exportFailed"))); }}
         >
-          <Text style={styles.opGhostText}>{t("export")}</Text>
+          <Text style={[styles.opGhostText, !hydrated ? styles.opDisabledText : null]}>{t("export")}</Text>
         </Pressable>
       </View>
       <View style={styles.diagOps}>
@@ -653,11 +660,17 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
         </Pressable>
       </View>
       {videoSources.length === 0 ? (
-        <View style={styles.empty}>
-          <Feather name="film" size={38} color={C.muted} />
-          <Text style={styles.emptyTitle}>{t("noVideoSources")}</Text>
-          <Text style={styles.emptyDesc}>{t("noVideoHint")}</Text>
-        </View>
+        hydrated ? (
+          <View style={styles.empty}>
+            <Feather name="film" size={38} color={C.muted} />
+            <Text style={styles.emptyTitle}>{t("noVideoSources")}</Text>
+            <Text style={styles.emptyDesc}>{t("noVideoHint")}</Text>
+          </View>
+        ) : (
+          <View style={styles.empty}>
+            <Text style={styles.emptyDesc}>{t("loadingText")}</Text>
+          </View>
+        )
       ) : (
         <View style={styles.card}>
           {videoSources.map((s) => {
@@ -679,7 +692,10 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                 <Pressable
                   style={styles.iconBtn}
                   accessibilityLabel={t("setAsDefault")}
+                  disabled={!hydrated}
+                  accessibilityState={{ disabled: !hydrated }}
                   onPress={() => {
+                    if (!hydrated) return;
                     // http 永不为默认（Android 明文拦截），星标拦截明示
                     if (!isHttpsApi(s.api)) {
                       logFeedback(`操作 视频源 设默认拦截 http源: ${s.name}`);
@@ -696,15 +712,17 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                 <Pressable
                   style={styles.iconBtn}
                   accessibilityLabel={t("editVideoSource")}
-                  disabled={diagnosing}
-                  accessibilityState={{ disabled: diagnosing }}
+                  disabled={writeDisabled}
+                  accessibilityState={{ disabled: writeDisabled }}
                   onPress={() => openAdd(s)}
                 >
-                  <Feather name="edit-2" size={16} color={diagnosing ? C.disabledIcon : C.text2} />
+                  <Feather name="edit-2" size={16} color={writeDisabled ? C.disabledIcon : C.text2} />
                 </Pressable>
                 <Switch
                   value={!!s.enabled}
+                  disabled={!hydrated}
                   onValueChange={() => {
+                    if (!hydrated) return;
                     logFeedback(`操作 视频源 ${!s.enabled ? "启用" : "停用"}启停: ${s.name}=${!s.enabled ? "开" : "关"}`);
                     setVideoSources((prev) => {
                       const next = prev.map((x) => (x.id === s.id ? { ...x, enabled: !x.enabled } : { ...x }));
@@ -720,11 +738,11 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
                 <Pressable
                   style={styles.iconBtn}
                   accessibilityLabel={t("deleteVideoSource")}
-                  disabled={diagnosing}
-                  accessibilityState={{ disabled: diagnosing }}
+                  disabled={writeDisabled}
+                  accessibilityState={{ disabled: writeDisabled }}
                   onPress={() => { logFeedback(`操作 视频源 删除 点击待确认: ${s.name}`); setDeleteTarget(s); }}
                 >
-                  <Feather name="trash-2" size={17} color={diagnosing ? C.disabledIcon : C.text2} />
+                  <Feather name="trash-2" size={17} color={writeDisabled ? C.disabledIcon : C.text2} />
                 </Pressable>
               </View>
               {diagEntry ? diagResultNode(diagEntry) : diagnosing ? <Text style={styles.diagResult}>{diagInFlight.has(s.id) ? t("diagTesting") : t("diagWaiting")}</Text> : null}
@@ -735,24 +753,24 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
       )}
 
       <Sheet visible={showAdd} title={editingId ? t("editVideoSource") : t("addVideo")} closeLabel={t("close")} onClose={() => setShowAdd(false)}>
-        <TextInput style={styles.textInputFull} value={name} onChangeText={setName} placeholder={t("sourceName")} placeholderTextColor={C.muted} accessibilityLabel={t("sourceName")} />
-        <TextInput style={styles.textInputFull} value={api} onChangeText={setApi} placeholder={t("apiUrlExample")} placeholderTextColor={C.muted} accessibilityLabel={t("apiUrl")} autoCapitalize="none" autoCorrect={false} />
-        <TextInput style={styles.textInputFull} value={detailUrl} onChangeText={setDetailUrl} placeholder={t("detailUrlOptional")} placeholderTextColor={C.muted} accessibilityLabel={t("detailUrlLabel")} autoCapitalize="none" autoCorrect={false} />
-        <SettingSwitch label={t("setDefaultSource")} on={isDefault} onToggle={() => setIsDefault(!isDefault)} />
-        <SettingSwitch label={t("adultSource")} on={isAdult} onToggle={() => setIsAdult(!isAdult)} />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} onPress={saveSource}><GradientFill />
+        <TextInput style={styles.textInputFull} value={name} onChangeText={setName} placeholder={t("sourceName")} placeholderTextColor={C.muted} accessibilityLabel={t("sourceName")} editable={hydrated} />
+        <TextInput style={styles.textInputFull} value={api} onChangeText={setApi} placeholder={t("apiUrlExample")} placeholderTextColor={C.muted} accessibilityLabel={t("apiUrl")} autoCapitalize="none" autoCorrect={false} editable={hydrated} />
+        <TextInput style={styles.textInputFull} value={detailUrl} onChangeText={setDetailUrl} placeholder={t("detailUrlOptional")} placeholderTextColor={C.muted} accessibilityLabel={t("detailUrlLabel")} autoCapitalize="none" autoCorrect={false} editable={hydrated} />
+        <SettingSwitch label={t("setDefaultSource")} on={isDefault} onToggle={() => setIsDefault(!isDefault)} disabled={!hydrated} />
+        <SettingSwitch label={t("adultSource")} on={isAdult} onToggle={() => setIsAdult(!isAdult)} disabled={!hydrated} />
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={saveSource}><GradientFill />
           <Text style={styles.primaryBtnText}>{t("save")}</Text>
         </Pressable>
       </Sheet>
 
       <Sheet visible={showImport} title={t("importVideo")} closeLabel={t("close")} onClose={() => setShowImport(false)}>
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseFileImport")} onPress={() => void pickFile()}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseFileImport")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void pickFile()}>
           <GradientFill />
           <Text style={styles.primaryBtnText}>{t("chooseFileImport")}</Text>
         </Pressable>
         <View style={styles.fieldRow}>
-          <TextInput style={styles.textInput} value={importUrl} onChangeText={setImportUrl} placeholder={t("configUrl")} placeholderTextColor={C.muted} accessibilityLabel={t("configUrl")} autoCapitalize="none" autoCorrect={false} />
-          <Pressable style={styles.fieldBtn} accessibilityLabel={t("importFromUrl")} onPress={() => void importFromUrl()}>
+          <TextInput style={styles.textInput} value={importUrl} onChangeText={setImportUrl} placeholder={t("configUrl")} placeholderTextColor={C.muted} accessibilityLabel={t("configUrl")} autoCapitalize="none" autoCorrect={false} editable={hydrated} />
+          <Pressable style={styles.fieldBtn} accessibilityLabel={t("importFromUrl")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void importFromUrl()}>
             <Text style={styles.fieldBtnText}>{t("importFromUrl")}</Text>
           </Pressable>
         </View>
@@ -766,8 +784,9 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
           multiline
           autoCapitalize="none"
           autoCorrect={false}
+          editable={hydrated}
         />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("importJson")} onPress={() => importFromText(importText)}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("importJson")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => importFromText(importText)}>
           <GradientFill />
           <Text style={styles.primaryBtnText}>{t("importJson")}</Text>
         </Pressable>
@@ -778,8 +797,10 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
         <Pressable
           style={styles.primaryBtn}
           accessibilityLabel={t("confirmDelete")}
+          disabled={!hydrated}
+          accessibilityState={{ disabled: !hydrated }}
           onPress={() => {
-            if (diagnosing) return; // M2：诊断期间删除禁用（入口已 disabled，此为旁路兜底）
+            if (diagnosing || !hydrated) return; // M2：诊断/兜底期间删除禁用（入口已 disabled，此为旁路兜底）
             if (deleteTarget) { const idx = videoSources.findIndex((s) => s.id === deleteTarget.id); const removed = deleteTarget; logFeedback(`操作 视频源 删除确认: ${removed.name}`); setVideoSources((prev) => { const next = prev.filter((s) => s.id !== removed.id).map((x) => ({ ...x })); if (removed.isDefault) ensureDefaultSource(next, true); return next; }); showToast(t("videoDeleted"), "info", { label: t("undoAction"), onPress: () => { logFeedback(`操作 视频源 撤销删除 undo: ${removed.name}`); setVideoSources((prev) => { const restored = restoreAt(prev, removed, idx, (x) => normalizeUrlKey(x.api)); return removed.isDefault ? restored.map((x) => ({ ...x, isDefault: x.id === removed.id })) : restored; }); } }); }
             setDeleteTarget(null);
           }}
@@ -800,6 +821,8 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, liveSources, setLiveSources, liveChannels, setLiveChannels, liveFavorites, setLiveFavorites, liveRecent, playLiveChannel, playLiveSource, showToast } = ctx;
+  // 水合未完成时直播源清单未知：显加载态，不下无源结论
+  const hydrated = ctx.ready !== false;
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<LiveSource | null>(null);
   const [channelState, setChannelState] = useState<Record<string, "loading" | "ok" | "fail">>({});
@@ -824,6 +847,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
     ) : null;
 
   const toggleFavorite = (s: LiveSource) => {
+    if (!hydrated) return;
     logFeedback(`操作 直播源 ${liveFavorites.some((f: any) => f.m3u === s.m3u) ? "取消收藏" : "收藏"}: ${s.name}`);
     if (liveFavorites.some((f: any) => f.m3u === s.m3u)) {
       setLiveFavorites(liveFavorites.filter((f: any) => f.m3u !== s.m3u));
@@ -837,6 +861,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
   };
 
   const checkSource = async (s: LiveSource) => {
+    if (!hydrated) return; // 检测会写回 channelCount/state，兜底期禁用
     logFeedback(`操作 直播源 检测 开始: ${s.name}`);
     setChannelState((prev) => ({ ...prev, [s.id]: "loading" }));
     try {
@@ -878,6 +903,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
   };
 
   const saveLiveSource = () => {
+    if (!hydrated) return;
     const n = addName.trim();
     const m3u = addUrl.trim();
     if (!n || !m3u) {
@@ -902,6 +928,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
   };
 
   const importFromText = (rawText: string, via = "粘贴") => {
+    if (!hydrated) return;
     const raw = rawText.trim();
     if (!raw) {
       showToast(t("pasteM3uJsonFirst"));
@@ -948,6 +975,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
   };
 
   const importFromUrl = () => {
+    if (!hydrated) return;
     const url = importUrl.trim();
     if (!url) {
       showToast(t("enterSubLink"));
@@ -988,27 +1016,35 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
   return (
     <View>
       <View style={styles.ops}>
-        <Pressable style={styles.opPrimary} accessibilityLabel={t("addLive")} onPress={() => { logFeedback("操作 直播源 新增添加 打开"); setShowAdd(true); }}>
-          <GradientFill />
-          <Feather name="plus" size={14} color={C.onPurple} /><Text style={styles.opPrimaryText}>{t("addLive")}</Text>
+        <Pressable style={[styles.opPrimary, !hydrated ? styles.opDisabled : null]} accessibilityLabel={t("addLive")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => { logFeedback("操作 直播源 新增添加 打开"); setShowAdd(true); }}>
+          {hydrated ? <GradientFill /> : null}
+          <Feather name="plus" size={14} color={hydrated ? C.onPurple : C.disabledText} /><Text style={[styles.opPrimaryText, !hydrated ? styles.opDisabledText : null]}>{t("addLive")}</Text>
         </Pressable>
-        <Pressable style={styles.opGhost} accessibilityLabel={t("import")} onPress={() => { logFeedback("操作 直播源 导入 打开点击"); setShowImport(true); }}>
-          <Text style={styles.opGhostText}>{t("import")}</Text>
+        <Pressable style={[styles.opGhost, !hydrated ? styles.opDisabled : null]} accessibilityLabel={t("import")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => { logFeedback("操作 直播源 导入 打开点击"); setShowImport(true); }}>
+          <Text style={[styles.opGhostText, !hydrated ? styles.opDisabledText : null]}>{t("import")}</Text>
         </Pressable>
         <Pressable
-          style={styles.opGhost}
+          style={[styles.opGhost, !hydrated ? styles.opDisabled : null]}
           accessibilityLabel={t("export")}
+          disabled={!hydrated}
+          accessibilityState={{ disabled: !hydrated }}
           onPress={() => { logFeedback(`操作 直播源 导出点击: ${liveSources.length}个源`); void shareJson(JSON.stringify(liveSources, null, 2), () => showToast(t("exportFailed"))); }}
         >
-          <Text style={styles.opGhostText}>{t("export")}</Text>
+          <Text style={[styles.opGhostText, !hydrated ? styles.opDisabledText : null]}>{t("export")}</Text>
         </Pressable>
       </View>
       {liveSources.length === 0 ? (
-        <View style={styles.empty}>
-          <Feather name="radio" size={38} color={C.muted} />
-          <Text style={styles.emptyTitle}>{t("noLiveSources")}</Text>
-          <Text style={styles.emptyDesc}>{t("noLiveHint")}</Text>
-        </View>
+        hydrated ? (
+          <View style={styles.empty}>
+            <Feather name="radio" size={38} color={C.muted} />
+            <Text style={styles.emptyTitle}>{t("noLiveSources")}</Text>
+            <Text style={styles.emptyDesc}>{t("noLiveHint")}</Text>
+          </View>
+        ) : (
+          <View style={styles.empty}>
+            <Text style={styles.emptyDesc}>{t("loadingText")}</Text>
+          </View>
+        )
       ) : (
         <View style={styles.card}>
           {liveSources.map((s) => {
@@ -1030,24 +1066,25 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
                   <Pressable style={styles.iconBtn} accessibilityLabel={t("play")} onPress={() => { logFeedback(`操作 直播源 播放: ${s.name}`); playLiveSource(s); }}>
                     <Feather name="play" size={16} color={C.text2} />
                   </Pressable>
-                  <Pressable style={styles.iconBtn} accessibilityLabel={t("liveCheck")} onPress={() => void checkSource(s)}>
-                    <Feather name="refresh-cw" size={16} color={C.text2} />
+                  <Pressable style={styles.iconBtn} accessibilityLabel={t("liveCheck")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void checkSource(s)}>
+                    <Feather name="refresh-cw" size={16} color={hydrated ? C.text2 : C.disabledIcon} />
                   </Pressable>
-                  <Pressable style={styles.iconBtn} accessibilityLabel={isFav ? t("unfavorite") : t("favorite")} onPress={() => toggleFavorite(s)}>
-                    <Feather name="heart" size={17} color={isFav ? C.red : C.text2} />
+                  <Pressable style={styles.iconBtn} accessibilityLabel={isFav ? t("unfavorite") : t("favorite")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => toggleFavorite(s)}>
+                    <Feather name="heart" size={17} color={isFav ? C.red : hydrated ? C.text2 : C.disabledIcon} />
                   </Pressable>
                   <Pressable style={styles.iconBtn} accessibilityLabel={t("epg")} onPress={() => void openEpg(s)}>
                     <Feather name="list" size={17} color={C.text2} />
                   </Pressable>
                   <Switch
                     value={!!s.enabled}
-                    onValueChange={() => { logFeedback(`操作 直播源 ${!s.enabled ? "启用" : "停用"}启停: ${s.name}=${!s.enabled ? "开" : "关"}`); setLiveSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, enabled: !x.enabled } : x))); }}
+                    disabled={!hydrated}
+                    onValueChange={() => { if (!hydrated) return; logFeedback(`操作 直播源 ${!s.enabled ? "启用" : "停用"}启停: ${s.name}=${!s.enabled ? "开" : "关"}`); setLiveSources((prev) => prev.map((x) => (x.id === s.id ? { ...x, enabled: !x.enabled } : x))); }}
                     trackColor={{ false: C.switchOff, true: C.purple }}
                     thumbColor={C.onPurple}
                     accessibilityLabel={tf("enableAria", { v0: s.name })}
                   />
-                  <Pressable style={styles.iconBtn} accessibilityLabel={t("deleteLiveSource")} onPress={() => { logFeedback(`操作 直播源 删除 点击待确认: ${s.name}`); setDeleteTarget(s); }}>
-                    <Feather name="trash-2" size={17} color={C.text2} />
+                  <Pressable style={styles.iconBtn} accessibilityLabel={t("deleteLiveSource")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => { logFeedback(`操作 直播源 删除 点击待确认: ${s.name}`); setDeleteTarget(s); }}>
+                    <Feather name="trash-2" size={17} color={hydrated ? C.text2 : C.disabledIcon} />
                   </Pressable>
                 </View>
               </View>
@@ -1089,22 +1126,22 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
       ) : null}
 
       <Sheet visible={showAdd} title={t("addLive")} closeLabel={t("close")} onClose={() => setShowAdd(false)}>
-        <TextInput style={styles.textInputFull} value={addName} onChangeText={setAddName} placeholder={t("sourceName")} placeholderTextColor={C.muted} accessibilityLabel={t("sourceName")} />
-        <TextInput style={styles.textInputFull} value={addUrl} onChangeText={setAddUrl} placeholder={t("m3uUrl")} placeholderTextColor={C.muted} accessibilityLabel={t("m3uUrl")} autoCapitalize="none" autoCorrect={false} />
-        <TextInput style={styles.textInputFull} value={addEpg} onChangeText={setAddEpg} placeholder={t("epgUrlOptional")} placeholderTextColor={C.muted} accessibilityLabel={t("epgUrlLabel")} autoCapitalize="none" autoCorrect={false} />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} onPress={saveLiveSource}><GradientFill />
+        <TextInput style={styles.textInputFull} value={addName} onChangeText={setAddName} placeholder={t("sourceName")} placeholderTextColor={C.muted} accessibilityLabel={t("sourceName")} editable={hydrated} />
+        <TextInput style={styles.textInputFull} value={addUrl} onChangeText={setAddUrl} placeholder={t("m3uUrl")} placeholderTextColor={C.muted} accessibilityLabel={t("m3uUrl")} autoCapitalize="none" autoCorrect={false} editable={hydrated} />
+        <TextInput style={styles.textInputFull} value={addEpg} onChangeText={setAddEpg} placeholder={t("epgUrlOptional")} placeholderTextColor={C.muted} accessibilityLabel={t("epgUrlLabel")} autoCapitalize="none" autoCorrect={false} editable={hydrated} />
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={saveLiveSource}><GradientFill />
           <Text style={styles.primaryBtnText}>{t("save")}</Text>
         </Pressable>
       </Sheet>
 
       <Sheet visible={showImport} title={t("importLive")} closeLabel={t("close")} onClose={() => setShowImport(false)}>
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseFileImport")} onPress={() => void pickFile()}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseFileImport")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void pickFile()}>
           <GradientFill />
           <Text style={styles.primaryBtnText}>{t("chooseFileImport")}</Text>
         </Pressable>
         <View style={styles.fieldRow}>
-          <TextInput style={styles.textInput} value={importUrl} onChangeText={setImportUrl} placeholder={t("m3uSubUrl")} placeholderTextColor={C.muted} accessibilityLabel={t("m3uSubUrl")} autoCapitalize="none" autoCorrect={false} />
-          <Pressable style={styles.fieldBtn} accessibilityLabel={t("add")} onPress={importFromUrl}>
+          <TextInput style={styles.textInput} value={importUrl} onChangeText={setImportUrl} placeholder={t("m3uSubUrl")} placeholderTextColor={C.muted} accessibilityLabel={t("m3uSubUrl")} autoCapitalize="none" autoCorrect={false} editable={hydrated} />
+          <Pressable style={styles.fieldBtn} accessibilityLabel={t("add")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={importFromUrl}>
             <Text style={styles.fieldBtnText}>{t("add")}</Text>
           </Pressable>
         </View>
@@ -1118,8 +1155,9 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
           multiline
           autoCapitalize="none"
           autoCorrect={false}
+          editable={hydrated}
         />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("import")} onPress={() => importFromText(importText)}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("import")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => importFromText(importText)}>
           <GradientFill />
           <Text style={styles.primaryBtnText}>{t("import")}</Text>
         </Pressable>
@@ -1162,7 +1200,10 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
         <Pressable
           style={styles.primaryBtn}
           accessibilityLabel={t("confirmDelete")}
+          disabled={!hydrated}
+          accessibilityState={{ disabled: !hydrated }}
           onPress={() => {
+            if (!hydrated) return;
             if (deleteTarget) { const idx = liveSources.findIndex((s) => s.id === deleteTarget.id); const removed = deleteTarget; logFeedback(`操作 直播源 删除确认: ${removed.name}`); setLiveSources((prev) => prev.filter((s) => s.id !== removed.id)); showToast(t("liveDeleted"), "info", { label: t("undoAction"), onPress: () => { logFeedback(`操作 直播源 撤销删除 undo: ${removed.name}`); setLiveSources((prev) => restoreAt(prev, removed, idx, (x) => normalizeUrlKey(x.m3u))); } }); }
             setDeleteTarget(null);
           }}
@@ -1183,6 +1224,8 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, videoSources, setVideoSources, liveSources, setLiveSources, tvboxSubs, setTvboxSubs, showToast } = ctx;
+  // 水合未完成时订阅清单未知：显加载态，不下无订阅结论
+  const hydrated = ctx.ready !== false;
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [url, setUrl] = useState("");
@@ -1205,6 +1248,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
   };
 
   const importFromText = (rawText: string, recordSub?: { url: string; name: string }, via = "粘贴") => {
+    if (!hydrated) return;
     const raw = rawText.trim();
     if (!raw) {
       showToast(t("pasteJsonFirst"));
@@ -1278,6 +1322,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
   };
 
   const syncSub = async (sub: TvboxSub) => {
+    if (!hydrated) return;
     logFeedback(`操作 TVBox 同步订阅 开始: ${sub.name} ${sub.url}`);
     try {
       const res = await fetchWithTimeout(sub.url);
@@ -1303,16 +1348,22 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
         <Text style={styles.settingRowLabel}>{t("menuTvbox")}</Text>
         <Text style={styles.settingRowDesc}>{t("tvboxIntroText")}</Text>
       </View>
-      <Pressable style={styles.primaryBtn} accessibilityLabel={t("importTvbox")} onPress={() => { logFeedback("操作 TVBox 导入 打开点击"); setImportOpen(true); }}>
-        <GradientFill />
+      <Pressable style={styles.primaryBtn} accessibilityLabel={t("importTvbox")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => { logFeedback("操作 TVBox 导入 打开点击"); setImportOpen(true); }}>
+        {hydrated ? <GradientFill /> : null}
         <Text style={styles.primaryBtnText}>{t("importTvbox")}</Text>
       </Pressable>
       {tvboxSubs.length === 0 ? (
-        <View style={styles.empty}>
-          <Feather name="folder" size={38} color={C.muted} />
-          <Text style={styles.emptyTitle}>{t("noSubscriptions")}</Text>
-          <Text style={styles.emptyDesc}>{t("noSubHint")}</Text>
-        </View>
+        hydrated ? (
+          <View style={styles.empty}>
+            <Feather name="folder" size={38} color={C.muted} />
+            <Text style={styles.emptyTitle}>{t("noSubscriptions")}</Text>
+            <Text style={styles.emptyDesc}>{t("noSubHint")}</Text>
+          </View>
+        ) : (
+          <View style={styles.empty}>
+            <Text style={styles.emptyDesc}>{t("loadingText")}</Text>
+          </View>
+        )
       ) : (
         <View style={styles.card}>
           {tvboxSubs.map((sub) => (
@@ -1328,11 +1379,11 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
                 </Pressable>
               </View>
               <View style={styles.srcActions}>
-                <Pressable style={styles.iconBtn} accessibilityLabel={t("syncSub")} onPress={() => void syncSub(sub)}>
-                  <Feather name="refresh-cw" size={16} color={C.text2} />
+                <Pressable style={styles.iconBtn} accessibilityLabel={t("syncSub")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void syncSub(sub)}>
+                  <Feather name="refresh-cw" size={16} color={hydrated ? C.text2 : C.disabledIcon} />
                 </Pressable>
-                <Pressable style={styles.iconBtn} accessibilityLabel={t("deleteSub")} onPress={() => { logFeedback(`操作 TVBox 删除订阅 点击待确认: ${sub.name} ${sub.url}`); setDeleteId(sub.id); }}>
-                  <Feather name="trash-2" size={17} color={C.text2} />
+                <Pressable style={styles.iconBtn} accessibilityLabel={t("deleteSub")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => { logFeedback(`操作 TVBox 删除订阅 点击待确认: ${sub.name} ${sub.url}`); setDeleteId(sub.id); }}>
+                  <Feather name="trash-2" size={17} color={hydrated ? C.text2 : C.disabledIcon} />
                 </Pressable>
               </View>
             </View>
@@ -1341,13 +1392,13 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
       )}
 
       <Sheet visible={importOpen} title={t("importTvbox")} closeLabel={t("close")} onClose={() => setImportOpen(false)}>
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseTvboxFile")} onPress={() => void pickFile()}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseTvboxFile")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void pickFile()}>
           <GradientFill />
           <Text style={styles.primaryBtnText}>{t("chooseTvboxFile")}</Text>
         </Pressable>
         <View style={styles.fieldRow}>
-          <TextInput style={styles.textInput} value={url} onChangeText={setUrl} placeholder={t("configUrlOpt")} placeholderTextColor={C.muted} accessibilityLabel={t("configUrl")} autoCapitalize="none" autoCorrect={false} />
-          <Pressable style={styles.fieldBtn} accessibilityLabel={t("importFromUrl")} onPress={() => void importFromUrl()}>
+          <TextInput style={styles.textInput} value={url} onChangeText={setUrl} placeholder={t("configUrlOpt")} placeholderTextColor={C.muted} accessibilityLabel={t("configUrl")} autoCapitalize="none" autoCorrect={false} editable={hydrated} />
+          <Pressable style={styles.fieldBtn} accessibilityLabel={t("importFromUrl")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void importFromUrl()}>
             <Text style={styles.fieldBtnText}>{t("importFromUrl")}</Text>
           </Pressable>
         </View>
@@ -1361,8 +1412,9 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
           multiline
           autoCapitalize="none"
           autoCorrect={false}
+          editable={hydrated}
         />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("importJson")} onPress={() => importFromText(paste)}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("importJson")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => importFromText(paste)}>
           <GradientFill />
           <Text style={styles.primaryBtnText}>{t("importJson")}</Text>
         </Pressable>
@@ -1373,7 +1425,10 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
         <Pressable
           style={styles.primaryBtn}
           accessibilityLabel={t("confirmDelete")}
+          disabled={!hydrated}
+          accessibilityState={{ disabled: !hydrated }}
           onPress={() => {
+            if (!hydrated) return;
             const idx = tvboxSubs.findIndex((s) => s.id === deleteId);
             const removed = tvboxSubs[idx];
             logFeedback(`操作 TVBox 删除订阅 确认: ${removed?.name || ""} ${removed?.url || ""}`);

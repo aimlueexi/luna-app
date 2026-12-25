@@ -106,7 +106,7 @@ const openPlayer = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("播放测试剧"));
   await waitFor(() => utils.getByText(/播放第1集/), WAIT);
   await fireEvent.press(utils.getByText(/播放第1集/));
-  await waitFor(() => utils.getByLabelText("暂停"), WAIT);
+  await waitFor(() => utils.getAllByLabelText("暂停")[1], WAIT);
 };
 // 手势层 = 带 onResponderGrant 且非进度条（无 accessibilityLabel）的 View
 const gestureZone = (utils: any) => {
@@ -287,7 +287,7 @@ describe("P1：异常补充（超时/存储/平台拒绝）", () => {
     await touch(zone, "responderMove", 40, 150);
     await waitFor(() => utils.getByText(/亮度 \d+%/));
     await touch(zone, "responderRelease", 40, 150);
-    utils.getByLabelText("暂停");
+    utils.getAllByLabelText("暂停")[1];
   });
 
   it("P1-10.4 分享 reject 不崩，详情页仍在", async () => {

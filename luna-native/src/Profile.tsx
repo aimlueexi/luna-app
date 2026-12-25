@@ -69,6 +69,7 @@ export function SettingSwitch({ label, desc, on, onToggle, disabled, suppressLog
   return (
     <Pressable
       style={[styles.settingRow, disabled ? styles.settingRowDisabled : null]}
+      disabled={disabled}
       accessibilityRole="switch"
       accessibilityState={{ checked: on, disabled: !!disabled }}
       accessibilityLabel={label}
@@ -96,11 +97,11 @@ export function SettingSwitch({ label, desc, on, onToggle, disabled, suppressLog
   );
 }
 
-export function RadioRow({ label, checked, onPress }: { label: string; checked: boolean; onPress: () => void }) {
+export function RadioRow({ label, checked, onPress, disabled }: { label: string; checked: boolean; onPress: () => void; disabled?: boolean }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
   return (
-    <Pressable style={styles.radioRow} accessibilityRole="radio" accessibilityState={{ checked }} accessibilityLabel={label} onPress={() => { onPress(); logFeedback(`操作 设置 单选切换选择: ${label}`); }}>
+    <Pressable style={[styles.radioRow, disabled ? styles.settingRowDisabled : null]} disabled={disabled} accessibilityRole="radio" accessibilityState={{ checked, disabled: !!disabled }} accessibilityLabel={label} onPress={() => { if (!disabled) { onPress(); logFeedback(`操作 设置 单选切换选择: ${label}`); } }}>
       <Text style={styles.radioLabel}>{label}</Text>
       {checked ? <Feather name="check" size={14} color={C.onPurple} /> : null}
     </Pressable>
@@ -112,11 +113,11 @@ const MENU_ICON_TOKENS: Record<string, keyof ThemeTokens> = { sliders: "menuTile
 
 // logPress 默认记通用点击；onPress 内已记专属日志的行（关于页三行）
 // 传 false 去重，避免一次点击落两条
-function MenuRow({ icon, label, badge, onPress, logPress = true }: { icon: string; label: string; badge?: string; onPress: () => void; logPress?: boolean }) {
+function MenuRow({ icon, label, badge, onPress, logPress = true, disabled }: { icon: string; label: string; badge?: string; onPress: () => void; logPress?: boolean; disabled?: boolean }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
   return (
-    <Pressable style={styles.menuRow} accessibilityLabel={label} onPress={() => { if (logPress) logFeedback(`操作 我的设置子页 打开点击: ${label}`); onPress(); }}>
+    <Pressable style={[styles.menuRow, disabled ? styles.settingRowDisabled : null]} disabled={disabled} accessibilityState={{ disabled: !!disabled }} accessibilityLabel={label} onPress={() => { if (disabled) return; if (logPress) logFeedback(`操作 我的设置子页 打开点击: ${label}`); onPress(); }}>
       <View style={[styles.menuIconTile, { backgroundColor: C[MENU_ICON_TOKENS[icon] || "menuTilePurple"] }]}>
         <Feather name={icon as any} size={17} color={C.textOnMedia} />
       </View>
@@ -132,6 +133,9 @@ export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: 
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, videoSources, liveSources, myWatchlist, langSetting, networkProxy, lockHash, tvboxSubs } = ctx;
+  // 水合未完成（品牌门兜底放行）时计数/状态未知：显 … 不下 0/未配置假结论
+  const hydrated = ctx.ready !== false;
+  const badge = (v: string) => (hydrated ? v : "…");
   const langBadge = langSetting === "system" ? t("langFollowSystem") : langSetting === "zh-CN" ? t("langZhCN") : langSetting === "zh-TW" ? t("langZhTW") : t("langEn");
   const networkBadge = networkProxy.general ? (networkProxy.hls ? t("proxyBoth") : t("generalProxyLabel")) : networkProxy.hls ? t("proxyHlsOnly") : t("notConfigured");
   // 包D-1 入口徽标：诊断开关+条数在我的页可见，订阅日志变化刷新
@@ -160,17 +164,17 @@ export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: 
         <View style={styles.overviewChips}>
           <View style={styles.overviewChip}>
             <Text style={styles.overviewChipText}>
-              {t("videoSourcesLabel")} {videoSources.length}
+              {t("videoSourcesLabel")} {hydrated ? videoSources.length : "…"}
             </Text>
           </View>
           <View style={styles.overviewChip}>
             <Text style={styles.overviewChipText}>
-              {t("liveSourcesLabel")} {liveSources.length}
+              {t("liveSourcesLabel")} {hydrated ? liveSources.length : "…"}
             </Text>
           </View>
           <View style={styles.overviewChip}>
             <Text style={styles.overviewChipText}>
-              {t("navWatchlist")} {myWatchlist.length}
+              {t("navWatchlist")} {hydrated ? myWatchlist.length : "…"}
             </Text>
           </View>
         </View>
@@ -179,15 +183,15 @@ export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: 
       <View style={styles.menuCard}>
         <MenuRow icon="sliders" label={t("menuPlayback")} onPress={() => onOpenPage("playback")} />
         <MenuRow icon="star" label={t("menuRecommend")} onPress={() => onOpenPage("recommend")} />
-        <MenuRow icon="globe" label={t("menuLanguage")} badge={langBadge} onPress={() => onOpenPage("language")} />
-        <MenuRow icon="radio" label={t("menuLive")} badge={`${liveSources.filter((s) => s.enabled).length}/${liveSources.length}`} onPress={() => onOpenPage("liveSource")} />
-        <MenuRow icon="film" label={t("menuVideo")} badge={`${videoSources.filter((s) => s.enabled).length}/${videoSources.length}`} onPress={() => onOpenPage("videoSource")} />
-        <MenuRow icon="package" label={t("menuTvbox")} badge={tf("badgeTvbox", { v0: tvboxSubs.length })} onPress={() => onOpenPage("tvbox")} />
+        <MenuRow icon="globe" label={t("menuLanguage")} badge={badge(langBadge)} onPress={() => onOpenPage("language")} />
+        <MenuRow icon="radio" label={t("menuLive")} badge={badge(`${liveSources.filter((s) => s.enabled).length}/${liveSources.length}`)} onPress={() => onOpenPage("liveSource")} />
+        <MenuRow icon="film" label={t("menuVideo")} badge={badge(`${videoSources.filter((s) => s.enabled).length}/${videoSources.length}`)} onPress={() => onOpenPage("videoSource")} />
+        <MenuRow icon="package" label={t("menuTvbox")} badge={badge(tf("badgeTvbox", { v0: tvboxSubs.length }))} onPress={() => onOpenPage("tvbox")} />
       </View>
       <Text style={styles.profileSection}>{t("sectionSystem")}</Text>
       <View style={styles.menuCard}>
-        <MenuRow icon="shield" label={t("menuLock")} badge={lockHash ? t("enabledOn") : t("enabledOff")} onPress={() => onOpenPage("lock")} />
-        <MenuRow icon="wifi" label={t("menuNetwork")} badge={networkBadge} onPress={() => onOpenPage("network")} />
+        <MenuRow icon="shield" label={t("menuLock")} badge={badge(lockHash ? t("enabledOn") : t("enabledOff"))} onPress={() => onOpenPage("lock")} />
+        <MenuRow icon="wifi" label={t("menuNetwork")} badge={badge(networkBadge)} onPress={() => onOpenPage("network")} />
         <MenuRow icon="database" label={t("menuData")} onPress={() => onOpenPage("data")} />
         <MenuRow icon="help-circle" label={t("menuFeedback")} badge={feedbackBadge} onPress={() => onOpenPage("feedback")} />
         <MenuRow icon="info" label={t("menuAbout")} badge={`Luna ${APP_VERSION}`} onPress={() => onOpenPage("about")} />
@@ -201,11 +205,14 @@ export function PlaybackPage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, autoPlay, setAutoPlay, loopSingle, setLoopSingle, subtitlesOn, setSubtitlesOn, themeMode, setThemeMode, subtitleUrl, setSubtitleUrl, recentSubtitleUrls, setRecentSubtitleUrls, showToast } = ctx;
+  // 水合未完成（兜底期）偏好未知：写动作禁用，防拨动在水合完成时被存量覆盖丢失
+  const hydrated = ctx.ready !== false;
   const [draft, setDraft] = useState(subtitleUrl);
   useEffect(() => {
     setDraft(subtitleUrl);
   }, [subtitleUrl]);
   const saveSubtitleUrl = () => {
+    if (!hydrated) return;
     const u = draft.trim();
     if (!u) {
       showToast(t("enterSubtitleUrl"));
@@ -223,16 +230,16 @@ export function PlaybackPage({ ctx }: { ctx: AppCtx }) {
   return (
     <View>
       <View style={styles.card}>
-        <SettingSwitch label={t("autoPlayNextLabel")} desc={t("autoPlayNextHint")} on={autoPlay} onToggle={() => setAutoPlay(!autoPlay)} />
-        <SettingSwitch label={t("loopSingleLabel")} desc={t("loopSingleHint")} on={loopSingle} onToggle={() => setLoopSingle(!loopSingle)} />
-        <SettingSwitch label={t("subtitleLabel")} desc={t("subtitleDesc")} on={subtitlesOn} onToggle={() => setSubtitlesOn(!subtitlesOn)} />
+        <SettingSwitch label={t("autoPlayNextLabel")} desc={t("autoPlayNextHint")} on={autoPlay} onToggle={() => setAutoPlay(!autoPlay)} disabled={!hydrated} />
+        <SettingSwitch label={t("loopSingleLabel")} desc={t("loopSingleHint")} on={loopSingle} onToggle={() => setLoopSingle(!loopSingle)} disabled={!hydrated} />
+        <SettingSwitch label={t("subtitleLabel")} desc={t("subtitleDesc")} on={subtitlesOn} onToggle={() => setSubtitlesOn(!subtitlesOn)} disabled={!hydrated} />
         {/* Q4：自动跳过未实现，隐藏占位入口 */}
       </View>
       <Text style={styles.subpageSection}>{t("themeLabel")}</Text>
       <View style={styles.card}>
-        <RadioRow label={t("langFollowSystem")} checked={themeMode === "system"} onPress={() => setThemeMode("system")} />
-        <RadioRow label={t("themeLight")} checked={themeMode === "light"} onPress={() => setThemeMode("light")} />
-        <RadioRow label={t("themeDark")} checked={themeMode === "dark"} onPress={() => setThemeMode("dark")} />
+        <RadioRow label={t("langFollowSystem")} checked={themeMode === "system"} onPress={() => setThemeMode("system")} disabled={!hydrated} />
+        <RadioRow label={t("themeLight")} checked={themeMode === "light"} onPress={() => setThemeMode("light")} disabled={!hydrated} />
+        <RadioRow label={t("themeDark")} checked={themeMode === "dark"} onPress={() => setThemeMode("dark")} disabled={!hydrated} />
       </View>
       <Text style={styles.subpageSection}>{t("subtitleUrlLabel")}</Text>
       <View style={[styles.card, styles.cardPad]}>
@@ -247,8 +254,9 @@ export function PlaybackPage({ ctx }: { ctx: AppCtx }) {
             accessibilityLabel={t("subtitleUrlLabel")}
             autoCapitalize="none"
             autoCorrect={false}
+            editable={hydrated}
           />
-          <Pressable style={styles.fieldBtn} accessibilityLabel={t("save")} onPress={saveSubtitleUrl}>
+          <Pressable style={styles.fieldBtn} accessibilityLabel={t("save")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={saveSubtitleUrl}>
             <Text style={styles.fieldBtnText}>{t("save")}</Text>
           </Pressable>
         </View>
@@ -260,7 +268,10 @@ export function PlaybackPage({ ctx }: { ctx: AppCtx }) {
                 key={u}
                 style={styles.recentItem}
                 accessibilityLabel={u}
+                disabled={!hydrated}
+                accessibilityState={{ disabled: !hydrated }}
                 onPress={() => {
+                  if (!hydrated) return;
                   // 点最近项立即生效（对齐参考版），同时回填草稿
                   logFeedback(`操作 播放与外观 设置 字幕最近项 点击: ${u}`);
                   setDraft(u);
@@ -309,12 +320,14 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
     setQosStats,
     showToast,
   } = ctx;
+  const hydrated = ctx.ready !== false;
   const [endpointDraft, setEndpointDraft] = useState(doubanEndpoint);
   const [newTag, setNewTag] = useState("");
   useEffect(() => {
     setEndpointDraft(doubanEndpoint);
   }, [doubanEndpoint]);
   const saveDoubanEndpoint = () => {
+    if (!hydrated) return;
     const v = endpointDraft.trim();
     if (!v) {
       logFeedback(`操作 推荐与过滤 设置 豆瓣接口地址 保存恢复默认: ${DEFAULT_DOUBAN_ENDPOINT}`);
@@ -332,6 +345,7 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
   };
   const currentTags = doubanDisplayType === "movie" ? doubanMovieTags : doubanTvTags;
   const addTag = () => {
+    if (!hydrated) return;
     const tag = newTag.trim();
     if (!tag) return;
     if (doubanDisplayType === "movie") {
@@ -345,6 +359,7 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
     setNewTag("");
   };
   const removeTag = (tag: string) => {
+    if (!hydrated) return;
     logFeedback(`操作 推荐与过滤 设置 豆瓣标签 删除: ${tag}`);
     if (doubanDisplayType === "movie") setDoubanMovieTags(doubanMovieTags.filter((x) => x !== tag));
     else setDoubanTvTags(doubanTvTags.filter((x) => x !== tag));
@@ -352,9 +367,9 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
   return (
     <View>
       <View style={styles.card}>
-        <SettingSwitch label={t("doubanEnable")} desc={t("doubanRowDesc")} on={recommendOn} onToggle={() => setRecommendOn(!recommendOn)} />
-        <SettingSwitch label={t("filterAdultContent")} desc={t("adultFilterFetchDesc")} on={adultFilter} onToggle={() => setAdultFilter(!adultFilter)} />
-        <SettingSwitch label={t("hideAdultSources")} desc={t("hideAdultDesc")} on={hideAdultSource} onToggle={() => setHideAdultSource(!hideAdultSource)} />
+        <SettingSwitch label={t("doubanEnable")} desc={t("doubanRowDesc")} on={recommendOn} onToggle={() => setRecommendOn(!recommendOn)} disabled={!hydrated} />
+        <SettingSwitch label={t("filterAdultContent")} desc={t("adultFilterFetchDesc")} on={adultFilter} onToggle={() => setAdultFilter(!adultFilter)} disabled={!hydrated} />
+        <SettingSwitch label={t("hideAdultSources")} desc={t("hideAdultDesc")} on={hideAdultSource} onToggle={() => setHideAdultSource(!hideAdultSource)} disabled={!hydrated} />
       </View>
       <Text style={styles.subpageSection}>{t("doubanEndpointLabel")}</Text>
       <View style={[styles.card, styles.cardPad]}>
@@ -368,16 +383,17 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
             accessibilityLabel={t("doubanEndpoint")}
             autoCapitalize="none"
             autoCorrect={false}
+            editable={hydrated}
           />
-          <Pressable style={styles.fieldBtn} accessibilityLabel={t("save")} onPress={saveDoubanEndpoint}>
+          <Pressable style={styles.fieldBtn} accessibilityLabel={t("save")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={saveDoubanEndpoint}>
             <Text style={styles.fieldBtnText}>{t("save")}</Text>
           </Pressable>
         </View>
         <View style={styles.segRow} accessibilityRole="radiogroup" accessibilityLabel={t("doubanDisplayType")}>
-          <Pressable style={[styles.segBtn, doubanDisplayType === "movie" ? styles.segBtnOn : null]} accessibilityRole="radio" accessibilityState={{ checked: doubanDisplayType === "movie" }} accessibilityLabel={t("catMovie")} onPress={() => { logFeedback("操作 推荐与过滤 设置 豆瓣展示类型 切换: 电影 movie"); setDoubanDisplayType("movie"); }}>
+          <Pressable style={[styles.segBtn, doubanDisplayType === "movie" ? styles.segBtnOn : null]} disabled={!hydrated} accessibilityRole="radio" accessibilityState={{ checked: doubanDisplayType === "movie", disabled: !hydrated }} accessibilityLabel={t("catMovie")} onPress={() => { if (!hydrated) return; logFeedback("操作 推荐与过滤 设置 豆瓣展示类型 切换: 电影 movie"); setDoubanDisplayType("movie"); }}>
             <Text style={[styles.segBtnText, doubanDisplayType === "movie" ? styles.segBtnTextOn : null]}>{t("catMovie")}</Text>
           </Pressable>
-          <Pressable style={[styles.segBtn, doubanDisplayType === "tv" ? styles.segBtnOn : null]} accessibilityRole="radio" accessibilityState={{ checked: doubanDisplayType === "tv" }} accessibilityLabel={t("catTv")} onPress={() => { logFeedback("操作 推荐与过滤 设置 豆瓣展示类型 切换: 电视剧 tv"); setDoubanDisplayType("tv"); }}>
+          <Pressable style={[styles.segBtn, doubanDisplayType === "tv" ? styles.segBtnOn : null]} disabled={!hydrated} accessibilityRole="radio" accessibilityState={{ checked: doubanDisplayType === "tv", disabled: !hydrated }} accessibilityLabel={t("catTv")} onPress={() => { if (!hydrated) return; logFeedback("操作 推荐与过滤 设置 豆瓣展示类型 切换: 电视剧 tv"); setDoubanDisplayType("tv"); }}>
             <Text style={[styles.segBtnText, doubanDisplayType === "tv" ? styles.segBtnTextOn : null]}>{t("catTv")}</Text>
           </Pressable>
         </View>
@@ -386,7 +402,7 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
           {currentTags.map((tag) => (
             <View key={tag} style={styles.tagChip}>
               <Text style={styles.tagChipText} numberOfLines={1}>{tagLabel(lang, tag)}</Text>
-              <Pressable style={styles.tagDel} accessibilityLabel={tf("deleteTagAria", { v0: tag })} onPress={() => removeTag(tag)}>
+              <Pressable style={styles.tagDel} accessibilityLabel={tf("deleteTagAria", { v0: tag })} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => removeTag(tag)}>
                 <Feather name="x" size={14} color={C.muted} />
               </Pressable>
             </View>
@@ -402,15 +418,16 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
             accessibilityLabel={t("newTag")}
             autoCapitalize="none"
             autoCorrect={false}
+            editable={hydrated}
           />
-          <Pressable style={styles.fieldBtn} accessibilityLabel={t("add")} onPress={addTag}>
+          <Pressable style={styles.fieldBtn} accessibilityLabel={t("add")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={addTag}>
             <Text style={styles.fieldBtnText}>{t("add")}</Text>
           </Pressable>
         </View>
       </View>
       <Text style={styles.subpageSection}>{t("qosSection")}</Text>
       <View style={styles.card}>
-        <SettingSwitch label={t("qosEnable")} desc={t("qosHint")} on={qosEnabled} onToggle={() => setQosEnabled(!qosEnabled)} />
+        <SettingSwitch label={t("qosEnable")} desc={t("qosHint")} on={qosEnabled} onToggle={() => setQosEnabled(!qosEnabled)} disabled={!hydrated} />
         <View style={styles.qosStats}>
           <Text style={styles.qosLine}>
             {t("qosSessions")} {qosStats.sessions} {tf("qosAvgStartLine", { v0: qosStats.startCount > 0 ? `${Math.round(qosStats.startTotalMs / qosStats.startCount)}ms` : "0ms" })}
@@ -421,7 +438,10 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
           <Pressable
             style={styles.qosReset}
             accessibilityLabel={t("resetStats")}
+            disabled={!hydrated}
+            accessibilityState={{ disabled: !hydrated }}
             onPress={() => {
+              if (!hydrated) return;
               logFeedback("操作 推荐与过滤 设置 QoS统计 重置");
               setQosStats({ sessions: 0, startTotalMs: 0, startCount: 0, bufferCount: 0, bufferTotalMs: 0, errors: 0 });
               showToast(t("qosResetDone"));
@@ -440,6 +460,7 @@ export function LanguagePage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, langSetting, setLangSetting } = ctx;
+  const hydrated = ctx.ready !== false;
   const opts: { id: LangSetting; label: string }[] = [
     { id: "system", label: t("langFollowSystem") },
     { id: "zh-CN", label: t("langZhCN") },
@@ -454,7 +475,7 @@ export function LanguagePage({ ctx }: { ctx: AppCtx }) {
       </View>
       <View style={styles.card}>
         {opts.map((opt) => (
-          <RadioRow key={opt.id} label={opt.label} checked={langSetting === opt.id} onPress={() => setLangSetting(opt.id)} />
+          <RadioRow key={opt.id} label={opt.label} checked={langSetting === opt.id} onPress={() => setLangSetting(opt.id)} disabled={!hydrated} />
         ))}
       </View>
     </View>
@@ -468,6 +489,7 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, lockHash, setLockHash, showToast } = ctx;
+  const hydrated = ctx.ready !== false;
   const [showModal, setShowModal] = useState(false);
   const [mode, setMode] = useState<"set" | "change">("set");
   const [current, setCurrent] = useState("");
@@ -497,6 +519,7 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
     return true;
   };
   const openModal = (m: "set" | "change") => {
+    if (!hydrated) return;
     setMode(m);
     setNext("");
     setConfirm("");
@@ -504,6 +527,7 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
     setShowModal(true);
   };
   const savePassword = () => {
+    if (!hydrated) return;
     if (mode === "change" && !verifyCurrent()) return;
     if (next.length < 4) {
       showToast(t("pwdMin4"));
@@ -519,6 +543,7 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
     showToast(mode === "change" ? t("accessPwdChanged") : t("lockPwdSet"));
   };
   const closeProtection = () => {
+    if (!hydrated) return;
     if (!verifyCurrent()) return;
     setLockHash(null);
     logFeedback("操作 访问保护 设置 关闭保护密码 成功");
@@ -535,18 +560,20 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
       <View style={styles.card}>
         {lockHash ? (
           <>
-            <MenuRow icon="key" label={t("changePassword")} onPress={() => openModal("change")} />
+            <MenuRow icon="key" label={t("changePassword")} onPress={() => openModal("change")} disabled={!hydrated} />
             <MenuRow
               icon="unlock"
               label={t("turnOffLock")}
+              disabled={!hydrated}
               onPress={() => {
+                if (!hydrated) return;
                 setCurrent("");
                 setShowClose(true);
               }}
             />
           </>
         ) : (
-          <MenuRow icon="key" label={t("setPwdTitle")} onPress={() => openModal("set")} />
+          <MenuRow icon="key" label={t("setPwdTitle")} onPress={() => openModal("set")} disabled={!hydrated} />
         )}
       </View>
 
@@ -557,14 +584,14 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
         <TextInput style={styles.textInputFull} value={next} onChangeText={setNext} placeholder={t("newPasswordMin")} placeholderTextColor={C.muted} accessibilityLabel={t("newPassword")} secureTextEntry />
         <TextInput style={styles.textInputFull} value={confirm} onChangeText={setConfirm} placeholder={t("newPwdAgain")} placeholderTextColor={C.muted} accessibilityLabel={t("confirmPwdPh")} secureTextEntry />
         <Text style={styles.sheetNote}>{t("pwdHashOnly")}</Text>
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} onPress={savePassword}><GradientFill />
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={savePassword}><GradientFill />
           <Text style={styles.primaryBtnText}>{t("save")}</Text>
         </Pressable>
       </Sheet>
 
       <Sheet visible={showClose} title={t("turnOffLock")} closeLabel={t("close")} onClose={() => setShowClose(false)}>
         <TextInput style={styles.textInputFull} value={current} onChangeText={setCurrent} placeholder={t("lockCurrentPwd")} placeholderTextColor={C.muted} accessibilityLabel={t("lockCurrentPwd")} secureTextEntry />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmClose")} onPress={closeProtection}><GradientFill />
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmClose")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={closeProtection}><GradientFill />
           <Text style={styles.primaryBtnText}>{t("confirmClose")}</Text>
         </Pressable>
       </Sheet>
@@ -577,6 +604,7 @@ export function NetworkPage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, networkProxy, setNetworkProxy, lockHash, requireUnlock, showToast } = ctx;
+  const hydrated = ctx.ready !== false;
   const [generalInput, setGeneralInput] = useState(networkProxy.general);
   const [hlsInput, setHlsInput] = useState(networkProxy.hls);
   useEffect(() => {
@@ -584,6 +612,7 @@ export function NetworkPage({ ctx }: { ctx: AppCtx }) {
     setHlsInput(networkProxy.hls);
   }, [networkProxy.general, networkProxy.hls]);
   const saveProxy = () => {
+    if (!hydrated) return;
     const norm = (v: string) => v.trim().replace(/\/+$/, "");
     const general = norm(generalInput);
     const hls = norm(hlsInput);
@@ -610,6 +639,7 @@ export function NetworkPage({ ctx }: { ctx: AppCtx }) {
     });
   };
   const toggleAuth = () => {
+    if (!hydrated) return;
     if (!lockHash) {
       showToast(t("setPwdFirst"));
       return;
@@ -630,6 +660,7 @@ export function NetworkPage({ ctx }: { ctx: AppCtx }) {
           accessibilityLabel={t("generalProxyLabel")}
           autoCapitalize="none"
           autoCorrect={false}
+          editable={hydrated}
         />
         <Text style={[styles.settingRowLabel, styles.labelGap]}>{t("hlsProxyLabel")}</Text>
         <Text style={styles.settingRowDesc}>{t("hlsProxyHint")}</Text>
@@ -642,13 +673,14 @@ export function NetworkPage({ ctx }: { ctx: AppCtx }) {
           accessibilityLabel={t("hlsProxyLabel")}
           autoCapitalize="none"
           autoCorrect={false}
+          editable={hydrated}
         />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("saveProxy")} onPress={saveProxy}><GradientFill />
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("saveProxy")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={saveProxy}><GradientFill />
           <Text style={styles.primaryBtnText}>{t("saveProxy")}</Text>
         </Pressable>
       </View>
       <View style={styles.card}>
-        <SettingSwitch label={t("proxyAuth")} desc={t("proxyAuthDesc")} on={networkProxy.auth} onToggle={toggleAuth} disabled={!lockHash} />
+        <SettingSwitch label={t("proxyAuth")} desc={t("proxyAuthDesc")} on={networkProxy.auth} onToggle={toggleAuth} disabled={!lockHash || !hydrated} />
       </View>
     </View>
   );

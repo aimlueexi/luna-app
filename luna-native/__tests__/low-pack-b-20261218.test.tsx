@@ -102,7 +102,7 @@ const openPlayer = async (utils: any) => {
   await fireEvent.press(utils.getByText(/播放第1集/));
   // 合并等待段：一个 waitFor 同时等落定状态（暂停钮+下方简介标记）
   await waitFor(() => {
-    utils.getByLabelText("暂停");
+    utils.getAllByLabelText("暂停")[1];
     utils.getByText("横屏简介标记文本");
   }, WAIT);
   lockAsync.mockClear();

@@ -21,7 +21,20 @@
       "expo-video",
       "expo-font",
       "expo-sharing",
-      "expo-screen-orientation"
+      "expo-screen-orientation",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/luna-app-icon.png",
+          "imageWidth": 128,
+          "resizeMode": "contain",
+          "backgroundColor": "#0B0F2A",
+          "dark": {
+            "image": "./assets/luna-app-icon.png",
+            "backgroundColor": "#0B0F2A"
+          }
+        }
+      ]
     ],
     "extra": {
       "eas": {
