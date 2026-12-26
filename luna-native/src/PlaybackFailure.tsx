@@ -26,6 +26,9 @@ import { episodeRangeLabel, getEpisodePage, type VideoItem } from "./data";
 import { GradientFill } from "./GradientFill";
 import { PosterCard, PosterImage } from "./PosterCard";
 import { lightTokens, useThemeTokens, type ThemeTokens } from "./theme";
+import { bottomBarMetrics, playerGeometry } from "./landscapeLayout";
+import { buildPlayerMeta } from "./playerMeta";
+export { buildPlayerMeta };
 
 // 与 Player.tsx 共用的几何常量（防骨架/播放器布局漂移）
 export const playerLayout = {
@@ -132,6 +135,7 @@ export function PlayerSkeletonView({
   related,
   onOpenRelated,
   pipSupported,
+  enabledCount = 2,
   aspect = "fit",
   onToggleAspect,
 }: {
@@ -160,6 +164,9 @@ export function PlayerSkeletonView({
   related?: VideoItem[];
   onOpenRelated?: (item: VideoItem) => void;
   pipSupported?: boolean;
+  // 启用源数（与 Player enabledCount 同口径）：直播/0 无源卡、
+  // 单源有卡无切换钮、多源卡+切换钮（交接同构）
+  enabledCount?: number;
   aspect?: "fit" | "fill";
   onToggleAspect?: () => void;
 }) {
@@ -172,16 +179,21 @@ export function PlayerSkeletonView({
   // 英文 "Subtitles" 文字宽撑宽按钮，360 宽 9 钮合计 364.6>360
   // 溢出；390 宽非紧凑档英文合计约 398.6 同样溢出。故紧凑档
   // 图标 36/文字 min36+字号 12+左右衬 1/全屏 40/容器左右衬 6，
-  // 英文 360 合计约 350.9≤360（留真实字宽余量），触摸高仍 44；
-  // 长标签语言（英文）在 430 宽内也走紧凑档，中文 390 基线不变
-  const compact = !landscape && (width < 387 || (width < 430 && t("subtitleLabel").length > 4));
+  // 英文 360 合计约 350.9≤360（留真实字宽余量），钮高 36 同 Player；
+  // 长标签语言（英文）在 430 宽内也走紧凑档，中文 390 基线不变；
+  // 与 Player 同口径无横屏豁免（横屏窄窗 380 非紧凑合计约 392
+  // 必溢出且与 Player 逐钮错位，交接跳动）
+  const compact = width < 387 || (width < 430 && t("subtitleLabel").length > 4);
   // 安全区同 Player：视频贴顶全宽，inset 只垫顶栏（竖 6+top/横顶衬
-  // 2、左右 6+inset）与控制层（左右 10+inset、底 6+bottom），起播
+  // 2、左右 6+inset）与控制层（左右 10+inset、底取 metrics.bottomPad），起播
   // 切 Player 不跳。两层实际高供中央状态区真实预留（不被覆盖）。
   const topbarPadTop = landscape ? 2 : 6 + insets.top;
   const topbarH = topbarPadTop + 44;
-  const progressH = (landscape ? 2 : 6) * 2 + 24;
-  const controlsH = progressH + 44 + 6 + insets.bottom;
+  const isLive = String(item.id || "").startsWith("live-") || item.category === "直播";
+  const barMetrics = bottomBarMetrics({ landscape, isLive, insets });
+  const progressH = barMetrics.progressH;
+  const controlsH = barMetrics.totalH;
+  void progressH;
   // 失败内容高随系统字体放大（2 行说明口径，见 failedContentHeight）
   const failedContentH = failedContentHeight(fontScale);
   const pip = pipSupported ?? (() => {
@@ -195,19 +207,14 @@ export function PlayerSkeletonView({
   void failReason;
   // 失败播报单通道（整改 Low）：只走失败标题 accessibilityLiveRegion，
   // 不再 announceForAccessibility 双通道重复播报（同 Player 失败）
-  const sourceName = item.cmsSourceName || t("sourceUnknown");
+  const sourceName = isLive ? "" : item.cmsSourceName || t("localRecord");
+  const geo = playerGeometry({ w: width, h: height, landscape, insets, isLive, bottomBarHeight: controlsH, topbarH, controlsVisible: true });
   const episodesKnown = typeof item.episodes === "number" && item.episodes > 0;
   const totalEps = episodesKnown ? (item.episodes as number) : 0;
   const isDrama = totalEps > 1 || ep > 1;
   const showEp = ep > 1 || !episodesKnown || totalEps > 1;
   const initial = Array.from(String(item.title || "?"))[0] || "?";
-  // 元信息同播放器口径并含更新（年份·类型·题材·地区·语言·更新至N集）
-  const metaParts = [
-    item.year, item.category,
-    ...(Array.isArray(item.genre) ? item.genre : []),
-    item.area, item.lang, item.currentUpdate,
-  ].map((x: any) => String(x || "").trim()).filter(Boolean);
-  const meta = [...new Set(metaParts)].join(" · ");
+  const meta = buildPlayerMeta(item);
   const [descExpanded, setDescExpanded] = useState(false);
   const [episodeDesc, setEpisodeDesc] = useState(false);
   const [episodePage, setEpisodePage] = useState(() =>
@@ -245,6 +252,7 @@ export function PlayerSkeletonView({
       accessibilityLabel={label}
       accessibilityState={{ disabled: opts.disabled }}
       disabled={opts.disabled}
+      hitSlop={opts.disabled ? undefined : { top: 4, bottom: 4 }}
       onPress={opts.onPress}
       style={[
         opts.wide ? styles.ctrlBtnWide : styles.ctrlBtn,
@@ -307,8 +315,7 @@ export function PlayerSkeletonView({
                 fallback={
                   <View style={styles.posterFallback}>
                     <Text style={styles.posterInitial}>{initial}</Text>
-                    <Text style={styles.posterSource} numberOfLines={1}>{sourceName}</Text>
-                  </View>
+                    </View>
                 }
               />
               <View style={styles.posterShade} />
@@ -350,7 +357,8 @@ export function PlayerSkeletonView({
               accessibilityLabel={t("lockBtn")}
               accessibilityState={{ disabled: true }}
               disabled
-              style={[styles.lockBtn, { right: 8 + insets.right }, styles.btnDisabled]}
+              hitSlop={{ top: 2, bottom: 2, left: 2, right: 2 }}
+              style={[styles.lockBtn, { right: geo.lockPlacement.right, top: geo.lockPlacement.top as any }, styles.btnDisabled]}
             >
               <Feather name="lock" size={17} color={C.textOnMedia} />
             </Pressable>
@@ -403,37 +411,42 @@ export function PlayerSkeletonView({
               style={[
                 styles.controlsWrap,
                 {
+                  paddingTop: barMetrics.progressHitPadTop,
                   paddingLeft: (compact ? 6 : 10) + insets.left,
                   paddingRight: (compact ? 6 : 10) + insets.right,
-                  paddingBottom: 6 + insets.bottom,
+                  paddingBottom: barMetrics.bottomPad,
                 },
               ]}
             >
-              <View style={[styles.progressRow, landscape ? styles.progressRowLandscape : null, styles.btnDisabled]}>
-                <Text style={styles.ctrlTime}>00:00</Text>
+              {/* 骨架同构：顶部透明垫层+背景层下移保
+                  视觉栏高同 Player，进度置灰不加 hitSlop 不虚设触摸 */}
+              <View pointerEvents="none" style={[styles.controlsBg, { top: barMetrics.progressHitPadTop }]} />
+              {isLive ? null : (
+              <View style={[styles.progressRow, styles.btnDisabled]} pointerEvents="box-none">
+                <Text style={styles.ctrlTime} pointerEvents="none" maxFontSizeMultiplier={1.3}>00:00</Text>
                 <View
                   style={styles.progressTrack}
                   accessibilityLabel={t("playbackProgress")}
                   accessibilityRole="progressbar"
                   accessibilityState={{ disabled: true }}
                 >
-                  <View style={styles.progressRail} />
-                  <View style={styles.progressFill} />
-                  <View style={styles.progressThumb} />
+                  <View style={styles.progressRail} pointerEvents="none" />
+                  <View style={styles.progressFill} pointerEvents="none" />
+                  <View style={styles.progressThumb} pointerEvents="none" />
                 </View>
-                <Text style={styles.ctrlTime}>--:--</Text>
+                <Text style={styles.ctrlTime} pointerEvents="none" maxFontSizeMultiplier={1.3}>--:--</Text>
               </View>
+              )}
               <View style={styles.controls}>
-                {ctrlIcon(t("play"), "play", { disabled: true })}
                 {isDrama ? ctrlIcon(t("prevEp"), "skip-back", { disabled: true }) : null}
                 {isDrama ? ctrlIcon(t("nextEp"), "skip-forward", { disabled: true }) : null}
-                <View style={styles.ctrlSpacer} />
+                <View style={styles.ctrlSpacer} pointerEvents="none" />
                 {ctrlText(t("subtitleLabel"), t("subtitleLabel"))}
                 {ctrlText(t("quality"), t("qualityAuto"))}
                 {ctrlText(t("speed"), "1.0×")}
                 {isDrama ? ctrlIcon(t("episodes"), "list", { disabled: true }) : null}
-                {ctrlIcon(t("sourcesBtn"), "repeat", {
-                  disabled: !failed || !onOpenSources,
+                {isLive ? null : ctrlIcon(t("sourcesBtn"), "repeat", {
+                  disabled: !onOpenSources,
                   onPress: onOpenSources,
                 })}
                 {/* 横屏适应/填充（同 Player 横屏控制行）：切换 prefs
@@ -444,10 +457,11 @@ export function PlayerSkeletonView({
                     accessibilityLabel={`${t("aspectFit")}/${t("aspectFill")}: ${aspect === "fill" ? t("aspectFill") : t("aspectFit")}`}
                     accessibilityState={{ disabled: !onToggleAspect, selected: aspect === "fill" }}
                     disabled={!onToggleAspect}
+                    hitSlop={!onToggleAspect ? undefined : { top: 4, bottom: 4 }}
                     onPress={onToggleAspect}
-                    style={[styles.ctrlTextBtn, !onToggleAspect ? styles.btnDisabled : null]}
+                    style={[styles.ctrlTextBtn, compact ? styles.ctrlTextBtnCompact : null, !onToggleAspect ? styles.btnDisabled : null]}
                   >
-                    <Text style={styles.ctrlText} numberOfLines={1}>
+                    <Text style={[styles.ctrlText, compact ? styles.ctrlTextCompact : null]} numberOfLines={1}>
                       {aspect === "fill" ? t("aspectFill") : t("aspectFit")}
                     </Text>
                   </Pressable>
@@ -467,34 +481,34 @@ export function PlayerSkeletonView({
           ) : (
             <View testID="player-skeleton-below" style={styles.below}>
               <Text style={styles.belowTitle} numberOfLines={2}>{item.title}</Text>
-              {meta ? <Text style={styles.belowMeta} numberOfLines={1}>{meta}</Text> : null}
-              <View style={styles.sourceCard}>
-                <Feather name="grid" size={17} color={C.purpleBright} />
-                <View style={styles.sourceMain}>
-                  <Text style={styles.sourceCardText} numberOfLines={1}>{sourceName}</Text>
-                  {episodesKnown ? (
-                    <Text style={styles.sourceSub}>{tf("epCount", { v0: totalEps })}</Text>
-                  ) : null}
+              <Text testID="player-meta" style={styles.belowMeta}>{meta}</Text>
+              {isLive || enabledCount === 0 ? null : (
+                <View style={styles.sourceCard}>
+                  <View style={styles.sourceCardTop}>
+                    <Feather name="grid" size={17} color={C.purpleBright} />
+                    <View style={styles.sourceMain}>
+                      <Text style={styles.sourceCardText} numberOfLines={1}>{sourceName}</Text>
+                    </View>
+                    {enabledCount > 1 ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t("switchResource")}
+                        accessibilityState={{ disabled: !onOpenSources }}
+                        disabled={!onOpenSources}
+                        onPress={onOpenSources}
+                        style={[styles.sourceSwitch, !onOpenSources ? styles.btnDisabled : null]}
+                      >
+                        <Feather name="repeat" size={14} color={C.onPurple} />
+                        <Text style={styles.sourceSwitchText} maxFontSizeMultiplier={1.3}>{t("switchResource")}</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
                 </View>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("switchResource")}
-                  accessibilityState={{ disabled: !onOpenSources }}
-                  disabled={!onOpenSources}
-                  onPress={onOpenSources}
-                  style={[styles.sourceSwitch, !onOpenSources ? styles.btnDisabled : null]}
-                >
-                  <Feather name="repeat" size={14} color={C.onPurple} />
-                  <Text style={styles.sourceSwitchText}>{t("switchResource")}</Text>
-                </Pressable>
-              </View>
+              )}
               {description ? (
                 <View style={styles.synopsis}>
-                  <Text
-                    style={styles.belowDesc}
-                    numberOfLines={descExpanded ? undefined : 3}
-                  >
-                    {description}
+                  <Text style={styles.belowDesc}>
+                    {descExpanded || description.length <= 80 ? description : `${description.slice(0, 80)}…`}
                   </Text>
                   {description.length > 80 ? (
                     <Pressable
@@ -513,7 +527,11 @@ export function PlayerSkeletonView({
               {epPage ? (
                 <View style={styles.epSection}>
                   <View style={styles.episodesHead}>
-                    <Text style={styles.sectionTitle}>{tf("episodesTotal", { v0: totalEps })}</Text>
+                    <View style={styles.sectionTitleRow} accessible accessibilityLabel={tf("episodesTotal", { v0: totalEps })}>
+                      <Text style={styles.sectionTitle}>{tf("episodesTotal", { v0: totalEps }).split(String(totalEps))[0]}</Text>
+                      <Text style={styles.sectionTitle}>{totalEps}</Text>
+                      <Text style={styles.sectionTitle}>{tf("episodesTotal", { v0: totalEps }).split(String(totalEps)).slice(1).join(String(totalEps))}</Text>
+                    </View>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={episodeDesc ? t("asc") : t("desc")}
@@ -608,13 +626,12 @@ const makeStyles = (C: ThemeTokens) =>
     posterImg: { width: "100%", height: "100%" },
     posterFallback: { width: "100%", height: "100%", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 8 },
     posterInitial: { color: C.textOnMedia, fontSize: 34, fontWeight: "700" },
-    posterSource: { color: C.textOnMedia2, fontSize: 12, textAlign: "center" },
     // 海报压暗单层 .55（原型 dim），不与图片透明度双层叠暗
     posterShade: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.55)" },
     topbar: {
       position: "absolute", left: 0, right: 0, top: 0, zIndex: 3,
       minHeight: playerLayout.topbarMinHeight,
-      flexDirection: "row", alignItems: "center", gap: 2,
+      flexDirection: "row", alignItems: "center", gap: 0,
       backgroundColor: "rgba(0,0,0,0.35)",
     },
     // 失败页 A 顶栏透明（海报压暗单层 .55，不叠顶栏底衬）
@@ -657,12 +674,20 @@ const makeStyles = (C: ThemeTokens) =>
     btnText: { color: C.onPurple, fontSize: 15, lineHeight: 18, fontWeight: "600", textAlign: "center" },
     controlsWrap: {
       position: "absolute", left: 0, right: 0, bottom: 0, zIndex: 3,
+      backgroundColor: "transparent",
+    },
+    controlsBg: {
+      position: "absolute", left: 0, right: 0, bottom: 0,
       backgroundColor: "rgba(0,0,0,0.35)",
     },
-    progressRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 },
-    progressRowLandscape: { paddingVertical: 2 },
+    // 骨架同构：track 视觉高 20 横竖一致，
+    // ctrl* 高 36（可点钮 hitSlop 上下各 4 补触摸高 44 同 Player，
+    // 置灰钮不虚设），bottomPad 取 metrics，骨架视觉栏高=Player
+    // 视觉栏高=totalH 交接 y 差 0。progressRow
+    // 高 44+上下负 margin -12（流高仍 20）同 Player 结构。
+    progressRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 0, height: 44, marginTop: -12, marginBottom: -12 },
     progressTrack: {
-      flex: 1, height: 24, justifyContent: "center",
+      flex: 1, height: 20, justifyContent: "center",
     },
     progressRail: {
       position: "absolute", left: 0, right: 0, height: 4, borderRadius: 2,
@@ -674,31 +699,32 @@ const makeStyles = (C: ThemeTokens) =>
       backgroundColor: C.textOnMedia, marginLeft: -7,
     },
     controls: { flexDirection: "row", alignItems: "center" },
-    ctrlBtn: { width: 38, height: 44, alignItems: "center", justifyContent: "center" },
-    ctrlBtnWide: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-    ctrlTextBtn: { minWidth: 44, height: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 4 },
+    ctrlBtn: { width: 38, height: 36, alignItems: "center", justifyContent: "center" },
+    ctrlBtnWide: { width: 44, height: 36, alignItems: "center", justifyContent: "center" },
+    ctrlTextBtn: { minWidth: 44, height: 36, alignItems: "center", justifyContent: "center", paddingHorizontal: 4 },
     // 小屏/长标签紧凑档：图标 36×5+文字 min36×2+"Subtitles"
     // 约 46.9（12 号字+左右衬 1×2）+全屏 40+容器左右衬 12
-    // ≈350.9≤360，触摸高仍 44（同 Player 紧凑档）
+    // ≈350.9≤360（宽同 Player 紧凑档，高 36 同构）
     ctrlBtnCompact: { width: 36 },
     ctrlBtnWideCompact: { width: 40 },
     ctrlTextBtnCompact: { minWidth: 36, paddingHorizontal: 1 },
-    ctrlTime: { color: C.textOnMedia, fontSize: 13, minWidth: 40, textAlign: "center" },
+    ctrlTime: { color: C.textOnMedia, fontSize: 13, lineHeight: 15, minWidth: 40, textAlign: "center" },
     ctrlSpacer: { flex: 1 },
     ctrlText: { color: C.textOnMedia, fontSize: 13, fontWeight: "600" },
     ctrlTextCompact: { fontSize: 12 },
     below: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 32, backgroundColor: C.bg },
     belowHidden: { width: 0, height: 0 },
     belowTitle: { color: C.text, fontSize: 17, fontWeight: "700" },
-    belowMeta: { color: C.muted, fontSize: 13, marginTop: 5 },
+    belowMeta: { color: C.muted, fontSize: 13, marginTop: 5, minHeight: 18 },
     sourceCard: {
-      flexDirection: "row", alignItems: "center", gap: 10,
+      flexDirection: "column", alignItems: "stretch", gap: 10, // M新3：同 Player 源卡 gap，交接不跳高
       backgroundColor: C.surface, borderRadius: 14,
       paddingHorizontal: 12, paddingVertical: 10, marginTop: 14,
     },
+    sourceCardTop: { flexDirection: "row", alignItems: "center", gap: 10 },
     sourceMain: { flex: 1 },
+    sectionTitleRow: { flexDirection: "row", alignItems: "center" },
     sourceCardText: { color: C.text, fontSize: 14, fontWeight: "600" },
-    sourceSub: { color: C.muted, fontSize: 13, marginTop: 2 },
     sourceSwitch: {
       backgroundColor: C.purple, borderRadius: 999,
       paddingHorizontal: 12, paddingVertical: 8, minHeight: 44,
@@ -711,7 +737,7 @@ const makeStyles = (C: ThemeTokens) =>
     synopsisToggleText: { color: C.purpleBright, fontSize: 13 },
     epSection: { marginTop: 18 },
     episodesHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-    sectionTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
+    sectionTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10, minHeight: 18 },
     epOrderBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 44, justifyContent: "center" },
     epOrderText: { color: C.purpleBright, fontSize: 13 },
     rangeRow: { gap: 8, flexDirection: "row", marginBottom: 10 },

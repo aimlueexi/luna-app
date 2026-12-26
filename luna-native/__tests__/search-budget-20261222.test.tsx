@@ -447,13 +447,15 @@ describe("方案A：异常场景", () => {
     expect(u.queryByText(/部分源未查完/)).toBeNull();
   });
 
-  it("B13 源池为空（全禁用）零搜索请求，落空态+去配置", async () => {
+  it("B13 源池全停用（五态all-disabled）零搜索请求，落空态+源已全部停用/去启用", async () => {
     await seed([src(1, { enabled: false, isDefault: true })]);
     const u = await render(<App />);
     const input = await openPanel(u);
     await fireEvent.changeText(input, "无源片");
     await waitFor(() => u.getByText("没有找到匹配结果"), { timeout: 4000 });
-    u.getByText("去配置视频源");
+    u.getByText("源已全部停用");
+    u.getByText("去启用");
+    expect(u.queryByText("去配置视频源")).toBeNull();
     expect(wdEntries()).toHaveLength(0);
   });
 

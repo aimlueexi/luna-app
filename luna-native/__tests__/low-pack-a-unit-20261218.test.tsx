@@ -2,7 +2,7 @@
 // lastWaveStart 未用字段已删，plan 只回 candidates，用例同步）、
 // PlaybackFailureActions 连点禁用、
 // data onSlotAcquired（hedge计时从拿槽起）、i18n 新键三语。
-import { act, cleanup, fireEvent, render } from "@testing-library/react-native";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { afterEach, describe, expect, it, jest } from "@jest/globals";
 import { planSwitchPool, SWITCH_POOL_MAX } from "../src/switchPool";
 import { PlaybackFailureActions, PlayerSkeletonView } from "../src/PlaybackFailure";
@@ -79,11 +79,13 @@ describe("L2 data onSlotAcquired：排队中不回调，拿槽后回调", () => 
       const onSlot = jest.fn();
       const searchCtrl = new AbortController();
       const p = searchCmsByTitle("https://target.example.com/api", "片名", 60000, searchCtrl.signal, "interactive", true, onSlot).catch(() => {});
-      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      // 条件等待：8 槽已占满（8 个挂死请求已发出），排队搜索未拿槽
+      await waitFor(() => expect(hangFetch).toHaveBeenCalledTimes(8), { timeout: 3000 });
+      await act(async () => {}); // 排空排队判定微任务
       expect(onSlot).not.toHaveBeenCalled();
       ctrls[0].abort();
-      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
-      expect(onSlot).toHaveBeenCalledTimes(1);
+      // 条件等待：释放一槽后排队搜索拿槽回调恰 1 次
+      await waitFor(() => expect(onSlot).toHaveBeenCalledTimes(1), { timeout: 3000 });
       searchCtrl.abort();
       ctrls.forEach((c) => c.abort());
       await p;

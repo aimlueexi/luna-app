@@ -16,7 +16,7 @@
 //   契约：新增可选 props related?: VideoItem[]、
 //   onOpenRelated?: (item)=>void（App 传 relatedFor(item)，与
 //   Player 同源同口径）；空数组不渲染该区（不造假）。
-// - 小屏溢出：360 宽控制行 9 钮 min 宽合计 366+左右衬 20=386
+// - 小屏溢出：360 宽控制行 8 钮（删播放UI10a） min 宽合计 366+左右衬 20=386
 //   >360 溢出；360 失败几何同样须成立。
 // - 画中画恒显：原型/Player 仅设备支持时显示，骨架恒显置灰。
 //   契约：同 Player 查 isPictureInPictureSupported()（或等价
@@ -268,7 +268,7 @@ describe("Medium 安全区与 Player 一致（不跳动）", () => {
     const ctlS = flat(u.getByTestId("player-skeleton-controls").props.style);
     expect(pad(ctlS, "Left")).toBe(10 + 20);
     expect(pad(ctlS, "Right")).toBe(10 + 20);
-    expect(pad(ctlS, "Bottom")).toBe(6 + 34);
+    expect(pad(ctlS, "Bottom")).toBe(4); // A1 竖屏 bottomPad=4，不加 insets.bottom
   });
 
   it("横屏刘海 inset：顶栏顶衬 2、左右垫 inset，控制层左右/底垫 inset（同 Player）", async () => {
@@ -285,7 +285,7 @@ describe("Medium 安全区与 Player 一致（不跳动）", () => {
     const ctlS = flat(u.getByTestId("player-skeleton-controls").props.style);
     expect(pad(ctlS, "Left")).toBe(10 + 44);
     expect(pad(ctlS, "Right")).toBe(10 + 44);
-    expect(pad(ctlS, "Bottom")).toBe(6 + 21);
+    expect(pad(ctlS, "Bottom")).toBe(4 + 21); // A1 横屏 bottomPad=4+ib
   });
 });
 
@@ -322,14 +322,15 @@ describe("Medium 相关推荐区", () => {
 });
 
 describe("Medium 小屏控制行不溢出", () => {
-  const CONTROL_LABELS = ["播放", "上一集", "下一集", "字幕", "画质", "倍速", "选集", "资源", "全屏"];
-  it("360 宽 loading：控制行 9 钮最小宽+间距+左右衬 ≤360，元素不消失；failed 控制行全隐藏", async () => {
+  const CONTROL_LABELS = ["上一集", "下一集", "字幕", "画质", "倍速", "选集", "资源", "全屏"];
+  it("360 宽 loading：控制行 8 钮（删播放UI10a）最小宽+间距+左右衬 ≤360，元素不消失；failed 控制行全隐藏", async () => {
     setWindow(360, 740);
     const u = await renderSkeleton("loading");
+    expect(u.queryByLabelText("播放")).toBeNull();
     const controlsNode = u.getByTestId("player-skeleton-controls");
     const ctlS = flat(controlsNode.props.style);
     const row = descendants(controlsNode).find((n) =>
-      directChildren(n).some((c) => c.props?.accessibilityLabel === "播放"),
+      directChildren(n).some((c) => c.props?.accessibilityLabel === "上一集"),
     );
     const rowS = flat(row?.props?.style);
     if (rowS.flexWrap === "wrap") return; // 换行不溢出（高度由几何用例把关）
@@ -341,7 +342,7 @@ describe("Medium 小屏控制行不溢出", () => {
       total += Math.max(num(s.width, num(s.minWidth, 44)), floor);
     }
     if (total > 360)
-      throw new Error(`360 宽控制行溢出：9 钮最小宽+间距+左右衬合计 ${total} > 360`);
+      throw new Error(`360 宽控制行溢出：8 钮最小宽+间距+左右衬合计 ${total} > 360`);
     // 失败页 A：控制行全隐藏（不占宽、不留幽灵钮）
     const fu = await renderSkeleton("failed");
     expect(fu.queryByTestId("player-skeleton-controls")).toBeNull();
@@ -378,7 +379,7 @@ describe("Medium 画中画按支持显示 / 横屏缺钮", () => {
     );
     expect(u.queryByLabelText("画中画")).toBeNull();
     expect(u.queryByLabelText("音量")).toBeNull();
-    expect(u.queryByLabelText("锁屏")).toBeNull();
+    expect(u.queryByLabelText("锁定")).toBeNull();
 
     mockPip.supported = true;
     await u.rerender(

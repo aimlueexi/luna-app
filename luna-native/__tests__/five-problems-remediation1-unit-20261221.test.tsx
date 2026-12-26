@@ -157,9 +157,10 @@ const renderSkeleton = (status: "loading" | "failed", extra: any = {}, item: any
     />,
   );
 
+// 新口径UI10a：骨架底栏删播放钮与Player一致，控制行8钮
 const CONTROL_LABELS = [
-  "播放", "上一集", "下一集", "字幕", "画质", "倍速",
-  "选集", "资源", "全屏", "锁屏", "音量", "画中画",
+  "上一集", "下一集", "字幕", "画质", "倍速",
+  "选集", "资源", "全屏", "锁定", "音量", "画中画",
 ];
 
 describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
@@ -169,16 +170,19 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
     const extra = { onOpenSources, onToggleLandscape, onSelectEpisode: jest.fn() };
     const u = await renderSkeleton("loading", extra);
     for (const label of CONTROL_LABELS) u.getByLabelText(label);
+    expect(u.queryByLabelText("播放")).toBeNull(); // 骨架无播放钮（交接不跳）
     // 进度行：独立进度条+当前/总时长（原型 00:00 / --:--），不挤控制行
     u.getByLabelText("播放进度");
     expect(u.getAllByText("00:00").length).toBeGreaterThan(0);
     expect(u.getAllByText("--:--").length).toBeGreaterThan(0);
-    // 取址中：除全屏/返回外控制行置灰（原型口径），锁屏在右边缘
-    for (const label of CONTROL_LABELS.filter((x) => x !== "全屏")) {
+    // 取址中：除全屏/资源（有回调可点）/返回外控制行置灰，
+    // 锁定在右边缘
+    for (const label of CONTROL_LABELS.filter((x) => x !== "全屏" && x !== "资源")) {
       expect(u.getByLabelText(label).props.accessibilityState?.disabled).toBe(true);
     }
     expect(u.getByLabelText("全屏").props.accessibilityState?.disabled).toBeFalsy();
-    const lockStyle = flat(u.getByLabelText("锁屏").props.style);
+    expect(u.getByLabelText("资源").props.accessibilityState?.disabled).toBeFalsy();
+    const lockStyle = flat(u.getByLabelText("锁定").props.style);
     expect(lockStyle.position).toBe("absolute");
     expect(typeof lockStyle.right).toBe("number");
     await fireEvent.press(u.getByLabelText("全屏"));
@@ -226,7 +230,7 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
       .map((n) => (typeof n.props?.children === "string" ? n.props.children : ""))
       .join(" ");
     expect(belowText).toContain("更新至第30集");
-    u.getByText(/选集 · 共 30 集/);
+    u.getByLabelText("选集 · 共 30 集"); // 选集头与Player同构拼装
     expect(u.getAllByText("正序").length).toBeGreaterThan(0);
     // 当前集与末集可达（分页/全量均可，不得只显前12集截断）
     const ep25 = u.getByLabelText("第25集");
@@ -285,7 +289,7 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
     const pressables = descendants(controls).filter(
       (n) => n.props?.accessibilityLabel && CONTROL_LABELS.includes(n.props.accessibilityLabel),
     );
-    expect(pressables.length).toBeGreaterThanOrEqual(9);
+    expect(pressables.length).toBe(8); // 控制行8钮（删播放后）
     const totalW = pressables.reduce((sum, n) => {
       const st = flat(n.props.style);
       return sum + (st.width ?? st.minWidth ?? 44);
@@ -333,7 +337,20 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
       </ThemeContext.Provider>,
     );
     expect(flat(lu.getByTestId("player-skeleton-topbar").props.style).backgroundColor).toBe("rgba(0,0,0,0.35)");
-    expect(flat(lu.getByTestId("player-skeleton-controls").props.style).backgroundColor).toBe("rgba(0,0,0,0.35)");
+    // 小退步①同步（CR-20261226-small-regressions）：控制行容器改
+    // 透明底+顶部垫层 12，半透明底衬下移至 absolute 背景层
+    // （top=垫层、bottom=0、pointerEvents none，视觉栏高不变）；
+    // 断言底衬仍在且只一层，非删弱（同 small-regressions bgLayerOf）。
+    const controlsNode = lu.getByTestId("player-skeleton-controls");
+    expect(flat(controlsNode.props.style).backgroundColor).toBe("transparent");
+    const bgLayers = descendants(controlsNode).filter((n) => {
+      if (n === controlsNode) return false;
+      const st = flat(n.props?.style);
+      return st.position === "absolute" && st.top === 12 && st.bottom === 0
+        && st.backgroundColor === "rgba(0,0,0,0.35)"
+        && n.props?.pointerEvents === "none";
+    });
+    expect(bgLayers).toHaveLength(1);
     // 浅色当前集紫底白字（对比度），非浅色正文色压紫底
     const ep2 = u.getByLabelText("第2集");
     const epText = descendants(ep2).find((n) => String(n.props?.children) === "2");

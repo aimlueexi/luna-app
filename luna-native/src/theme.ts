@@ -75,6 +75,14 @@ export type ThemeTokens = {
   menuTileBlue: string;
   dangerTint: string;
   accentTint: string;
+  // 首页骨架专用（UI M3）：浅色 surface2/switchOff 对页底/封面
+  // 对比不足（1.08/1.29）、白 0.08 扫光压浅封面仅 1.02 等于没
+  // 扫光，故骨架三色独立 token 对齐深色量级（封面 vs 页底
+  // ~1.29、灰条 vs 封面 ~1.41）；深色等值现行 surface2/
+  // switchOff/白 0.08 零变化，不动全局 token 防外溢
+  skeletonCover: string;
+  skeletonBar: string;
+  skeletonShimmer: string;
 };
 
 export const darkTokens: ThemeTokens = {
@@ -134,6 +142,9 @@ export const darkTokens: ThemeTokens = {
   menuTileBlue: "#2563EB",
   dangerTint: "rgba(239,68,68,0.12)",
   accentTint: "rgba(122,59,255,0.15)",
+  skeletonCover: "#1E293B",
+  skeletonBar: "#334155",
+  skeletonShimmer: "rgba(255,255,255,0.08)",
 };
 
 export const lightTokens: ThemeTokens = {
@@ -195,6 +206,12 @@ export const lightTokens: ThemeTokens = {
   menuTileBlue: "#2563EB",
   dangerTint: "rgba(239,68,68,0.12)",
   accentTint: "rgba(122,59,255,0.15)",
+  // 浅色骨架（S10 对齐深色量级）：封面 #D6D6DC vs 页底 1.33
+  // （深 1.29）、灰条 #B0B0B7 vs 封面 1.49、白 0.65 扫光合成
+  // vs 封面 1.28（深 1.28），扫光不再近乎看不见
+  skeletonCover: "#D6D6DC",
+  skeletonBar: "#B0B0B7",
+  skeletonShimmer: "rgba(255,255,255,0.65)",
 };
 
 // themeMode（存 luna-theme-mode）+ 系统外观 → 实际渲染主题；系统未知时回深色

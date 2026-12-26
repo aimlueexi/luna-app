@@ -16,7 +16,7 @@
 // 修前证据口径：__setFirstFrameSwitchMsForTest 尚不存在时注入为 no-op，
 // 用例按旧代码（15s 单阶段、注入中途值 3000）真实跑出红/绿，不以
 // TypeError 冒充失败；19 条单独断言该导出必须存在。
-import { act, cleanup, fireEvent, render, within } from "@testing-library/react-native";
+import { act, cleanup, fireEvent, render } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { Dimensions } from "react-native";
 import * as SafeArea from "react-native-safe-area-context";
@@ -117,6 +117,13 @@ const advance = async (ms: number, flushRounds = 10) => {
   await flushMicrotasks(flushRounds);
 };
 
+// 新口径：player-buffering pill 已删，转圈=中心主钮外圈 ActivityIndicator
+const spinners = (utils: any) => {
+  const out: any[] = [];
+  const walk = (n: any) => { if (!n || typeof n !== "object") return; out.push(n); (n.children || []).forEach(walk); };
+  walk(utils.root);
+  return out.filter((n) => (typeof n.type === "string" ? n.type : n.type?.name) === "ActivityIndicator");
+};
 const SOURCES = [
   { id: "s1", name: "源A", api: "https://cms-a.example.com/api", enabled: true, isDefault: true },
   { id: "s2", name: "源B", api: "https://cms-b.example.com/api", enabled: true },
@@ -150,10 +157,11 @@ const LIVE_ITEM: any = {
   episodeUrls: ["https://live.example.com/cctv1.m3u8"],
 };
 // 探活：C 最快、B 次之、D 最慢（回落路径选 C，tried 后不得回切）
+const PROBE_HIT = { title: "播放测试剧", year: "2024", episodes: 3, episodeUrls: ["https://b.com/1.m3u8", "https://b.com/2.m3u8", "https://b.com/3.m3u8"] }; // M1 命中证据：无 hit 候选不合格
 const PROBES: any = {
-  s2: { status: "ok", ms: 20 },
-  s3: { status: "ok", ms: 10 },
-  s4: { status: "ok", ms: 30 },
+  s2: { status: "ok", ms: 20, hit: PROBE_HIT },
+  s3: { status: "ok", ms: 10, hit: PROBE_HIT },
+  s4: { status: "ok", ms: 30, hit: PROBE_HIT },
 };
 
 type Opts = {
@@ -366,7 +374,8 @@ describe("缓冲超时自动换源 B+ 双阶段（架构师 19 条）", () => {
     await advance(MID_MS * 2);
     expect(onAutoSwitch).toHaveBeenCalledTimes(2); // 上限耗尽不切
     expect(utils.queryByText("播放失败")).toBeNull(); // 不伪造 error
-    utils.getByTestId("player-buffering"); // 保持转圈
+    expect(utils.queryByTestId("player-buffering")).toBeNull();
+    expect(spinners(utils).length).toBeGreaterThanOrEqual(1); // 保持转圈
   });
 
   it("8 报错 1 次 + 起播超时 1 次共用上限，第三次（报错）不再切", async () => {
@@ -575,10 +584,10 @@ describe("缓冲超时自动换源 B+ 双阶段（架构师 19 条）", () => {
     const { utils, onAutoSwitch } = await renderPlayer();
     await emit("statusChange", { status: "loading" });
     await advance(400);
-    await fireEvent.press(within(utils.getByTestId("player-bottom-bar")).getByLabelText("暂停"));
+    await fireEvent.press(utils.getByLabelText("暂停")); // 中心钮（底栏暂停已删，全屏唯一）
     await advance(MID_MS * 2);
     expect(onAutoSwitch).not.toHaveBeenCalled();
-    await fireEvent.press(within(utils.getByTestId("player-bottom-bar")).getByLabelText("播放"));
+    await fireEvent.press(utils.getByLabelText("播放"));
     await advance(FIRST_MS - 1);
     expect(onAutoSwitch).not.toHaveBeenCalled();
     await advance(1);
@@ -641,7 +650,8 @@ describe("缓冲超时自动换源 B+ 双阶段（架构师 19 条）", () => {
     await advance(MID_MS * 3);
     expect(onSwitchSource).not.toHaveBeenCalled();
     expect(utils.queryByText("播放失败")).toBeNull();
-    utils.getByTestId("player-buffering");
+    expect(utils.queryByTestId("player-buffering")).toBeNull();
+    expect(spinners(utils).length).toBeGreaterThanOrEqual(1);
   });
 
   it("18a 日志：起播超时切源 reason=first-frame-timeout", async () => {
@@ -900,7 +910,7 @@ const runPropertyRounds = async (chunk: number, rounds: number) => {
       } else if (r < 0.82) {
         // 暂停恢复：抽屉开/错误层/控制栏淡出时记 noop
         const label = userPaused ? "播放" : "暂停";
-        const btn = !drawerOpen && !errorActive ? utils.queryAllByLabelText(label)[1] ?? null : null; // [1]=底栏钮（[0]中心钮同 label）
+        const btn = !drawerOpen && !errorActive ? utils.queryAllByLabelText(label)[0] ?? null : null; // [0]=中心钮（底栏暂停已删，全屏唯一）
         if (btn) {
           seq.push(userPaused ? "resume" : "pause");
           userPaused = !userPaused;

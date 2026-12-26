@@ -106,7 +106,7 @@ const openPlayer = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("播放测试剧"));
   await waitFor(() => utils.getByText(/播放第1集/), WAIT);
   await fireEvent.press(utils.getByText(/播放第1集/));
-  await waitFor(() => utils.getAllByLabelText("暂停")[1], WAIT);
+  await waitFor(() => utils.getByLabelText("暂停"), WAIT);
 };
 // 手势层 = 带 onResponderGrant 且非进度条（无 accessibilityLabel）的 View
 const gestureZone = (utils: any) => {
@@ -149,6 +149,16 @@ const touch = async (zone: any, type: string, x: number, y: number) => {
     },
   });
 };
+// S12 同步（2026-12-26）：缓冲期 seek 排队、出画面后落位；本文件
+// 手势 seek 三条改先 ready（非缓冲）再手势，断言不补 ready 即立即
+// 落位，保留非缓冲立即守护（排队路径由 batch-c S12a-h 覆盖）。
+const emitReady = async () => {
+  await act(async () => {
+    (mockListeners["statusChange"] || []).forEach((cb) => cb({ status: "readyToPlay" }));
+    (mockListeners["playingChange"] || []).forEach((cb) => cb({ isPlaying: true }));
+  });
+  await flushAsync();
+};
 const tap = async (zone: any, x: number, y = 200) => {
   await touch(zone, "responderGrant", x, y);
   await touch(zone, "responderRelease", x, y);
@@ -188,23 +198,27 @@ describe("P1：i18n 切换与深层页", () => {
 });
 
 describe("P1：播放器手势（PanResponder 模拟）", () => {
-  it("P1-8.1 双击右半屏快进 10 秒", async () => {
+  it("P1-8.1 双击右半屏快进 10 秒（S12 同步：先 ready 非缓冲立即守护）", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
+    await emitReady();
     const zone = gestureZone(utils);
     await tap(zone, 280);
     await tap(zone, 280);
-    await waitFor(() => expect(mockPlayer.currentTime).toBe(10));
+    await flushAsync();
+    expect(mockPlayer.currentTime).toBe(10); // 不补 ready：非缓冲须立即落位
   });
 
-  it("P1-8.2 双击左半屏快退 10 秒", async () => {
+  it("P1-8.2 双击左半屏快退 10 秒（S12 同步：先 ready 非缓冲立即守护）", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
+    await emitReady();
     mockPlayer.currentTime = 50;
     const zone = gestureZone(utils);
     await tap(zone, 40);
     await tap(zone, 40);
-    await waitFor(() => expect(mockPlayer.currentTime).toBe(40));
+    await flushAsync();
+    expect(mockPlayer.currentTime).toBe(40);
   });
 
   it("P1-8.3 左半屏上滑调亮度（系统亮度钳制 ≤1，HUD 显示）", async () => {
@@ -232,15 +246,17 @@ describe("P1：播放器手势（PanResponder 模拟）", () => {
     await touch(zone, "responderRelease", 280, 210);
   });
 
-  it("P1-8.5 横滑拖进度松手跳转到目标时间", async () => {
+  it("P1-8.5 横滑拖进度松手跳转到目标时间（S12 同步：先 ready 非缓冲立即守护）", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
+    await emitReady();
     const zone = gestureZone(utils);
     // zoneWidth 未布局时回落 300；dx=150 → 时长 100 的一半 → 50 秒
     await touch(zone, "responderGrant", 40, 200);
     await touch(zone, "responderMove", 190, 200);
     await touch(zone, "responderRelease", 190, 200);
-    await waitFor(() => expect(mockPlayer.currentTime).toBe(50));
+    await flushAsync();
+    expect(mockPlayer.currentTime).toBe(50);
   });
 });
 
@@ -287,7 +303,7 @@ describe("P1：异常补充（超时/存储/平台拒绝）", () => {
     await touch(zone, "responderMove", 40, 150);
     await waitFor(() => utils.getByText(/亮度 \d+%/));
     await touch(zone, "responderRelease", 40, 150);
-    utils.getAllByLabelText("暂停")[1];
+    utils.getByLabelText("暂停");
   });
 
   it("P1-10.4 分享 reject 不崩，详情页仍在", async () => {

@@ -8,10 +8,11 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Animated, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
-import { cleanHtmlText, displayTimeLeft, episodeRangeLabel, getEpisodePage, type VideoItem, type VideoSource } from "./data";
+import { cleanHtmlText, displayTimeLeft, episodeRangeLabel, getEpisodePage, normalizeTitle, normalizeUrlKey, stripSeasonSuffix, type VideoItem, type VideoSource } from "./data";
 import { catLabel, type LangCode } from "./i18n";
 import { PosterCard, PosterImage } from "./PosterCard";
-import type { ProbeResult } from "./probe";
+import { isProbeFresh, probeCostMs, type ProbeResult } from "./probe";
+import { yearCompatible } from "./playbackResolve";
 import { Sheet } from "./Sheet";
 import { SourcesSheetBody } from "./SourcesSheet";
 import { useThemeTokens, type ThemeTokens } from "./theme";
@@ -136,7 +137,29 @@ export function DetailPage({
   const backdropTranslate = scrollY.interpolate({ inputRange: [0, 200], outputRange: [0, 60], extrapolate: "clamp" });
 
   const enabledCount = videoSources.filter((s) => s.enabled).length;
-  const oks = Object.values(probes).filter((pr) => pr && pr.status === "ok");
+  // 测速摘要只统计新鲜 ok（N2/N3）：陈旧/未来 probedAt 不计入
+  // 个数与最快值，新鲜不足 2 个不显摘要（下方 oks.length>1 门控）
+  // M1 摘要 oks 与选源同口径过滤：源启用/成人过滤/命中证据
+  // （标题剥季数匹配+年份兼容+集数证据），无证据不计入摘要
+  const oks = Object.entries(probes)
+    .filter(([id, pr]) => {
+      if (!pr || pr.status !== "ok" || !isProbeFresh(pr)) return false;
+      const src = videoSources.find((x) => x.id === id);
+      if (!src || !src.enabled) return false;
+      if ((adultFilter || hideAdultSource) && src.isAdult) return false;
+      const hit = pr.hit;
+      if (!hit?.title) return false;
+      if (normalizeTitle(stripSeasonSuffix(String(hit.title))) !== normalizeTitle(stripSeasonSuffix(item.title))) return false;
+      if (!yearCompatible(item.year, hit.year)) return false;
+      const eps = typeof hit.episodes === "number" ? hit.episodes : pr.episodes;
+      const hasEp = (typeof eps === "number" && eps >= 1) ||
+        (Array.isArray(hit.episodeUrls) && hit.episodeUrls.some((u: any) => !!u));
+      return hasEp;
+    })
+    .map(([, pr]) => pr);
+  // 摘要最快与选源同口径（L4）：streamMs 优先、缺失/非有限以 ms
+  // 兜底；全非有限无最快值不显摘要（防 NaN/Infinity 上屏）
+  const fastestMs = oks.length > 1 ? Math.min(...oks.map((pr) => probeCostMs(pr))) : Number.POSITIVE_INFINITY;
   const ep = getEpisodePage(item.episodes || 1, episodePage, episodeDesc);
   const description = cleanHtmlText(item.description || "");
 
@@ -253,14 +276,14 @@ export function DetailPage({
               <Feather name="grid" size={17} color={C.purpleBright} />
               <View style={styles.sourceMain}>
                 <Text style={styles.sourceName} numberOfLines={1}>
-                  {item.cmsSourceName || videoSources.find((s) => s.api === item.cmsSourceApi)?.name || t("localRecord")}
+                  {item.cmsSourceName || videoSources.find((s) => normalizeUrlKey(s.api) === normalizeUrlKey(item.cmsSourceApi || ""))?.name || t("localRecord")}
                 </Text>
-                {oks.length > 1 ? (
-                  <Text style={styles.sourceSub}>{tf("srcSummary", { v0: oks.length, v1: Math.min(...oks.map((pr) => pr.ms || 0)) })}</Text>
+                {oks.length > 1 && Number.isFinite(fastestMs) ? (
+                  <Text style={styles.sourceSub}>{tf("srcSummary", { v0: oks.length, v1: fastestMs })}</Text>
                 ) : null}
               </View>
               {enabledCount > 1 ? (
-                <Pressable style={styles.sourceSwitch} onPress={() => setSourceSheet(true)}>
+                <Pressable style={styles.sourceSwitch} onPress={() => setSourceSheet(true)} accessibilityRole="button" accessibilityLabel={t("switchResource")}>
                   <GradientFill />
                   <Feather name="repeat" size={14} color={C.onPurple} /><Text style={styles.sourceSwitchText}>{t("switchResource")}</Text>
                 </Pressable>
@@ -444,7 +467,6 @@ const makeStyles = (C: ThemeTokens, insets: { top: number }) =>
     marginTop: 18,
     gap: 10,
   },
-  sourceIcon: { color: C.purpleBright, fontSize: 17 },
   sourceMain: { flex: 1 },
   sourceName: { color: C.text, fontSize: 14, fontWeight: "600" },
   sourceSub: { color: C.muted, fontSize: 13, marginTop: 2 },

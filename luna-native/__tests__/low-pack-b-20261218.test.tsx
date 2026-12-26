@@ -1,8 +1,11 @@
 // QA 先行（包B 横屏方向控制器 UI）：L01/L04-L18 + 新增双失败交错。
 // 契约：沉浸态只随 confirmed 翻转（pending 遮罩）；全屏钮标签随意图
 // 全屏/退出全屏；PiP 专用图标；横屏沉浸栏+紧凑栏；下方区卸载+滚动恢复；
-// 画面比例适应/填充切换并持久化；字幕按底栏实测高；错误态单返回。
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
+// 画面比例适应/填充切换并持久化；字幕横竖屏区内 overlay 锚位
+// （L13，2026-12-26 Lu 定版撤销方案 A strip、字幕移回播放界面内，
+// 定版取代 strip 基线非删弱；精确公式见 subtitle-bar 套件）；
+// 错误态单返回。
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { AppState, BackHandler, StyleSheet } from "react-native";
@@ -102,7 +105,7 @@ const openPlayer = async (utils: any) => {
   await fireEvent.press(utils.getByText(/播放第1集/));
   // 合并等待段：一个 waitFor 同时等落定状态（暂停钮+下方简介标记）
   await waitFor(() => {
-    utils.getAllByLabelText("暂停")[1];
+    utils.getByLabelText("暂停");
     utils.getByText("横屏简介标记文本");
   }, WAIT);
   lockAsync.mockClear();
@@ -251,18 +254,41 @@ describe("包B L08-L13 UI 适配", () => {
     await waitFor(() => expect(utils.getByTestId("player-video-view").props.contentFit).toBe("contain"), WAIT);
   }, 40000);
 
-  it("L13 字幕按底栏实测高度定位（非固定108）+字号封顶", async () => {
+  it("L13 字幕区内 overlay：竖屏 bottom=底栏实测高+6（A1）、无 strip，横屏 overlay 保留", async () => {
+    // 2026-12-26 Lu 定版：撤销竖屏区下 strip，横竖一致区内 overlay；
+    // 控件显 bottom=barH+6（底栏瘦身 A1），字号封顶 1.3。
     await AsyncStorage.setItem("luna-subtitle-url", "https://subs.example.com/s.vtt");
     const utils = await render(<App />);
     await openPlayer(utils);
     await waitFor(() => utils.getByText("字幕标记文本"), WAIT);
-    const bar = utils.getByTestId("player-bottom-bar");
-    await fireEvent(bar, "layout", { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 64 } } });
-    const cue = utils.getByText("字幕标记文本");
-    let cur: any = cue; let bottom: number | undefined;
-    while (cur) { const st = StyleSheet.flatten(cur.props?.style) || {}; if (typeof st.bottom === "number") { bottom = st.bottom; break; } cur = cur.parent; }
-    expect(bottom).toBe(64 + 12);
+    expect(utils.queryByTestId("player-subtitle-strip")).toBeNull();
+    expect(utils.queryByTestId("slow-status-row")).toBeNull();
+    const overlay = utils.getByTestId("player-subtitle-overlay");
+    const cue = within(overlay).getByText("字幕标记文本");
+    expect(utils.getAllByText("字幕标记文本")).toHaveLength(1);
+    const overlayStyle = StyleSheet.flatten(overlay.props.style) || {};
+    expect(overlayStyle.position).toBe("absolute");
+    expect(overlay.props.pointerEvents).toBe("none");
+    const bottomOf = (n: any) => {
+      const b = (StyleSheet.flatten(n.props.style) || {}).bottom;
+      return typeof b === "number" ? b : b?.__getValue?.();
+    };
+    expect(bottomOf(overlay)).toBe(66); // 竖点播 A1 bar60+6
     expect(cue.props.maxFontSizeMultiplier).toBeLessThanOrEqual(1.3);
+    // 底栏实测高变化字幕跟随避让：视觉高 64 -> bottom=70。
+    // 小退步①同步（CR-20261226-small-regressions）：onLayout 高含
+    // 顶部透明垫层 12、回注时扣垫层，故注入 layout 高=64+12=76
+    // （同 bottom-slim/small-regressions 72->锚66 口径，非删弱）。
+    const bar = utils.getByTestId("player-bottom-bar");
+    await fireEvent(bar, "layout", { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 76 } } });
+    await waitFor(() => expect(bottomOf(utils.getByTestId("player-subtitle-overlay"))).toBe(70), WAIT);
+    within(utils.getByTestId("player-subtitle-overlay")).getByText("字幕标记文本");
+    // 横屏 overlay 保留：无 strip，cue 区内 absolute 锚位 bottom>0
+    await enterLandscape(utils);
+    expect(utils.queryByTestId("player-subtitle-strip")).toBeNull();
+    const landOverlay = utils.getByTestId("player-subtitle-overlay");
+    within(landOverlay).getByText("字幕标记文本");
+    expect(bottomOf(landOverlay)).toBeGreaterThan(0);
   }, 40000);
 });
 
@@ -292,7 +318,7 @@ describe("包B L17/L18", () => {
     expect(utils.getAllByLabelText("重试")).toHaveLength(1);
     utils.getByTestId("playback-failure-icon");
     utils.getByTestId("playback-failure-retry-gradient");
-    for (const label of ["暂停", "播放", "上一集", "下一集", "字幕", "画质", "倍速", "选集", "资源", "全屏", "锁屏", "音量", "画中画", "播放进度", "切换最快源"]) {
+    for (const label of ["暂停", "播放", "上一集", "下一集", "字幕", "画质", "倍速", "选集", "资源", "全屏", "锁定", "音量", "画中画", "播放进度", "切换最快源"]) {
       expect(utils.queryByLabelText(label)).toBeNull();
     }
     expect(utils.queryByTestId("player-skeleton-controls")).toBeNull();

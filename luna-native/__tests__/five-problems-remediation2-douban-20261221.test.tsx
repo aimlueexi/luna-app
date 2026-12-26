@@ -9,7 +9,7 @@
 // 注意：主例红时槽位泄漏在本进程内无法回收，故主例排最后。
 import { act } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
-import { fetchDouban, setProxyBases, setSourceRoutes } from "../src/data";
+import { fetchDouban, isRetryableFetchError, setProxyBases, setSourceRoutes } from "../src/data";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
@@ -66,7 +66,7 @@ const startHedgeEmptyFirst = async () => {
   const box: { value: any } = { value: "pending" };
   void fetchDouban(ENDPOINT, "movie", "热门").then(
     (v) => { box.value = v; },
-    (e) => { box.value = `rejected:${e?.message || e}`; },
+    (e) => { box.value = e; },
   );
   await flushMicro();
   expect(legCalls).toEqual(["direct"]); // 800ms 前不惊动对冲路
@@ -99,11 +99,11 @@ afterEach(async () => {
 });
 
 describe("C1 反序守卫：对冲先空、先行后落定", () => {
-  it("对冲先空、先行后网络失败：回空数组落定且不漏槽", async () => {
+  it("对冲先空(E)、先行后网络失败(T)：矩阵E+T抛可重试聚合落定且不漏槽", async () => {
     const { directGate, box } = await startHedgeEmptyFirst();
     await act(async () => { directGate.reject(new TypeError("Network request failed")); });
     await flushMicro();
-    expect(box.value).toEqual([]);
+    expect(isRetryableFetchError(box.value)).toBe(true);
     await expectNoSlotLeak();
   });
 

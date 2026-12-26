@@ -10,7 +10,8 @@
 // - 360 英文控制行：紧凑档按中文短标签定宽（文字钮 min40），
 //   英文 "Subtitles" 文字宽约 49px+左右衬 4 > min40，按钮被
 //   文字撑宽，9 钮+左右衬合计超 360。按实际样式（宽/min宽/
-//   内衬/字号）+估算文字宽算总宽，元素不消失、触摸高仍 44、
+//   内衬/字号）+估算文字宽算总宽，元素不消失、视觉高36+可点钮
+//   hitSlop 上下各≥4 触摸高≥44（底栏瘦身 A1 口径，不删弱）、
 //   不靠单行截断/换行躲溢出（控制行单行同 Player）。
 // 文字宽估算取保守下限（CJK 1em、大写 0.62em、小写 0.5em、
 // 窄字母 0.28em、数字 0.556em、空格/标点 0.25em，均不高于
@@ -278,13 +279,14 @@ describe("整改3：失败页 A 无提示词几何不溢出（中/英）", () =>
 });
 
 describe("整改3：360 英文控制行不溢出", () => {
-  it("360 宽英文 loading：控制行 9 钮实际宽+左右衬 ≤360，元素齐全触摸高 44；failed 控制行全隐藏", async () => {
+  it("360 宽英文 loading：控制行 8 钮（删播放UI10a）实际宽+左右衬 ≤360，视觉高36+可点钮hitSlop触摸≥44；failed 控制行全隐藏", async () => {
     setWindow(360, 740);
     const u = await renderSkeleton("en", { switchDisabled: true }, "loading");
     const controlsNode = u.getByTestId("player-skeleton-controls");
     const ctlS = flat(controlsNode.props.style);
+    expect(u.queryByLabelText(tr("en", "play"))).toBeNull(); // 骨架删播放钮UI10a
     const labels = [
-      "play", "prevEp", "nextEp", "subtitleLabel", "quality",
+      "prevEp", "nextEp", "subtitleLabel", "quality",
       "speed", "episodes", "sourcesBtn", "fullscreen",
     ].map((k) => tr("en", k));
     const row = descendants(controlsNode).find((n) =>
@@ -295,10 +297,26 @@ describe("整改3：360 英文控制行不溢出", () => {
     const gap = num(rowS.gap, num(rowS.columnGap));
     let total = pad(ctlS, "Left") + pad(ctlS, "Right") + gap * (labels.length - 1);
     const detail: string[] = [];
+    const clickable: string[] = [];
     for (const label of labels) {
       const btn = u.getByLabelText(label);
       const s = flat(btn.props.style);
-      expect(Math.max(num(s.height), num(s.minHeight))).toBeGreaterThanOrEqual(44);
+      // 底栏瘦身 A1：视觉/布局高恒 36（全钮断言，不许回涨撑栏高）；
+      // 触摸高不删弱——可点钮须 hitSlop 上下各≥4 补足
+      // 36+上+下≥44（同 Player 4/4）；置灰不可点钮无触摸功能，
+      // 不虚设 hitSlop（可点范围另在下方锚定防真空）。
+      const visualH = Math.max(num(s.height), num(s.minHeight));
+      expect(visualH).toBe(36);
+      const disabled = btn.props.disabled ?? btn.props.accessibilityState?.disabled;
+      if (!disabled) {
+        clickable.push(label);
+        const hs = btn.props.hitSlop;
+        const hsTop = typeof hs === "number" ? hs : num(hs?.top);
+        const hsBottom = typeof hs === "number" ? hs : num(hs?.bottom);
+        expect(hsTop).toBeGreaterThanOrEqual(4);
+        expect(hsBottom).toBeGreaterThanOrEqual(4);
+        expect(visualH + hsTop + hsBottom).toBeGreaterThanOrEqual(44);
+      }
       // 文字钮被文字撑宽：实际宽 = max(定宽, min宽, 文字宽+左右衬)；
       // flexShrink+单行截断不算防溢出，仍按完整文字宽计
       const textNode = descendants(btn).find(
@@ -315,11 +333,15 @@ describe("整改3：360 英文控制行不溢出", () => {
       total += w;
       detail.push(`${label}=${w.toFixed(1)}`);
     }
+    // 可点范围锚定：资源/全屏取址期可点，触摸44 断言不得真空
+    expect(clickable).toEqual(
+      expect.arrayContaining([tr("en", "sourcesBtn"), tr("en", "fullscreen")]),
+    );
     if (rowS.flexWrap === "wrap" || rowS.flexWrap === "wrap-reverse")
       throw new Error(`360 英文控制行靠换行躲溢出（控制行须单行同 Player）：${detail.join(" ")}`);
     if (total > 360)
       throw new Error(
-        `360 英文控制行溢出：9 钮实际宽+左右衬合计 ${total.toFixed(1)} > 360（${detail.join(" ")}，左右衬 ${pad(ctlS, "Left")}+${pad(ctlS, "Right")}）`,
+        `360 英文控制行溢出：8 钮实际宽+左右衬合计 ${total.toFixed(1)} > 360（${detail.join(" ")}，左右衬 ${pad(ctlS, "Left")}+${pad(ctlS, "Right")}）`,
       );
     // 失败页 A：控制行全隐藏，只留顶栏单返回+重试单钮
     const fu = await renderSkeleton("en", { switchDisabled: true });

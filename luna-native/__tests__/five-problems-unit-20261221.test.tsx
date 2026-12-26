@@ -366,7 +366,7 @@ describe("P5 骨架统一播放器界面（原型：顶栏+控制行保留置灰
     u.getByTestId("playback-failure-icon");
     u.getByTestId("playback-failure-retry-gradient");
     // 播放控件全隐藏（控制行/锁屏/音量/画中画），只留顶栏返回
-    for (const label of ["播放", "上一集", "下一集", "字幕", "画质", "倍速", "选集", "资源", "全屏", "锁屏", "音量", "画中画"]) {
+    for (const label of ["播放", "上一集", "下一集", "字幕", "画质", "倍速", "选集", "资源", "全屏", "锁定", "音量", "画中画"]) {
       expect(u.queryByLabelText(label)).toBeNull();
     }
     expect(u.queryByLabelText("切换最快源")).toBeNull();

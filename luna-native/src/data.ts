@@ -31,6 +31,115 @@ function logNetworkFailure(url: string, err: any): void {
   logFeedback(`网络 fetch 失败 ${host} ${url} ${err?.message ?? err ?? ""}`.trim());
 }
 
+// 退步4 豆瓣自动重试分类：仅超时/网络抖动/408/429/5xx 可重试；
+// 4xx 真故障、解析/形状错误、外部 abort 不重试直接落失败。
+// C1 防环：存量自引用聚合（聚合体本身也在 legs 里）不得无限递归
+// 爆栈——已访问过的错误按自身叶子分类判定，不再展开其 legs。
+export function isRetryableFetchError(err: any): boolean {
+  // 双腿矩阵（§5.2）：含外部 abort(A) 永不重试；任一瞬时(T) 且无 A
+  // 可重试；无 T（双确定性 D/空 E）不重试。C1 防环：已访问聚合不展开。
+  const leaves: any[] = [];
+  const seen = new Set<any>();
+  const visit = (e: any) => {
+    if (!e || typeof e !== "object" || seen.has(e)) return;
+    seen.add(e);
+    const legs = e.__lunaLegErrors;
+    if (Array.isArray(legs) && legs.length > 0) {
+      const before = leaves.length;
+      legs.forEach(visit);
+      // L6 自引用聚合（legs 只含自己/已访问）：无叶子时按聚合体
+      // 自身标记分类，不因防环把超时误判确定性
+      if (leaves.length === before) leaves.push(e);
+      return;
+    }
+    leaves.push(e);
+  };
+  visit(err);
+  const classify = (e: any): "T" | "D" | "E" | "A" => {
+    if (e.__lunaEmptyLeg) return "E";
+    if (typeof e.__lunaTimeoutMs === "number") return "T";
+    if (e.name === "QueueTimeoutError") return "T";
+    if (e.name === "AbortError") return "A";
+    if (e.name === "SyntaxError" || e.__lunaShapeError) return "D";
+    const msg = String(e.message || e || "");
+    const http = /^HTTP\s+(\d{3})\b/.exec(msg);
+    if (http) {
+      const st = Number(http[1]);
+      return st === 408 || st === 429 || (st >= 500 && st <= 599) ? "T" : "D";
+    }
+    // S4 TypeError 细分：仅已知网络型消息可重试（RN/Hermes
+    // "Network request failed"、浏览器 "Failed to fetch"/"Load
+    // failed"、Node undici "fetch failed"、Firefox
+    // "NetworkError when attempting to fetch resource"）；形状/
+    // 编程型（读属性、map 非函数、Invalid URL）与未知消息均为
+    // 确定性不重试——TypeError 名字本身不制造可重试性，且须在
+    // 下方宽松网络正则之前判定，防 "reading 'connection'" 类
+    // 形状消息被正则误判瞬时
+    if (e.name === "TypeError") {
+      return /^(network request failed|failed to fetch|fetch failed|load failed|networkerror when attempting to fetch resource\.?)$/i.test(msg.trim()) ? "T" : "D";
+    }
+    if (/network|fetch failed|connection|socket|ECONN|ETIMEDOUT|ENOTFOUND/i.test(msg)) return "T";
+    return "D";
+  };
+  const kinds = leaves.map(classify);
+  if (kinds.includes("A")) return false;
+  return kinds.includes("T");
+}
+// Retry-After 解析（§5.3）：秒 / HTTP-date 两种格式 -> 毫秒
+export function parseRetryAfterMs(res: any): number | undefined {
+  try {
+    const raw = res?.headers?.get?.("retry-after") ?? res?.headers?.get?.("Retry-After");
+    if (raw == null || raw === "") return undefined;
+    const str = String(raw).trim();
+    if (/^\d+(\.\d+)?$/.test(str)) return Math.round(Number(str) * 1000);
+    const t = Date.parse(str);
+    if (Number.isFinite(t)) return Math.max(0, t - Date.now());
+  } catch { /* 头不可读不阻断 */ }
+  return undefined;
+}
+function httpError(res: any): any {
+  const e: any = new Error("HTTP " + res.status);
+  const ra = parseRetryAfterMs(res);
+  if (typeof ra === "number") e.__lunaRetryAfterMs = ra;
+  return e;
+}
+// 标题规范化/剥季数（§3.3-3 自 App 抽出共用，行为不变）
+export function normalizeTitle(s: string): string {
+  return String(s || "")
+    .toLowerCase()
+    .replace(/[\s·・:：\-—_.,，。!！?？'"“”‘’()（）[\]【】]/g, "")
+    .replace(/第[0-9一二三四五六七八九十]+季$/, "")
+    .replace(/season\d+$/, "");
+}
+export function stripSeasonSuffix(title: string): string {
+  const original = String(title || "");
+  const t = original.trim();
+  if (!t) return original;
+  const seasonCore = "(?:第[0-9一二三四五六七八九十百]+季|season\\s*\\d{1,2}|s0?\\d{1,2})";
+  const stripOnce = (cur: string): string => {
+    let stripped = cur
+      .replace(new RegExp(`\\s*(?:（\\s*${seasonCore}\\s*）|\\(\\s*${seasonCore}\\s*\\)|【\\s*${seasonCore}\\s*】|\\[\\s*${seasonCore}\\s*\\])\\s*$`, "i"), "")
+      .replace(/\s*第[0-9一二三四五六七八九十百]+季\s*$/, "")
+      .replace(/\s*season\s*\d{1,2}\s*$/i, "");
+    if (stripped === cur) {
+      const m = /[Ss]0?\d{1,2}\s*$/.exec(cur);
+      if (m && m.index > 0) {
+        const before = cur[m.index - 1];
+        if (/\s/.test(before) || /[\u4e00-\u9fff]/.test(before)) stripped = cur.slice(0, m.index);
+      }
+    }
+    if (stripped === cur) return cur;
+    return stripped.trim().replace(/[\s\-—:：·・|/]+$/, "").trim();
+  };
+  let current = t;
+  for (;;) {
+    const next = stripOnce(current);
+    if (next === current || next.length < 2) break;
+    current = next;
+  }
+  return current === t ? original : current;
+}
+
 // ---- 类型（与原型对象形状一致，供后续批次收紧） ----
 export type VideoSource = {
   id: string;
@@ -441,7 +550,7 @@ async function fetchJsonInner(rawUrl: string, authToken = "", timeoutMs?: number
   const ms = timeoutMs ?? 8000;
   if (typeof AbortController === "undefined") {
     const res0 = await fetch(rawUrl, authToken ? { headers: { Authorization: "Bearer " + authToken } } : undefined);
-    if (!res0.ok) throw new Error("HTTP " + res0.status);
+    if (!res0.ok) throw httpError(res0);
     return parseJsonResponse(res0);
   }
   const ctrl = new AbortController();
@@ -460,7 +569,7 @@ async function fetchJsonInner(rawUrl: string, authToken = "", timeoutMs?: number
   else signal?.addEventListener?.("abort", onAbort);
   try {
     const res = await fetch(rawUrl, { ...(authToken ? { headers: { Authorization: "Bearer " + authToken } } : {}), signal: ctrl.signal });
-    if (!res.ok) throw new Error("HTTP " + res.status);
+    if (!res.ok) throw httpError(res);
     return await parseJsonResponse(res); // 定时器保持到响应体消费完，慢 body 同样受超时约束
   } catch (e: any) {
     if (abortCause === "timeout" && e && typeof e === "object") e.__lunaTimeoutMs = ms;
@@ -607,10 +716,36 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
         if (done) return;
         done = true;
         cleanup();
-        if (hasUnusable && !signal?.aborted) { resolve(unusableData); return; }
+        // §5.2 空腿不吞瞬时性：空(E)+瞬时(T) 抛聚合供重试判定；
+        // 空+确定性/空 resolve 空落失败行；外部 abort 不 resolve
+        if (hasUnusable && !signal?.aborted) {
+          const errs = [firstErr, secondErr].filter(Boolean);
+          if (!errs.some((e: any) => isRetryableFetchError(e))) { resolve(unusableData); return; }
+        }
         // 两路都失败才算源失败；清记忆下次重新竞速（后台不清，复审 M4）
         if (!signal?.aborted && recordRoute) recordSourceRoute(key, null);
-        reject(secondErr || firstErr || new Error("连接失败"));
+        // 双腿聚合（退步4）：保留两腿错误供重试分类（§5.2 矩阵）。
+        // C1：聚合体用新 Error，不复用任一腿错误——复用会让聚合体
+        // 自引用自身（__lunaLegErrors 含自己）且污染原错误对象；
+        // 名称/超时/形状标记从代表腿复制，消息口径不变
+        const legErrors = [firstErr, secondErr].filter(Boolean);
+        if (hasUnusable) legErrors.push(Object.assign(new Error("empty"), { __lunaEmptyLeg: true }));
+        const repErr: any = secondErr || firstErr || null;
+        const aggErr: any = new Error(repErr?.message || "连接失败");
+        if (repErr && typeof repErr === "object") {
+          if (repErr.name) aggErr.name = repErr.name;
+          if (typeof repErr.__lunaTimeoutMs === "number") aggErr.__lunaTimeoutMs = repErr.__lunaTimeoutMs;
+          if (repErr.__lunaShapeError) aggErr.__lunaShapeError = repErr.__lunaShapeError;
+        }
+        // L5 Retry-After 只取瞬时(T)腿：确定性腿（如 403）的
+        // Retry-After 不得拖长重试等待
+        const raVals = legErrors
+          .filter((e: any) => isRetryableFetchError(e))
+          .map((e: any) => e?.__lunaRetryAfterMs)
+          .filter((v: any) => typeof v === "number");
+        if (raVals.length) aggErr.__lunaRetryAfterMs = Math.max(...raVals);
+        if (legErrors.length > 1) aggErr.__lunaLegErrors = legErrors;
+        reject(aggErr);
       };
       const onUnusable = (d: any, isFirst: boolean) => {
         if (done) return;
@@ -1503,6 +1638,7 @@ export async function fetchDouban(
   tag: string,
   signal?: any,
   onRoute?: (info: { route: "direct" | "proxy"; ms: number }) => void,
+  timeoutMs?: number,
 ): Promise<VideoItem[]> {
   const ep = (endpoint || "").trim().replace(/\/+$/, "") || DEFAULT_DOUBAN_ENDPOINT;
   // P1：豆瓣显式直连+代理竞速（先行路 800ms 对冲、空 subjects 立即
@@ -1511,7 +1647,7 @@ export async function fetchDouban(
     `${ep}?type=${displayType}&tag=${encodeURIComponent(tag || "热门")}&sort=recommend&page_limit=12&page_start=0`,
     "",
     "",
-    TIMEOUT_CMS,
+    typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : TIMEOUT_CMS,
     signal,
     "background",
     undefined,
@@ -1523,8 +1659,17 @@ export async function fetchDouban(
       onRoute,
     },
   );
-  const subs = Array.isArray(d?.subjects) ? d.subjects : [];
-  return subs.map((s: any) => mapDoubanSubject(s, displayType));
+  // 形状错误（subjects 非数组/元素畸形）：真故障不重试，抛带
+  // __lunaShapeError 哨兵的形状错误由上层分类落失败行，不让
+  // mapDoubanSubject 读 null 元素抛裸 TypeError（S4 生产者哨兵）；
+  // subjects=[] 是合法 0 条，返回空由上层落失败
+  if (!Array.isArray(d?.subjects)) {
+    throw Object.assign(new Error("豆瓣响应形状错误: subjects 非数组"), { __lunaShapeError: true });
+  }
+  if (d.subjects.some((s: any) => !s || typeof s !== "object" || Array.isArray(s))) {
+    throw Object.assign(new Error("豆瓣响应形状错误: subjects 元素畸形"), { __lunaShapeError: true });
+  }
+  return d.subjects.map((s: any) => mapDoubanSubject(s, displayType));
 }
 
 // 取 CMS 详情（集数/播放地址）：先 ac=videolist&ids=，无结果时回落 ac=detail&ids=。

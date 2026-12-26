@@ -119,7 +119,9 @@ const openPlayer = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("播放测试剧"));
   await waitFor(() => utils.getByText(/播放第1集/), WAIT);
   await fireEvent.press(utils.getByText(/播放第1集/));
-  await waitFor(() => utils.getAllByLabelText("暂停")[1], WAIT);
+  // 删底栏暂停后中心暂停在加载期即在（isLoading 撑起）；本 harness
+  // 不 emit 首帧，±10 加载期隐藏不可作锚，锚暂停标签（修前为底栏钮）
+  await waitFor(() => utils.getByLabelText("暂停"), WAIT);
 };
 
 describe("播放器（批次 3）", () => {
@@ -198,7 +200,7 @@ describe("播放器（批次 3）", () => {
     expect(utils.getAllByLabelText("返回")).toHaveLength(1);
     getByTestId("playback-failure-icon");
     getByTestId("playback-failure-retry-gradient");
-    for (const label of ["播放", "字幕", "画质", "倍速", "选集", "资源", "全屏", "锁屏", "音量", "画中画"]) {
+    for (const label of ["播放", "字幕", "画质", "倍速", "选集", "资源", "全屏", "锁定", "音量", "画中画"]) {
       expect(utils.queryByLabelText(label)).toBeNull();
     }
     await fireEvent.press(getByText("重试"));

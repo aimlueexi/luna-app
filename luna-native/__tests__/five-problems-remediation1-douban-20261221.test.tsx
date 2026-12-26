@@ -6,7 +6,7 @@
 // 性能：假时钟+微任务排空，settled 标志断言，挂死时快速红不吃超时。
 import { act } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
-import { fetchDouban, setProxyBases, setSourceRoutes } from "../src/data";
+import { fetchDouban, isRetryableFetchError, setProxyBases, setSourceRoutes } from "../src/data";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
@@ -77,7 +77,7 @@ afterEach(async () => {
 });
 
 describe("C1 豆瓣先行空+对冲失败/超时落定不泄漏槽", () => {
-  it("先行直连空 subjects、对冲代理网络失败：回空数组落定且不漏槽", async () => {
+  it("先行直连空(E)、对冲代理网络失败(T)：矩阵E+T抛可重试聚合落定且不漏槽", async () => {
     legRule = (leg) => {
       if (leg === "direct") return jsonRes({ subjects: [] });
       throw new TypeError("Network request failed");
@@ -85,30 +85,30 @@ describe("C1 豆瓣先行空+对冲失败/超时落定不泄漏槽", () => {
     let value: any = "pending";
     void fetchDouban(ENDPOINT, "movie", "热门").then(
       (v) => { value = v; },
-      (e) => { value = `rejected:${e?.message || e}`; },
+      (e) => { value = e; },
     );
     await flushMicro();
     expect(legCalls).toEqual(["direct", "proxy"]);
-    // 一路不可用（空）+一路网络失败：按方案回不可用响应→空数组，
+    // §5.2矩阵 E+T：空腿不吞瞬时性，抛聚合供重试判定（旧口径回空数组已废），
     // 不得 pending 挂死（挂死即全局槽永久泄漏）
-    expect(value).toEqual([]);
+    expect(isRetryableFetchError(value)).toBe(true);
     await expectNoSlotLeak();
   });
 
-  it("先行直连空 subjects、对冲代理挂死超时：8 秒封顶回空数组且不漏槽", async () => {
+  it("先行直连空(E)、对冲代理挂死超时(T)：8秒封顶抛可重试聚合且不漏槽", async () => {
     legRule = (leg, init) =>
       leg === "direct" ? jsonRes({ subjects: [] }) : hangUntilAbort(init);
     let value: any = "pending";
     void fetchDouban(ENDPOINT, "movie", "热门").then(
       (v) => { value = v; },
-      (e) => { value = `rejected:${e?.message || e}`; },
+      (e) => { value = e; },
     );
     await flushMicro();
     expect(legCalls).toEqual(["direct", "proxy"]);
     expect(value).toBe("pending");
     await act(async () => { await jest.advanceTimersByTimeAsync(8000); });
     await flushMicro();
-    expect(value).toEqual([]);
+    expect(isRetryableFetchError(value)).toBe(true);
     await expectNoSlotLeak();
   });
 });

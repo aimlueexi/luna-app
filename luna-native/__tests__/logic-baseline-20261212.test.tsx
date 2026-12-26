@@ -370,8 +370,9 @@ describe("④导航：底栏/返回键/闪帧/键盘", () => {
 
   it("D3 详情点播放取详情期间详情承接，不闪首页", async () => {
     const gate = deferred<any>();
+    let detailCalls = 0;
     fetchRule = (u) => {
-      if (u.includes("ids=")) return gate.promise;
+      if (u.includes("ids=")) { detailCalls += 1; return gate.promise; }
       if (u.includes("ac=list") || u.includes("ac=videolist"))
         return jsonRes({ list: [vod(901, "片901", { vod_play_url: "" })], class: [] });
       return jsonRes({ subjects: [] });
@@ -381,7 +382,8 @@ describe("④导航：底栏/返回键/闪帧/键盘", () => {
     await fireEvent.press(u.getByLabelText("片901"));
     await waitFor(() => u.getByText(/立即播放|播放第1集/), { timeout: 3000 });
     await fireEvent.press(u.getByText(/立即播放|播放第1集/));
-    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    // 条件等待：取详情请求已发出且被门控（未完成期），再断言不闪首页
+    await waitFor(() => expect(detailCalls).toBeGreaterThanOrEqual(1), { timeout: 3000 });
     // 取详情未完成：详情层仍在（或 loading 承接层），不得露出首页
     expect(u.queryByText(/立即播放|播放第1集/) || u.queryByText(/加载中/)).toBeTruthy();
     await act(async () => {
@@ -507,12 +509,14 @@ describe("⑤海报回退/心形统一/追剧网格/铃铛/继续观看口径", 
 });
 
 describe("⑥阶段8整改异常：代次守卫/全停用/sanitize/相对海报/回退占位", () => {
-  it("F1 全源停用进分类：显去配置，不永久加载中（H2）", async () => {
+  it("F1 全源停用进分类：显源已全部停用+去启用，不永久加载中（五态）", async () => {
     await setSources([src(0, { enabled: false })]);
     fetchRule = homeRule([vod(901, "首页片")]);
     const u = await render(<App />);
     await fireEvent.press(u.getByLabelText("分类"));
-    await waitFor(() => u.getByText("去配置视频源"), { timeout: 3000 });
+    await waitFor(() => u.getByText("源已全部停用"), { timeout: 3000 });
+    u.getByText("去启用");
+    expect(u.queryByText("去配置视频源")).toBeNull();
     expect(u.queryByText("加载中…")).toBeNull();
   });
 

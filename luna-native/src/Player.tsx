@@ -5,7 +5,7 @@
 // 移植自 luna-prototype 播放器（hls.js 部分由 expo-video 原生 HLS 对应）。
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, BackHandler, PanResponder, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { AccessibilityInfo, ActivityIndicator, Animated, BackHandler, PanResponder, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -25,6 +25,7 @@ import {
   getHlsProxyBase,
   isM3u8Url,
   normalizeQuality,
+  normalizeUrlKey,
   qualityTierHeight,
   proxyFetchUrl,
   resolveHlsUrl,
@@ -36,12 +37,14 @@ import {
 } from "./data";
 import type { LangCode } from "./i18n";
 import { PosterCard, PosterImage } from "./PosterCard";
-import { fastestOtherSource, type ProbeResult } from "./probe";
+import { candidateGateStreamMs, fastestOtherSource, type ProbeResult } from "./probe";
 import { Sheet, backGuardOpen, pushBackGuard, pushLandscapeBackGuard } from "./Sheet";
 import { logFeedback } from "./feedbackLog";
 import { SourcesSheetBody } from "./SourcesSheet";
 import { PlaybackFailureActions, failedContentHeight, playerLayout, type PlaybackBusyAction } from "./PlaybackFailure";
 import { useThemeTokens, type ThemeTokens } from "./theme";
+import { bottomBarMetrics, playerGeometry } from "./landscapeLayout";
+import { buildPlayerMeta } from "./playerMeta";
 
 
 // 首次打开播放器的手势提示：每个 App 会话只弹一次（与原型一致）
@@ -152,15 +155,19 @@ export function PlayerPage({
 }) {
   const C = useThemeTokens();
   const insets = useSafeAreaInsets();
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   // 小屏紧凑档同骨架（整改3：英文 "Subtitles" 撑宽文字钮，
   // 360 合计 364.6>360、390 非紧凑档约 398.6 同溢出；紧凑档
   // 文字 min36+字号 12，长标签语言 430 宽内也走紧凑档，
   // 中文 390 基线不变，触摸高仍 44）
   const compactControls = windowWidth < 387 || (windowWidth < 430 && t("subtitleLabel").length > 4);
+  // bottom paddingBottom=4+(横屏?ib:0)（与
+  // bottomBarMetrics.bottomPad 同口径）。styles 在 orient 常量之前，
+  // 方向以窗口宽高判定并入 deps，旋转即更新（防 TDZ/不更新）。
+  const windowLandscape = windowWidth > windowHeight;
   const styles = useMemo(
-    () => makeStyles(C, 6 + insets.top, insets.bottom + 6, insets.left, insets.right, compactControls),
-    [C, insets.top, insets.bottom, insets.left, insets.right, compactControls],
+    () => makeStyles(C, 6 + insets.top, 4 + (windowLandscape ? Math.max(0, insets.bottom || 0) : 0), insets.left, insets.right, compactControls),
+    [C, insets.top, insets.bottom, insets.left, insets.right, compactControls, windowLandscape],
   );
   const player = useVideoPlayer(null, (p: any) => {
     p.timeUpdateEventInterval = 0.5;
@@ -179,31 +186,30 @@ export function PlayerPage({
   const isDrama = !isLive && (item.episodes || 1) > 1;
 
   const [isPlaying, setIsPlaying] = useState(true);
-  // 用户经 togglePlay 主动暂停（区别于缓冲/报错的 isPlaying=false）：
-  // 挂起自动切源计时，attempt 变化清零
-  const [userPaused, setUserPaused] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
-  const [locked, setLocked] = useState(false);
   const [brightness, setBrightness] = useState(1);
   const [gestureHud, setGestureHud] = useState<any>(null);
-  const [buffering, setBuffering] = useState(false);
-  const [ended, setEnded] = useState(false);
-  const [slowBuffer, setSlowBuffer] = useState(false);
   const [muted, setMuted] = useState(false);
-  // 停转圈判据绑定的 attemptKey（见下方 attemptKey 定义）：键不匹配
-  // 即本 attempt 未出画面。置位只有两路：首帧到达（markFrameSeen
-  // 单一入口）或本 attempt 满 6 秒兜底停转圈（定时器绑 attempt）
   const [hasFrameKey, setHasFrameKey] = useState("");
-  // 首帧闩锁绑定的 attemptKey：键不匹配即未出画面；与停转圈用的
-  // hasFrame 分开判据（6 秒兜底只停转圈，不算首帧、不挂起切源计时）
   const [frameSeenKey, setFrameSeenKey] = useState("");
   const [scrubbing, setScrubbing] = useState(false);
+  // M1：scrubbing 同步真值。Pressable 桥接下 onPressOut 是
+  // deactivate（默认 minPressDuration 130ms 延迟、底栏卸载时被
+  // Pressability.reset 吞掉），不能只靠它清状态；move 守卫与
+  // 各清路径都以此 ref 为准，与 state 同步写。
+  const scrubbingRef = useRef(false);
+  const clearScrubbing = () => {
+    scrubbingRef.current = false;
+    setScrubbing(false);
+  };
   const [scrubTime, setScrubTime] = useState(0);
   const [seekIndicator, setSeekIndicator] = useState<any>(null);
   const [fastForward, setFastForward] = useState(false);
-  // 页内横屏（包B 方向控制器）：landscape=confirmed 物理确认态，desired=最后意图，
-  // pending 期间沉浸态不先翻（L01）；不走原生全屏层
   const [orient, setOrient] = useState(() => orientationController.getSnapshot());
+  const orientPending = orient.pending;
+  // S13：pending 同步真值直读控制器（state 落定前同 tick 直达
+  // handler 也须被守卫拦下，不只靠 disabled 属性）
+  const orientPendingNow = () => orientationController.getSnapshot().pending;
   const landscape = orient.landscape;
   const desiredLandscape = orient.desired;
   const { fontScale } = useWindowDimensions();
@@ -213,46 +219,79 @@ export function PlayerPage({
   const belowOffsetRef = useRef(0);
   const [descExpanded, setDescExpanded] = useState(false);
   const [sheet, setSheet] = useState<null | "quality" | "speed" | "episodes" | "sources" | "subtitles">(null);
-  // 终审 Low：选集抽屉（Modal）内点空位集的就地提示。App 层
-  // toast 在 Modal 之下会被抽屉盖住，故抽屉路径改在抽屉内
-  // 显示同一 noPlayUrl 文案；开/关抽屉与切集成功时清除。
   const [episodeDrawerNotice, setEpisodeDrawerNotice] = useState(false);
   const [subtitlesOn, setSubtitlesOn] = useState(prefs.subtitles);
-  const [error, setError] = useState(false);
-  // 错误归属播放身份+起播代次（见自动切源守卫）：重试重播
-  // launchTick 递增后旧 error 态未清的同帧不得再自动切源
-  // 落回骨架失败（整改3 H2）
   const errorIdentityRef = useRef("");
   const errorLaunchTickRef = useRef(-1);
-  // P3 错误层三按钮受控 busy：落定（error 清除/切源回骨架失败）清零，
-  // 不自持锁死；返回永不禁用
   const [failureBusy, setFailureBusy] = useState<PlaybackBusyAction>(null);
-  useEffect(() => { if (!error) setFailureBusy(null); }, [error]);
-  useEffect(() => { setFailureBusy(null); }, [playIdentity, selectedEpisode]);
-  // 骨架盖住期间的 busy 在骨架关闭露出错误层时清零，不锁死下层
-  useEffect(() => { if (!accessibilityHidden) setFailureBusy(null); }, [accessibilityHidden]);
   const [retryTick, setRetryTick] = useState(0);
-  // 一次起播尝试的身份：换片/切源/切集/重 launch/错误层重试任一
-  // 变化即新 attempt。基础键切回来回（ep1→ep2→ep1/旧源）会与旧
-  // attempt 相同，故基础键每次变化递增单调代次 attemptSeq 并入键：
-  // 切回旧集/旧源也是新 attempt，旧计时与首帧闩锁不得复活（M1）
   const attemptBaseKey = `${playIdentity}|${selectedEpisode}|${launchTick ?? 0}|${retryTick}`;
   const attemptSeqRef = useRef<{ base: string; seq: number }>({ base: "", seq: 0 });
   if (attemptSeqRef.current.base !== attemptBaseKey) {
     attemptSeqRef.current = { base: attemptBaseKey, seq: attemptSeqRef.current.seq + 1 };
   }
   const attemptKey = `${attemptBaseKey}|${attemptSeqRef.current.seq}`;
+  const attemptKeyRef = useRef(attemptKey);
+  attemptKeyRef.current = attemptKey;
   const frameSeen = frameSeenKey === attemptKey;
-  // 切集/切源/重试（含切回旧集/旧源，代次递增）当帧即未出画面，
-  // 不靠 effect 复位、不继承上一 attempt 的置位
   const hasFrame = hasFrameKey === attemptKey;
   const frameSeenKeyRef = useRef("");
   const attemptStartRef = useRef<{ key: string; ts: number }>({ key: "", ts: 0 });
   if (attemptStartRef.current.key !== attemptKey) {
     attemptStartRef.current = { key: attemptKey, ts: Date.now() };
   }
-  // 新 attempt 不继承上一 attempt 的用户暂停挂起
-  useEffect(() => { setUserPaused(false); }, [attemptKey]);
+  // B1 keyed 派生：暂停/缓冲/播完/慢态/错误归属 attempt，首帧不继承旧态
+  type AttemptState = { key: string; userPaused: boolean; buffering: boolean; ended: boolean; slowBuffer: boolean; error: boolean };
+  const [attemptState, setAttemptState] = useState<AttemptState>({ key: "", userPaused: false, buffering: false, ended: false, slowBuffer: false, error: false });
+  const pendingPausedRef = useRef<{ fromKey: string; appliedKey: string } | null>(null);
+  let carryPaused = false;
+  if (pendingPausedRef.current && pendingPausedRef.current.fromKey !== attemptKey) {
+    if (!pendingPausedRef.current.appliedKey) pendingPausedRef.current.appliedKey = attemptKey;
+    carryPaused = pendingPausedRef.current.appliedKey === attemptKey;
+  }
+  const curAttempt = attemptState.key === attemptKey ? attemptState : null;
+  const userPaused = curAttempt ? curAttempt.userPaused : carryPaused;
+  const buffering = curAttempt ? curAttempt.buffering : false;
+  const ended = curAttempt ? curAttempt.ended : false;
+  const slowBuffer = curAttempt ? curAttempt.slowBuffer : false;
+  const error = curAttempt ? curAttempt.error : false;
+  const patchAttempt = (patch: Partial<Omit<AttemptState, "key">>, key: string = attemptKeyRef.current) => {
+    setAttemptState((prev) => {
+      if (prev.key === key) return { ...prev, ...patch };
+      // H新1 新 attempt 首次落态（如 loading 事件 patch buffering）：
+      // 手动切集/切源携带的暂停意图（pendingPaused 已应用到本
+      // attempt）是 userPaused 默认值，不得被 false 清掉——否则
+      // 暂停中切集/切源一遇 loading 就变播放意图并触发自动切源。
+      // patch 显式带 userPaused 时以 patch 为准（用户新操作）。
+      const carried = pendingPausedRef.current?.appliedKey === key;
+      return { key, userPaused: carried, buffering: false, ended: false, slowBuffer: false, error: false, ...patch };
+    });
+  };
+  const setBuffering = (v: boolean) => patchAttempt({ buffering: v });
+  const setEnded = (v: boolean) => patchAttempt({ ended: v });
+  const setSlowBuffer = (v: boolean) => patchAttempt({ slowBuffer: v });
+  const setError = (v: boolean) => patchAttempt({ error: v });
+  // B1 锁屏会话级：切集/切源不解锁，换片/重 launch 解锁
+  const sessionKey = `${item.id}|${launchTick ?? 0}`;
+  const sessionKeyRef = useRef(sessionKey);
+  sessionKeyRef.current = sessionKey;
+  const [lockedKV, setLockedKV] = useState<{ session: string; value: boolean }>({ session: "", value: false });
+  const locked = lockedKV.session === sessionKey ? lockedKV.value : false;
+  const setLocked = (v: boolean) => setLockedKV({ session: sessionKeyRef.current, value: v });
+  // B2 同步意图 + B6 播报
+  const intentRef = useRef<{ key: string; playing: boolean | null }>({ key: "", playing: null });
+  const [announceText, setAnnounceText] = useState("");
+  const announceRef = useRef<{ text: string; ts: number }>({ text: "", ts: 0 });
+  const announce = (text: string) => {
+    if (!text) return;
+    const now = Date.now();
+    if (announceRef.current.text === text && now - announceRef.current.ts < 3000) return;
+    announceRef.current = { text, ts: now };
+    setAnnounceText(text);
+  };
+  useEffect(() => { if (!error) setFailureBusy(null); }, [error]);
+  useEffect(() => { setFailureBusy(null); }, [playIdentity, selectedEpisode]);
+  useEffect(() => { if (!accessibilityHidden) setFailureBusy(null); }, [accessibilityHidden]);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [bufferedPos, setBufferedPos] = useState(0);
@@ -280,6 +319,13 @@ export function PlayerPage({
   const qosLaunchTsRef = useRef(0);
   const qosStartRecordedRef = useRef(false);
   const qosWaitingSinceRef = useRef(0);
+  // S12 缓冲期排队 seek：绑 attemptKey，相对累积/绝对以最后为准，
+  // 出画面消费恰一次；切集/换片/报错作废（key 不符或显式清除）
+  const queuedSeekRef = useRef<{ key: string; target: number } | null>(null);
+  // S17 直播断流重连：绑 attemptKey 计数（手动重试新 attempt 重新
+  // 计预算），连续上限 3 次、退避 1/2/4 秒，readyToPlay 清零
+  const liveReconnectRef = useRef<{ key: string; count: number; timer: ReturnType<typeof setTimeout> | null }>({ key: "", count: 0, timer: null });
+  const liveEdgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 事件回调里要读的最新值（避免闭包过期）
   const stateRef = useRef<any>({});
@@ -305,7 +351,11 @@ export function PlayerPage({
     playIdentity,
     attemptKey,
     frameSeen,
+    buffering,
+    hasFrame,
+    ended,
     userPaused,
+    slowBuffer,
     accessibilityHidden: !!accessibilityHidden,
     launchTick: launchTick ?? 0,
     streamUrl,
@@ -316,9 +366,10 @@ export function PlayerPage({
   useEffect(() => {
     return () => {
       // L3：卸载清全部 UI timer，不拖 jest/进程退出
-      [hideTimerRef, tapTimerRef, longPressTimerRef, seekClearRef, slowBufferTimerRef].forEach((r) => {
+      [hideTimerRef, tapTimerRef, longPressTimerRef, seekClearRef, slowBufferTimerRef, liveEdgeTimerRef].forEach((r) => {
         if (r.current) clearTimeout(r.current);
       });
+      if (liveReconnectRef.current.timer) clearTimeout(liveReconnectRef.current.timer);
       // 方向锁恢复由控制器 releaseOwner 处理（L07：仅横屏/在途才锁竖，旧 owner 失效）
       const s = stateRef.current;
       if (s.isLive || !(s.duration > 0)) return;
@@ -398,6 +449,7 @@ export function PlayerPage({
   // 返回（顶栏钮/错误层）：横屏/意图横屏先退横屏，再返回才关播放器；
   // 退横失败 escape 置位时二次返回直接关闭逃生（L03）
   const handleBackPress = () => {
+    if (orientPendingNow()) return; // S13 pending 期返回禁用（全屏 toggle 除外）
     const snap = orientationController.getSnapshot();
     if (snap.escape && snap.desired) onClose();
     else if (snap.desired || snap.landscape) setLandscapeMode(false);
@@ -427,32 +479,136 @@ export function PlayerPage({
     hideTimerRef.current = setTimeout(() => setControlsVisible(false), 3000);
   };
 
+  const clearSlowTimer = () => {
+    if (slowBufferTimerRef.current) { clearTimeout(slowBufferTimerRef.current); slowBufferTimerRef.current = null; }
+  };
+  const startSlowTimer = (key: string) => {
+    clearSlowTimer();
+    slowBufferTimerRef.current = setTimeout(() => {
+      const s = stateRef.current;
+      if (s.attemptKey !== key || s.userPaused || s.error || s.ended || s.locked) return;
+      patchAttempt({ slowBuffer: true }, key);
+    }, slowBufferMs);
+  };
+  const replayEnded = () => {
+    if (orientPendingNow()) return; // S13
+    try {
+      player.currentTime = 0;
+      player.play();
+    } catch { /* 忽略 */ }
+    setCurrentTime(0);
+    patchAttempt({ ended: false, userPaused: false, slowBuffer: false });
+    intentRef.current = { key: attemptKeyRef.current, playing: true };
+    setIsPlaying(true);
+    setControlsVisible(true);
+    announce(t("play"));
+    logFeedback("操作 播放器 中心控件 重播点击");
+  };
   const togglePlay = (source = "控件") => {
-    const wasPlaying = !!stateRef.current.isPlaying;
-    if (wasPlaying) player.pause();
-    else player.play();
-    setUserPaused(wasPlaying);
-    setIsPlaying(!wasPlaying);
-    logFeedback(`操作 播放器 ${source} ${wasPlaying ? "暂停" : "播放"}点击`);
+    const st = stateRef.current;
+    if (orientPendingNow()) return; // S13 pending 期中心暂停/播放禁用
+    if (st.error || st.locked) {
+      logFeedback(`操作 播放器 ${source} toggle被守卫拒绝 error=${st.error ? 1 : 0} locked=${st.locked ? 1 : 0}`);
+      return;
+    }
+    if (st.ended) { replayEnded(); return; }
+    const rawLoading = !!st.buffering || !st.hasFrame;
+    const derived = !!st.isPlaying || (rawLoading && !st.userPaused && !st.ended && !st.error);
+    const cur = intentRef.current.key === st.attemptKey && intentRef.current.playing !== null
+      ? intentRef.current.playing : derived;
+    const next = !cur;
+    intentRef.current = { key: st.attemptKey, playing: next };
+    try {
+      if (next) player.play(); else player.pause();
+    } catch {
+      intentRef.current = { key: st.attemptKey, playing: cur };
+      logFeedback(`操作 播放器 ${source} ${next ? "播放" : "暂停"}失败已回滚`);
+      return;
+    }
+    patchAttempt({ userPaused: !next, slowBuffer: next ? st.slowBuffer : false });
+    if (!next) {
+      clearSlowTimer();
+      // S17 意图优先：暂停取消在途边缘追赶（断流重连在触发时复核暂停）
+      if (liveEdgeTimerRef.current) { clearTimeout(liveEdgeTimerRef.current); liveEdgeTimerRef.current = null; }
+    }
+    else if (st.buffering) startSlowTimer(st.attemptKey);
+    setIsPlaying(next);
+    setControlsVisible(true);
+    announce(next ? t("play") : t("pause"));
+    logFeedback(`操作 播放器 ${source} ${next ? "播放" : "暂停"}点击`);
     resetHideTimer();
   };
   // 直播不可 seek（与进度条隐藏同口径）：守卫直接返回 false，调用方
   // 据此不显 seek 指示；原生 currentTime 赋值异常不抛穿手势/控件。
-  const seekBy = (delta: number, source = "控件"): boolean => {
-    if (stateRef.current.isLive) return false;
+  // S12：缓冲期（首帧前或首帧后 loading）一切 seek 入口统一排队，
+  // 不立即不拒绝，出画面后执行恰一次；相对 seek 在排队目标上累积，
+  // 绝对 seek 以最后目标为准，钳制 [0,duration]。S13 pending 期
+  // seek 直接无效（不排队）。暂停意图下排队 seek 只落位不顺带播放。
+  const clampSeekTarget = (v: number): number => {
+    const d = player.duration || stateRef.current.duration || 0;
+    return d > 0 && Number.isFinite(d) ? Math.max(0, Math.min(d, v)) : Math.max(0, v);
+  };
+  const seekQueueing = (): boolean => {
+    const st = stateRef.current;
+    return !!st.buffering || !st.hasFrame;
+  };
+  const queueSeek = (target: number, source: string): boolean => {
+    const st = stateRef.current;
+    queuedSeekRef.current = { key: st.attemptKey, target };
+    logFeedback(`操作 播放器 ${source} 缓冲期seek排队: 目标=${Math.round(target)}秒`);
+    return true;
+  };
+  const applySeekTarget = (target: number, source: string): boolean => {
     try {
-      const d = player.duration || stateRef.current.duration || 0;
       const cur = player.currentTime || 0;
-      const next = d > 0 ? Math.max(0, Math.min(d, cur + delta)) : Math.max(0, cur + delta);
+      const next = clampSeekTarget(target);
       player.currentTime = next;
       setCurrentTime(next);
-      logFeedback(`操作 播放器 ${source} seek${delta >= 0 ? "快进" : "快退"}${Math.abs(delta)}秒: ${Math.round(cur)}->${Math.round(next)}`);
+      logFeedback(`操作 播放器 ${source} seek落位: ${Math.round(cur)}->${Math.round(next)}`);
       return true;
     } catch {
       logFeedback(`操作 播放器 ${source} seek失败已忽略`);
       return false;
     }
   };
+  const seekBy = (delta: number, source = "控件"): boolean => {
+    const st = stateRef.current;
+    if (st.isLive || st.error || orientPendingNow()) return false;
+    const queued = queuedSeekRef.current;
+    const base = queued && queued.key === st.attemptKey ? queued.target : player.currentTime || 0;
+    const next = clampSeekTarget(base + delta);
+    if (seekQueueing()) return queueSeek(next, source);
+    queuedSeekRef.current = null;
+    return applySeekTarget(next, source);
+  };
+  const seekToAbsolute = (target: number, source: string): boolean => {
+    const st = stateRef.current;
+    if (st.isLive || st.error || orientPendingNow()) return false;
+    const next = clampSeekTarget(target);
+    if (seekQueueing()) {
+      setScrubTime(next);
+      return queueSeek(next, source);
+    }
+    queuedSeekRef.current = null;
+    const ok = applySeekTarget(next, source);
+    if (ok) setScrubTime(next);
+    return ok;
+  };
+  // 出画面（readyToPlay/playingChange(true) 且缓冲解除）消费排队
+  // seek 恰一次：先摘除再落位，重复 ready 不重复执行；attempt
+  // 不符（切集/换片）或已报错直接作废。不调用 play（意图优先）。
+  const flushQueuedSeek = () => {
+    const q = queuedSeekRef.current;
+    if (!q) return;
+    queuedSeekRef.current = null;
+    const st = stateRef.current;
+    if (q.key !== st.attemptKey || st.isLive || st.error) return;
+    applySeekTarget(q.target, "排队seek");
+  };
+  const flushQueuedSeekRef = useRef(flushQueuedSeek);
+  flushQueuedSeekRef.current = flushQueuedSeek;
+  const seekToAbsoluteRef = useRef(seekToAbsolute);
+  seekToAbsoluteRef.current = seekToAbsolute;
   const showSeekIndicator = (dir: string) => {
     setSeekIndicator((prev: any) => (prev && prev.dir === dir ? { dir, seconds: prev.seconds + 10 } : { dir, seconds: 10 }));
     if (seekClearRef.current) clearTimeout(seekClearRef.current);
@@ -480,7 +636,9 @@ export function PlayerPage({
   // videoUrl 回落）不触发守卫。返回是否已切集（连播据此停播）。
   // inDrawer：选集抽屉（Modal）内点选时提示改抽屉内就地显示，
   // 不发会被 Modal 盖住、关抽屉后又迟到弹出的 App 层 toast。
-  const selectEpisode = (n: number, inDrawer = false): boolean => {
+  const selectEpisode = (n: number, inDrawer = false, carryPausedOpt?: boolean, allowOrientPending = false): boolean => {
+    // S13 pending 期手动切集禁用；自动连播（allowOrientPending）非控件不拦
+    if (!allowOrientPending && orientPendingNow()) return false;
     const urls = item.episodeUrls;
     if (Array.isArray(urls) && urls.length > 0) {
       const target = urls[n - 1];
@@ -491,10 +649,13 @@ export function PlayerPage({
       }
     }
     setEpisodeDrawerNotice(false);
+    queuedSeekRef.current = null; // S12 排队 seek 绑旧 attempt，切集作废
+    patchAttempt({ ended: false, error: false, slowBuffer: false });
+    const carry = carryPausedOpt ?? !!stateRef.current.userPaused;
+    pendingPausedRef.current = carry ? { fromKey: attemptKeyRef.current, appliedKey: "" } : null;
     setSelectedEpisode(n);
     setCurrentTime(0);
-    setEnded(false);
-    setIsPlaying(true);
+    setIsPlaying(!carry);
     if (!stateRef.current.isLive) onEpisodePlayed(n);
     return true;
   };
@@ -502,13 +663,120 @@ export function PlayerPage({
     if (stateRef.current.selectedEpisode <= 1) return;
     selectEpisode(stateRef.current.selectedEpisode - 1);
   };
-  const playNextEpisode = (): boolean => {
+  const playNextEpisode = (auto = false): boolean => {
     const s = stateRef.current;
     if (s.selectedEpisode >= s.total) return false;
-    return selectEpisode(s.selectedEpisode + 1);
+    return selectEpisode(s.selectedEpisode + 1, false, auto ? false : undefined, auto);
   };
   const playNextRef = useRef(playNextEpisode);
   playNextRef.current = playNextEpisode;
+
+  // 单一装流入口：切集/重试与 S17 直播断流重连同口径 replace 同一
+  // uri（HLS 代理/请求头一致），播放意图决定 replace 后 play/pause
+  const loadStream = (url: string, cmsSourceApi?: string) => {
+    // HLS 清单经 HLS 代理（未配时通用代理）转发（对齐参考版 resolveHlsUrl）
+    const playUrl = isM3u8Url(url) ? resolveHlsUrl(url, getHlsProxyBase()) : url;
+    // 请求头：浏览器 UA + 源站 Referer，部分 CDN 按头拦截无头请求
+    let referer = "";
+    try {
+      referer = cmsSourceApi ? new URL(cmsSourceApi).origin + "/" : "";
+    } catch {
+      /* 源地址不合法时不带 Referer */
+    }
+    player.replace({
+      uri: playUrl,
+      contentType: isM3u8Url(url) ? "hls" : "auto",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+        ...(referer ? { Referer: referer } : {}),
+      },
+    } as any);
+    if (stateRef.current.userPaused) player.pause(); else player.play();
+  };
+  const loadStreamRef = useRef(loadStream);
+  loadStreamRef.current = loadStream;
+
+  // S17 直播断流自动重连：播放意图下 error 后退避（1/2/4 秒，10 秒
+  // 内发起）replace 同一流；重连等待期不落错误层（缓冲态），成功
+  // readyToPlay 清零计数；连续上限 3 次，超限返回 false 落失败态
+  // 等手动重试。暂停意图不重连（返回 false 落失败态，不自动 play）。
+  // 同一断流重复 error 不叠加计时、不重复烧计数。
+  const scheduleLiveReconnect = (): boolean => {
+    const st = stateRef.current;
+    if (!st.isLive || st.userPaused || !st.streamUrl) return false;
+    if (liveReconnectRef.current.key !== st.attemptKey) {
+      if (liveReconnectRef.current.timer) clearTimeout(liveReconnectRef.current.timer);
+      liveReconnectRef.current = { key: st.attemptKey, count: 0, timer: null };
+    }
+    const rec = liveReconnectRef.current;
+    if (rec.timer) return true;
+    if (rec.count >= 3) return false;
+    const key = st.attemptKey;
+    const url = st.streamUrl;
+    const cmsSourceApi = item.cmsSourceApi;
+    const delay = 1000 * Math.pow(2, rec.count);
+    rec.timer = setTimeout(() => {
+      rec.timer = null;
+      const s = stateRef.current;
+      if (s.attemptKey !== key || !s.isLive) return;
+      if (s.userPaused) {
+        // 等待期用户改暂停：意图优先不重连不播放，落失败态待手动
+        patchAttempt({ error: true, buffering: false, slowBuffer: false }, key);
+        setIsPlaying(false);
+        return;
+      }
+      rec.count += 1;
+      logFeedback(`操作 播放器 直播断流自动重连: 第${rec.count}次`);
+      try {
+        loadStreamRef.current(url, cmsSourceApi);
+      } catch {
+        /* replace 异常等下一次 error/手动重试 */
+      }
+      patchAttempt({ buffering: true, error: false, slowBuffer: false }, key);
+    }, delay);
+    patchAttempt({ buffering: true, error: false, slowBuffer: false });
+    logFeedback(`操作 播放器 直播断流待重连: ${delay}ms后第${rec.count + 1}次`);
+    return true;
+  };
+  const scheduleLiveReconnectRef = useRef(scheduleLiveReconnect);
+  scheduleLiveReconnectRef.current = scheduleLiveReconnect;
+
+  // S17 直播边缘追赶：落后边缘（bufferedPosition-currentTime≥60 秒）
+  // 且持续缓冲 3 秒仍未恢复，跳到边缘附近（buffered-5）；短暂缓冲
+  // 恢复（ready/playing 清计时）不误触发；暂停意图不追赶不播放。
+  const maybeScheduleLiveEdgeChase = (curPos?: number, bufPos?: number) => {
+    const st = stateRef.current;
+    if (!st.isLive || st.userPaused || st.error || st.ended) return;
+    if (liveEdgeTimerRef.current) return;
+    const cur = typeof curPos === "number" && Number.isFinite(curPos) ? curPos : player.currentTime || 0;
+    const buf = typeof bufPos === "number" && Number.isFinite(bufPos) ? bufPos : (player as any).bufferedPosition;
+    if (typeof buf !== "number" || !Number.isFinite(buf) || buf - cur < 60) return;
+    const key = st.attemptKey;
+    liveEdgeTimerRef.current = setTimeout(() => {
+      liveEdgeTimerRef.current = null;
+      const s = stateRef.current;
+      if (s.attemptKey !== key || !s.isLive || s.userPaused || s.error || s.ended || !s.buffering) return;
+      const c = player.currentTime || 0;
+      const b = (player as any).bufferedPosition;
+      if (typeof b !== "number" || !Number.isFinite(b) || b - c < 60) return;
+      const dur = player.duration || 0;
+      let target = b - 5;
+      if (dur > 0 && Number.isFinite(dur)) target = Math.min(target, Math.max(c, dur - 5));
+      target = Math.max(c, target);
+      try {
+        player.currentTime = target;
+        setCurrentTime(target);
+        logFeedback(`操作 播放器 直播边缘追赶: ${Math.round(c)}->${Math.round(target)}`);
+      } catch {
+        /* 忽略 */
+      }
+    }, 3000);
+  };
+  const maybeScheduleLiveEdgeChaseRef = useRef(maybeScheduleLiveEdgeChase);
+  maybeScheduleLiveEdgeChaseRef.current = maybeScheduleLiveEdgeChase;
+  const clearLiveEdgeTimer = () => {
+    if (liveEdgeTimerRef.current) { clearTimeout(liveEdgeTimerRef.current); liveEdgeTimerRef.current = null; }
+  };
 
   // 换源地址：episode 切换/重试时 replace 并播放
   useEffect(() => {
@@ -517,24 +785,7 @@ export function PlayerPage({
     qosStartRecordedRef.current = false;
     qosWaitingSinceRef.current = 0;
     try {
-      // HLS 清单经 HLS 代理（未配时通用代理）转发（对齐参考版 resolveHlsUrl）
-      const playUrl = isM3u8Url(streamUrl) ? resolveHlsUrl(streamUrl, getHlsProxyBase()) : streamUrl;
-      // 请求头：浏览器 UA + 源站 Referer，部分 CDN 按头拦截无头请求
-      let referer = "";
-      try {
-        referer = item.cmsSourceApi ? new URL(item.cmsSourceApi).origin + "/" : "";
-      } catch {
-        /* 源地址不合法时不带 Referer */
-      }
-      player.replace({
-        uri: playUrl,
-        contentType: isM3u8Url(streamUrl) ? "hls" : "auto",
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
-          ...(referer ? { Referer: referer } : {}),
-        },
-      } as any);
-      player.play();
+      loadStreamRef.current(streamUrl, item.cmsSourceApi);
     } catch {
       /* 播放器未就绪时静默 */
     }
@@ -544,12 +795,13 @@ export function PlayerPage({
   // 换片/换集/同 id 切源/重试时重置播完与缓冲态；错误态随之清除（H1）。
   // hasFrame 绑 attemptKey 自动复位，新 attempt 首帧前中心三钮隐藏、
   // 缓冲提示在场
-  useEffect(() => {
-    setEnded(false);
-    setBuffering(false);
-    setSlowBuffer(false);
-    setError(false);
-  }, [playIdentity, selectedEpisode, launchTick, retryTick]);
+  // B4：attempt 变化清慢表（状态本身 keyed 派生不继承）
+  useEffect(() => () => {
+    if (slowBufferTimerRef.current) { clearTimeout(slowBufferTimerRef.current); slowBufferTimerRef.current = null; }
+    // S17 旧 attempt 的重连/追赶计时不落到新 attempt
+    if (liveEdgeTimerRef.current) { clearTimeout(liveEdgeTimerRef.current); liveEdgeTimerRef.current = null; }
+    if (liveReconnectRef.current.timer) { clearTimeout(liveReconnectRef.current.timer); liveReconnectRef.current.timer = null; }
+  }, [attemptKey]);
   // 换片/切源时简介收起、选集页码回第一页
   useEffect(() => {
     setDescExpanded(false);
@@ -561,7 +813,6 @@ export function PlayerPage({
     setCurrentTime(0);
     setDuration(0);
     setBufferedPos(0);
-    setLocked(false);
     setSheet(null);
     setControlsVisible(true);
     setSeekIndicator(null);
@@ -575,17 +826,6 @@ export function PlayerPage({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id]);
-
-  // 6 秒不出画面就停掉转圈：定时器绑 attempt，切集/切源/重试清理
-  // 并为新 attempt 重计；回调捕获 attemptKey 并核当前键，旧定时器
-  // 即使迟到也不得置位/覆盖新 attempt 的 hasFrame
-  useEffect(() => {
-    const key = attemptKey;
-    const frameTimer = setTimeout(() => {
-      if (stateRef.current.attemptKey === key) setHasFrameKey(key);
-    }, 6000);
-    return () => clearTimeout(frameTimer);
-  }, [attemptKey]);
 
   // 倍速落到播放器（长按快进期间不覆盖）
   useEffect(() => {
@@ -624,19 +864,29 @@ export function PlayerPage({
     frameSeenKeyRef.current = key;
     setFrameSeenKey(key);
     setHasFrameKey(key);
+    setControlsVisible(true);
+    resetHideTimer();
     const start = attemptStartRef.current;
     const elapsed = start.key === key ? Math.max(0, Date.now() - start.ts) : 0;
     logFeedback(`操作 播放器 首帧 ${criterion}: ${s.title || ""} 第${s.selectedEpisode || 1}集 attempt耗时=${elapsed}ms`);
   };
   const markFrameSeenRef = useRef(markFrameSeen);
   markFrameSeenRef.current = markFrameSeen;
+  const startSlowTimerRef = useRef(startSlowTimer);
+  startSlowTimerRef.current = startSlowTimer;
 
-  // 播放器事件订阅
+  // 播放器事件订阅（H2）：监听按 attempt 注册并捕获 attemptKey，
+  // 旧 attempt 迟到事件（error/loading/playToEnd/timeUpdate 等）
+  // 归属不符直接丢弃，不污染新 attempt 状态/历史
   useEffect(() => {
+    const capturedKey = attemptKey;
     const subs: any[] = [];
     const on = (ev: string, cb: (p: any) => void) => {
       try {
-        subs.push(player.addListener(ev as any, cb));
+        subs.push(player.addListener(ev as any, (payload: any) => {
+          if (attemptKeyRef.current !== capturedKey) return;
+          cb(payload);
+        }));
       } catch {
         /* 事件不支持时静默 */
       }
@@ -653,19 +903,38 @@ export function PlayerPage({
         const errMsg = String(p.error?.message || p.error || "")
           .replace(/https?:\/\/\S+/gi, "[url]").slice(0, 200);
         logFeedback(`操作 播放器 error: ${stateRef.current.title || ""} 第${stateRef.current.selectedEpisode || 1}集 host=${errHost} m3u8=${isM3u8Url(errUrl) ? 1 : 0}${errMsg ? ` msg=${errMsg}` : ""}`);
-        setError(true);
+        if (slowBufferTimerRef.current) { clearTimeout(slowBufferTimerRef.current); slowBufferTimerRef.current = null; }
+        queuedSeekRef.current = null; // S12 报错作废排队 seek
+        clearLiveEdgeTimer();
+        // S17 直播播放意图断流先自动重连（不落错误层）；暂停/超限落失败态
+        if (!scheduleLiveReconnectRef.current()) {
+          patchAttempt({ error: true, buffering: false, slowBuffer: false });
+        }
         setIsPlaying(false);
-        setBuffering(false);
         if (stateRef.current.qosEnabled && stateRef.current.onQosEvent) stateRef.current.onQosEvent("error");
       } else if (p.status === "loading") {
-        setBuffering(true);
+        const ls = stateRef.current;
+        if (!ls.ended) patchAttempt({ buffering: true });
+        else patchAttempt({ buffering: true, slowBuffer: false });
         if (qosWaitingSinceRef.current === 0) qosWaitingSinceRef.current = Date.now();
-        if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
-        slowBufferTimerRef.current = setTimeout(() => setSlowBuffer(true), slowBufferMs);
+        if (!ls.userPaused && !ls.error && !ls.ended && !ls.locked) {
+          announce(t("bufferingAnnounce"));
+          startSlowTimerRef.current(ls.attemptKey);
+        }
+        maybeScheduleLiveEdgeChaseRef.current(); // S17 落后边缘持续缓冲追赶
       } else if (p.status === "readyToPlay") {
         markFrameSeenRef.current("readyToPlay");
-        setBuffering(false);
-        setSlowBuffer(false);
+        clearLiveEdgeTimer();
+        if (stateRef.current.isLive) {
+          // S17 重连成功：错误层不残留、计数清零，下次断流仍可重连
+          if (liveReconnectRef.current.timer) clearTimeout(liveReconnectRef.current.timer);
+          liveReconnectRef.current = { key: attemptKeyRef.current, count: 0, timer: null };
+          patchAttempt({ buffering: false, slowBuffer: false, error: false });
+        } else {
+          setBuffering(false);
+          setSlowBuffer(false);
+        }
+        flushQueuedSeekRef.current(); // S12 出画面执行排队 seek 恰一次
         if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
         try {
           const tracks = (player as any).availableVideoTracks || [];
@@ -682,8 +951,11 @@ export function PlayerPage({
       setIsPlaying(!!p.isPlaying);
       if (p.isPlaying) {
         markFrameSeenRef.current("playingChange(true)");
+        clearLiveEdgeTimer();
         setBuffering(false);
         setSlowBuffer(false);
+        if (stateRef.current.isLive) patchAttempt({ error: false }); // S17 恢复播放错误层不残留
+        flushQueuedSeekRef.current(); // S12 出画面执行排队 seek 恰一次
         if (slowBufferTimerRef.current) clearTimeout(slowBufferTimerRef.current);
         setEnded(false);
         if (stateRef.current.qosEnabled && stateRef.current.onQosEvent && qosWaitingSinceRef.current > 0) {
@@ -698,6 +970,10 @@ export function PlayerPage({
       setCurrentTime(current);
       if (typeof p.bufferedPosition === "number") setBufferedPos(p.bufferedPosition);
       if (total > 0) setDuration(total);
+      // S17 缓冲中边缘差距拉大（无新 loading 事件）同样触发追赶判定
+      if (stateRef.current.buffering) {
+        maybeScheduleLiveEdgeChaseRef.current(current, typeof p.bufferedPosition === "number" ? p.bufferedPosition : undefined);
+      }
       // 只给正片写历史，且节流：进度变化 ≥2 个百分点或距上次写入 ≥10 秒才落一次
       const s = stateRef.current;
       if (s.isLive || total <= 0) return;
@@ -761,11 +1037,14 @@ export function PlayerPage({
         }
         setCurrentTime(0);
         setIsPlaying(true);
-      } else if (s.autoPlay) {
-        if (!playNextRef.current()) setIsPlaying(false);
+      } else if (s.autoPlay && playNextRef.current(true)) {
+        // 自动连播跳下一集（新 attempt），不置 ended
       } else if (reachedEnd) {
+        // H3：autoPlay 开但无下一集（最后一集/单片）同落 ended
+        // 重播钮 + 标播完，不留无钮死区
+        if (slowBufferTimerRef.current) { clearTimeout(slowBufferTimerRef.current); slowBufferTimerRef.current = null; }
         setIsPlaying(false);
-        setEnded(true);
+        patchAttempt({ ended: true, slowBuffer: false });
         if (!s.isLive) onEndedMark();
       }
     });
@@ -779,7 +1058,7 @@ export function PlayerPage({
       });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [player]);
+  }, [player, attemptKey]);
 
   // 控制栏自动隐藏：播放中 3 秒无操作淡出；锁屏时强制隐藏；暂停 / 抽屉打开 / 拖动时常驻
   useEffect(() => {
@@ -811,6 +1090,15 @@ export function PlayerPage({
   }, [error]);
   // 失败播报单通道（整改 Low）：只走失败标题 accessibilityLiveRegion，
   // 不再 announceForAccessibility 双通道重复播报（同骨架失败）。
+  // M1 状态兜底：拖动中 error/locked/isLive 使底栏（或进度行）
+  // 卸载，onPressOut 永不发，scrubbing 卡死 true 会让自动隐藏
+  // 失效、拖动 HUD 常驻；三入口置真即清（ref+state 同步）。
+  useEffect(() => {
+    if (!error && !locked && !isLive) return;
+    scrubbingRef.current = false;
+    setScrubbing(false);
+  }, [error, locked, isLive]);
+
   // 失败态手势失效（UI Medium①）：报错瞬间清掉在途手势——长按计时
   // 跨报错不得触发 2 倍速，拖进度目标/HUD/双击指示一并作废。
   useEffect(() => {
@@ -870,7 +1158,9 @@ export function PlayerPage({
       return false;
     }
     if (item.cmsSourceApi) cur.tried.add(item.cmsSourceApi);
-    const best = fastestOtherSource(probesRef.current, videoSources, item.cmsSourceApi);
+    // M1：选源排除停用/已试源、按 streamMs 选（fastestOtherSource 内）
+    const best = fastestOtherSource(probesRef.current, videoSources, item.cmsSourceApi, cur.tried, { title: item.title, year: item.year, targetEpisode: selectedEpisode, adultFilter, hideAdultSource });
+    pendingPausedRef.current = null;
     if (onAutoSwitch) {
       // M1：走 resolver 换源池（池内按名竞速、排除当前/已试源），
       // 探活全 streamfail 时池仍可胜出；探活最快仅作乐观 Toast，
@@ -878,14 +1168,14 @@ export function PlayerPage({
       autoSwitchPendingRef.current = attemptKey;
       cur.count += 1;
       logFeedback(`操作 播放器 自动切源走换源池: ${item.title} 第${selectedEpisode}集 reason=${reason} 第${cur.count}次 排除=${cur.tried.size}个`);
-      if (best && !cur.tried.has(best.src.api)) {
+      if (best && ![...cur.tried].some((a) => normalizeUrlKey(a) === normalizeUrlKey(best.src.api))) {
         showToast(tf("autoSwitchToast", { v0: best.src.name }));
       }
       onAutoSwitch(resumeSeconds(), [...cur.tried]);
       return true;
     }
     // 无 resolver 回调的旧调用方：探活单源回落
-    if (!best || cur.tried.has(best.src.api)) {
+    if (!best || [...cur.tried].some((a) => normalizeUrlKey(a) === normalizeUrlKey(best.src.api))) {
       logFeedback(`操作 播放器 自动切源被拒绝: ${item.title} 第${selectedEpisode}集 reason=${reason} 原因=无可用候选源`);
       return false;
     }
@@ -897,14 +1187,33 @@ export function PlayerPage({
   };
   const triggerAutoSwitchRef = useRef(triggerAutoSwitch);
   triggerAutoSwitchRef.current = triggerAutoSwitch;
+  const errorSuppressedRef = useRef("");
   useEffect(() => {
     if (!error || isLive || sheet || accessibilityHidden) return;
     if (errorIdentityRef.current !== playIdentity) return;
-    // 旧起播代次的残留 error（重试已重播）不触发自动切源
     if (errorLaunchTickRef.current !== (launchTick ?? 0)) return;
+    // B3/D4：暂停或锁屏时报错只落失败页，不自动切不烧上限；
+    // 解锁/恢复后不追溯自动切（同 attempt 抑制，手动重试新 attempt）
+    if (userPaused || locked) { errorSuppressedRef.current = attemptKey; return; }
+    if (errorSuppressedRef.current === attemptKey) return;
     triggerAutoSwitch("error");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [error, probes, sheet, accessibilityHidden]);
+  }, [error, probes, sheet, accessibilityHidden, userPaused, locked, attemptKey]);
+
+  // 退步3 探活提前：attempt 后 2 秒启动探候选（不等 buffering 事件），
+  // 使 8 秒决策时已有候选首分片耗时可判；已出画面/直播/报错不探
+  useEffect(() => {
+    if (isLive || error || !item.title || accessibilityHidden) return;
+    const key = attemptKey;
+    const timer = setTimeout(() => {
+      if (stateRef.current.attemptKey !== key) return;
+      if (frameSeenKeyRef.current === key) return;
+      if (stateRef.current.error || stateRef.current.isLive || stateRef.current.userPaused) return;
+      probe(item.title);
+    }, 2000);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attemptKey, isLive, error, item.title, accessibilityHidden]);
 
   // 探活只挂 buffering=true 时触发（起播计时本身不依赖 buffering，
   // 覆盖无 loading 事件的挂死；探活结果供切源选源/Toast 用）
@@ -927,33 +1236,77 @@ export function PlayerPage({
       !!s.sheet ||
       !!s.accessibilityHidden ||
       !!s.userPaused ||
+      !!s.locked ||
       !!s.error ||
       !!s.isLive
     );
   };
+  // 退步3 候选门控（S3 统一流层口径）：合格候选最小有限非负
+  // streamMs <4000 才在阈值切；>=4000 延期给当前源得救机会，
+  // 延期不烧自动切上限（triggerAutoSwitch 只在真正切时计数）。
+  // 总 ms 永不替代 streamMs：无 streamMs 证据的候选对门控是
+  // unknown，不凭 ms 判 fast/延期，也不遮蔽有 streamMs 证据的
+  // 慢候选；无任一 streamMs 证据且无在途探活时按无信息维持原
+  // 阈值切（换源池竞速兜底）。error 路径不经此门控。
+  const candidateGate = (): "fast" | "slow-confirmed" | "partial" => {
+    const st = autoSwitchRef.current;
+    const tried = st.title === item.title ? st.tried : undefined;
+    const opts = { title: item.title, year: item.year, targetEpisode: selectedEpisode, adultFilter, hideAdultSource };
+    const gateStreamMs = candidateGateStreamMs(probesRef.current, videoSources, item.cmsSourceApi, tried, opts);
+    if (gateStreamMs !== null && gateStreamMs < 4000) return "fast";
+    const curKey = normalizeUrlKey(item.cmsSourceApi || "");
+    const triedKeys = new Set([...(tried || [])].map((a) => normalizeUrlKey(a)));
+    const anyProbing = videoSources.some((src) =>
+      src.enabled && normalizeUrlKey(src.api) !== curKey && !triedKeys.has(normalizeUrlKey(src.api)) &&
+      !((adultFilter || hideAdultSource) && src.isAdult) &&
+      probesRef.current[src.id]?.status === "probing");
+    if (anyProbing) return "partial";
+    return gateStreamMs !== null ? "slow-confirmed" : "fast";
+  };
+  // §3.1 两路径同构：阈值判 gate，partial/slow 每 1s 复核至硬上限
+  const scheduleAutoSwitchGate = (
+    reason: "first-frame-timeout" | "buffering",
+    thresholdMs: number,
+    hardOffsetMs: number,
+    key: string,
+    guard: () => boolean,
+  ) => {
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    let done = false;
+    const fire = () => {
+      if (done || switchTimerSuspended(key) || !guard()) return;
+      done = true;
+      triggerAutoSwitchRef.current(reason);
+    };
+    const first = setTimeout(() => {
+      if (done || switchTimerSuspended(key) || !guard()) return;
+      if (candidateGate() === "fast") { fire(); return; }
+      logFeedback(`操作 播放器 自动切源延期: ${item.title} 第${selectedEpisode}集 reason=${reason} 候选未落定/慢`);
+      const hardAt = Date.now() + hardOffsetMs;
+      const recheck = () => {
+        if (done || switchTimerSuspended(key) || !guard()) return;
+        if (candidateGate() === "fast" || Date.now() >= hardAt) { fire(); return; }
+        timers.push(setTimeout(recheck, Math.min(1000, Math.max(1, hardAt - Date.now()))));
+      };
+      timers.push(setTimeout(recheck, Math.min(1000, hardOffsetMs)));
+    }, thresholdMs);
+    timers.push(first);
+    return () => { done = true; timers.forEach(clearTimeout); };
+  };
   useEffect(() => {
-    if (frameSeen || error || isLive || !item.title || sheet || accessibilityHidden || userPaused) return;
+    if (frameSeen || error || isLive || !item.title || sheet || accessibilityHidden || userPaused || locked) return;
     const key = attemptKey;
-    const timer = setTimeout(() => {
-      if (switchTimerSuspended(key)) return;
-      if (frameSeenKeyRef.current === key) return;
-      triggerAutoSwitchRef.current("first-frame-timeout");
-    }, firstFrameSwitchMs);
-    return () => clearTimeout(timer);
+    return scheduleAutoSwitchGate("first-frame-timeout", firstFrameSwitchMs, 7000, key,
+      () => frameSeenKeyRef.current !== key);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [frameSeen, error, isLive, item.title, sheet, accessibilityHidden, userPaused, attemptKey]);
+  }, [frameSeen, error, isLive, item.title, sheet, accessibilityHidden, userPaused, locked, attemptKey]);
   useEffect(() => {
-    if (!frameSeen || !buffering || error || isLive || !item.title || sheet || accessibilityHidden || userPaused) return;
+    if (!frameSeen || !buffering || error || isLive || !item.title || sheet || accessibilityHidden || userPaused || locked) return;
     const key = attemptKey;
-    const timer = setTimeout(() => {
-      if (switchTimerSuspended(key)) return;
-      if (!bufferingRef.current) return;
-      if (frameSeenKeyRef.current !== key) return;
-      triggerAutoSwitchRef.current("buffering");
-    }, bufferSwitchMs);
-    return () => clearTimeout(timer);
+    return scheduleAutoSwitchGate("buffering", bufferSwitchMs, 4000, key,
+      () => bufferingRef.current && frameSeenKeyRef.current === key);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [frameSeen, buffering, error, isLive, item.title, sheet, accessibilityHidden, userPaused, attemptKey]);
+  }, [frameSeen, buffering, error, isLive, item.title, sheet, accessibilityHidden, userPaused, locked, attemptKey]);
 
   // 外挂字幕：设置里保存的默认字幕 URL；.vtt 直通解析，.srt 先经 srtToVtt 转码。
   // expo-video 无外挂字幕文件 API，改为自渲染覆盖层；拉取/转换失败不显示字幕、Toast 提示。
@@ -1020,6 +1373,7 @@ export function PlayerPage({
       handleLockedTap();
       return;
     }
+    if (orientPendingNow()) return; // S13 pending 期双击 seek/单击显隐无效
     const now = Date.now();
     const last = lastTapRef.current;
     if (last && now - last.time < 350 && last.side === side) {
@@ -1055,6 +1409,11 @@ export function PlayerPage({
           gestureStartRef.current = null;
           return;
         }
+        // S13 pending 期手势不记录起点（锁屏双击解锁除外）
+        if (orientPendingNow() && !stateRef.current.locked) {
+          gestureStartRef.current = null;
+          return;
+        }
         longPressFiredRef.current = false;
         gestureEngagedRef.current = false;
         const { locationX, locationY } = e.nativeEvent;
@@ -1071,14 +1430,14 @@ export function PlayerPage({
         resetHideTimerRef.current();
         if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
         longPressTimerRef.current = setTimeout(() => {
-          if (stateRef.current.error) return;
+          if (stateRef.current.error || orientPendingNow()) return;
           longPressFiredRef.current = true;
           setFastForward(true);
         }, 600);
       },
       onPanResponderMove: (e) => {
         const st = gestureStartRef.current;
-        if (!st || stateRef.current.locked || stateRef.current.error) return;
+        if (!st || stateRef.current.locked || stateRef.current.error || orientPendingNow()) return;
         const { locationX, locationY } = e.nativeEvent;
         const dy = st.y - locationY;
         const dx = locationX - st.x;
@@ -1126,12 +1485,8 @@ export function PlayerPage({
           return;
         }
         if (scrubTargetRef.current !== null && playerRef.current) {
-          try {
-            playerRef.current.currentTime = scrubTargetRef.current;
-          } catch {
-            /* 忽略 */
-          }
-          setCurrentTime(scrubTargetRef.current);
+          // S12 横滑松手与双击/进度条同口径：缓冲期排队、pending 无效
+          seekToAbsoluteRef.current(scrubTargetRef.current, "手势横滑");
         }
         scrubTargetRef.current = null;
         gestureStartRef.current = null;
@@ -1175,19 +1530,14 @@ export function PlayerPage({
 
   // 自定义进度条：点按 / 拖动 seek；拖动时显示中央时间
   const seekToFraction = (locationX: number) => {
+    if (orientPendingNow()) return; // S13 pending 期进度条拖动无效
     const w = trackWidthRef.current;
     if (!w) return;
     const frac = Math.max(0, Math.min(1, locationX / w));
     const d = player.duration || duration || 0;
     if (!(d > 0)) return;
-    const seekT = frac * d;
-    try {
-      player.currentTime = seekT;
-    } catch {
-      /* 忽略 */
-    }
-    setCurrentTime(seekT);
-    setScrubTime(seekT);
+    // S12 缓冲期排队（绝对目标以最后为准），非缓冲立即落位
+    seekToAbsolute(frac * d, "进度条");
   };
   const trackWidthRef = useRef(trackWidth);
   trackWidthRef.current = trackWidth;
@@ -1196,20 +1546,33 @@ export function PlayerPage({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
       onPanResponderGrant: (e) => {
+        if (orientPendingNow()) return; // S13
+        scrubbingRef.current = true;
         setScrubbing(true);
         seekToFractionRef.current(e.nativeEvent.locationX);
       },
       onPanResponderMove: (e) => {
+        // M1 move 守卫：未 grant/已 out/被兜底清后 Pressability
+        // 仍无条件续发 onPressMove，不得 seek 或复活 HUD
+        if (!scrubbingRef.current) return;
+        if (orientPendingNow()) return; // S13
         seekToFractionRef.current(e.nativeEvent.locationX);
       },
-      onPanResponderRelease: () => setScrubbing(false),
-      onPanResponderTerminate: () => setScrubbing(false),
+      onPanResponderRelease: () => clearScrubbing(),
+      onPanResponderTerminate: () => clearScrubbing(),
     }),
   ).current;
   const seekToFractionRef = useRef(seekToFraction);
   seekToFractionRef.current = seekToFraction;
 
+  const openSheet = (name: "quality" | "speed" | "episodes" | "sources" | "subtitles") => {
+    if (orientPendingNow()) return; // S13 pending 期字幕/画质/倍速/选集/资源禁用
+    setSheet(name);
+  };
   const lockPlayer = () => {
+    if (orientPendingNow()) return; // S13 pending 期锁定禁用
+    clearSlowTimer();
+    patchAttempt({ slowBuffer: false });
     setLocked(true);
     setControlsVisible(false);
     logFeedback("操作 播放器 控件 锁屏点击控制层隐藏");
@@ -1222,6 +1585,71 @@ export function PlayerPage({
   const ep = getEpisodePage(item.episodes || 1, episodePage, episodeDesc);
   const description = item.description || "";
   const showUi = controlsVisible && !scrubbing && !locked;
+  // 中心主钮派生（删底栏暂停批）：缓冲/首帧前中心暂停保留可点，
+  // ±10 加载期隐藏，转圈绕中心主钮外圈；图标按意图不按 isPlaying
+  const endedNext = ended && isDrama && selectedEpisode < (item.episodes || 1);
+  const rawLoading = buffering || !hasFrame;
+  const intentPlaying = !ended && (isPlaying || (rawLoading && !userPaused && !ended && !error)) && !userPaused;
+  const isLoading = intentPlaying && rawLoading && !locked && !error && !ended;
+  const centerVisible = !locked && !error && !ended && (controlsVisible || isLoading);
+  const centerSideVisible = centerVisible && !isLive && !rawLoading;
+  const slowVisible = slowBuffer && !error && !locked && !userPaused && !ended;
+  // 慢态提示条整条删除（Lu 2026-12-26）：chip/pill/慢态行全删，
+  // 界面只中心转圈；慢因只进隐藏 announce 播报（单通道）与诊断
+  // 日志，不上屏、不挪字幕。源卡切换钮保留（见下方源卡）。
+  useEffect(() => {
+    if (!slowVisible) return;
+    const hint = t("slowBufferHint");
+    announce(/[。.!！]$/.test(hint) ? hint : hint + (/^[\x00-\x7F]/.test(hint) ? "." : "。"));
+    logFeedback(`操作 播放器 慢态只转圈: ${hint} 第${selectedEpisode}集`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slowVisible]);
+  const topbarH = landscape ? 46 : 6 + insets.top + 44;
+  const barMetrics = bottomBarMetrics({ landscape, isLive, insets });
+  // 字幕轨启用判定前移到 geo 调用前（按轨判定、不按 cue 有无，
+  // 防 cue 切换跳动）；中心上移/HUD 上移/字幕预算全由
+  // playerGeometry 派生（退步消除 2026-12-26），此处只消费。
+  const subtitleTrackEnabled = subtitlesOn && !!(prefs.subtitleUrl || "").trim();
+  const geo = playerGeometry({
+    w: windowWidth, h: windowHeight, landscape, insets, isLive,
+    bottomBarHeight: bottomBarHeight > 0 ? bottomBarHeight : barMetrics.totalH,
+    topbarH, controlsVisible, fontScale, subtitleTrackEnabled,
+  });
+  // HUD 居中容器等效偏移 2×上移：正值走 paddingBottom、负值走
+  // paddingTop（负 padding 真机不可靠，不用）；三处 HUD 同源。
+  const hudPaddingBottom = Math.max(0, geo.hudShiftUp) * 2;
+  const hudPaddingTop = Math.max(0, -geo.hudShiftUp) * 2;
+  // 字幕 bottom 滑移（架构师方案）：控件显/隐切换时 180ms 平滑
+  // 过渡（YouTube 式），减动效瞬时；旋转/底栏实测高变化等非控件
+  // 切换的锚位变化直接落位不滑移。geo 只回目标值，动画归此处。
+  const subtitleBottomAnim = useRef(new Animated.Value(geo.subtitleBottom)).current;
+  const subtitleAnimPrevRef = useRef({ controlsVisible, bottom: geo.subtitleBottom });
+  useEffect(() => {
+    const prev = subtitleAnimPrevRef.current;
+    subtitleAnimPrevRef.current = { controlsVisible, bottom: geo.subtitleBottom };
+    if (prev.bottom === geo.subtitleBottom) return;
+    if (prev.controlsVisible === controlsVisible) {
+      subtitleBottomAnim.setValue(geo.subtitleBottom);
+      return;
+    }
+    let cancelled = false;
+    let anim: Animated.CompositeAnimation | null = null;
+    const start = (reduced: boolean) => {
+      if (cancelled) return;
+      if (reduced) {
+        subtitleBottomAnim.setValue(geo.subtitleBottom);
+        return;
+      }
+      anim = Animated.timing(subtitleBottomAnim, {
+        toValue: geo.subtitleBottom, duration: 180, useNativeDriver: false,
+      });
+      anim.start();
+    };
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((reduced) => start(!!reduced))
+      .catch(() => start(false));
+    return () => { cancelled = true; anim?.stop(); };
+  }, [geo.subtitleBottom, controlsVisible, subtitleBottomAnim]);
 
   const episodeGrid = (onPick: (n: number) => void, current: number) => (
     <>
@@ -1249,6 +1677,7 @@ export function PlayerPage({
           <Pressable
             key={n}
             style={[styles.epBtn, current === n ? styles.epBtnCurrent : null]}
+            disabled={orientPending} accessibilityState={{ disabled: orientPending }}
             onPress={() => onPick(n)}
             accessibilityLabel={tf("epTitle", { v0: n })}
           >
@@ -1260,6 +1689,7 @@ export function PlayerPage({
   );
 
   return (
+    <>
     <View style={styles.layer} accessibilityLabel={t("playerSection")} accessibilityElementsHidden={!!accessibilityHidden} importantForAccessibility={accessibilityHidden ? "no-hide-descendants" : "auto"}>
       {/* 横屏沉浸隐藏状态栏，退横屏/卸载（本组件移除）恢复 App 层显示 */}
       <StatusBar hidden={landscape} animated />
@@ -1277,7 +1707,26 @@ export function PlayerPage({
             : null,
         ]}
         onLayout={(e) => { setZoneWidth(e.nativeEvent.layout.width); setZoneHeight(e.nativeEvent.layout.height); }}
+        accessibilityActions={locked
+          ? [{ name: "unlock", label: t("unlocked") }]
+          : error ? [] : [{ name: intentPlaying ? "pause" : "play", label: intentPlaying ? t("pause") : t("play") }]}
+        onAccessibilityAction={(e: any) => {
+          const name = e?.nativeEvent?.actionName;
+          if (locked) {
+            if (name === "unlock") { setLocked(false); setControlsVisible(true); showToast(t("unlocked")); }
+            return;
+          }
+          if (name === "pause" || name === "play") togglePlay("读屏动作");
+        }}
       >
+        {/* L新1 播报单通道：任一状态 liveRegion 节点恰 1 个。常态走
+            此隐藏 announce 节点（缓冲/慢因/播放暂停均经 announce()
+            进同一节点，不另挂缓冲节点）；失败态改走失败标题、
+            选集抽屉空位提示改走抽屉内就地文本时，本节点不渲染，
+            防双通道重复播报 */}
+        {!error && !(sheet === "episodes" && episodeDrawerNotice) ? (
+          <Text accessibilityLiveRegion="polite" style={styles.announceHidden}>{announceText}</Text>
+        ) : null}
         <VideoView
           testID="player-video-view"
           pointerEvents="none"
@@ -1300,29 +1749,13 @@ export function PlayerPage({
           </View>
         ) : null}
 
-        {/* 外挂字幕覆盖层：控制栏可见时上移到控制行上方，控制栏隐藏时回到底部默认位置；
-            左右避安全区（刘海/挖孔），横屏底边即屏底再垫 bottom inset */}
-        {activeCue ? (
-          <View
-            pointerEvents="none"
-            style={[
-              styles.subtitleWrap,
-              {
-                left: 16 + insets.left,
-                right: 16 + insets.right,
-                bottom: (showUi && bottomBarHeight > 0 ? bottomBarHeight + 12 : showUi ? 108 : 40) + (landscape ? insets.bottom : 0),
-              },
-            ]}
-          >
-            <Text style={[styles.subtitleText, { fontSize: Math.min(15 * Math.max(1, fontScale), 18) }]} maxFontSizeMultiplier={1.3}>{activeCue.text}</Text>
-          </View>
-        ) : null}
 
         {/* 播完：下一集大按钮（连播关时） */}
-        {ended && !locked && !buffering && !error && isDrama && selectedEpisode < (item.episodes || 1) ? (
+        {ended && !locked && !error && isDrama && selectedEpisode < (item.episodes || 1) ? (
           <View pointerEvents="box-none" style={styles.centerMask}>
             <Pressable
               style={styles.nextBigBtn}
+              disabled={orientPending} accessibilityState={{ disabled: orientPending }}
               onPress={() => {
                 // 不预清 ended（终审新 Low①）：selectEpisode 成功
                 // 路径本就 setEnded(false)；下一集为空位被守卫拦下
@@ -1336,9 +1769,20 @@ export function PlayerPage({
           </View>
         ) : null}
 
-        {/* 手势 HUD：亮度/音量/拖进度 */}
-        {gestureHud ? (
-          <View pointerEvents="none" style={styles.hudWrap}>
+        {/* B5 最后一集/单片播完重播（ended 优先于缓冲，无死区） */}
+        {ended && !locked && !error && !endedNext ? (
+          <View pointerEvents="box-none" style={styles.centerMask}>
+            <Pressable style={styles.nextBigBtn} onPress={replayEnded} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityRole="button" accessibilityLabel={t("replayBtn")}>
+              <GradientFill />
+              <Feather name="rotate-ccw" size={16} color={C.onPurple} /><Text style={styles.nextBigText}>{t("replayBtn")}</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* 手势 HUD：亮度/音量/拖进度。S11 层级表：抽屉开时不在场
+            压抽屉边缘（视频<字幕<控件<抽屉<toast<Modal） */}
+        {gestureHud && !sheet ? (
+          <View pointerEvents="none" style={[styles.hudWrap, { paddingBottom: hudPaddingBottom, paddingTop: hudPaddingTop }]}>
             <View style={styles.hudPill}>
               <Text style={styles.hudText}>
                 {gestureHud.type === "scrub"
@@ -1351,7 +1795,7 @@ export function PlayerPage({
 
         {/* 拖动进度条时的中央时间 */}
         {scrubbing ? (
-          <View pointerEvents="none" style={styles.hudWrap}>
+          <View pointerEvents="none" style={[styles.hudWrap, { paddingBottom: hudPaddingBottom, paddingTop: hudPaddingTop }]}>
             <View style={styles.hudPill}>
               <Text style={styles.hudText}>
                 {formatPlayerTime(scrubTime)} / {formatPlayerTime(duration)}
@@ -1360,47 +1804,56 @@ export function PlayerPage({
           </View>
         ) : null}
 
-        {/* 双击快进/快退指示 */}
-        {seekIndicator ? (
-          <View pointerEvents="none" style={[styles.seekInd, seekIndicator.dir === "back" ? styles.seekBack : styles.seekFwd]}>
+        {/* 双击快进/快退指示（S11 同手势 HUD，抽屉开时不在场） */}
+        {seekIndicator && !sheet ? (
+          <View pointerEvents="none" style={[styles.seekInd, seekIndicator.dir === "back" ? styles.seekBack : styles.seekFwd, { paddingBottom: hudPaddingBottom, paddingTop: hudPaddingTop }]}>
             <View style={styles.hudPill}>
               <Text style={styles.hudText}>{seekIndicator.dir === "back" ? tf("seekMinusSec", { v0: seekIndicator.seconds }) : tf("seekPlusSec", { v0: seekIndicator.seconds })}</Text>
             </View>
           </View>
         ) : null}
 
-        {/* 中心三钮：-10/暂停播放/+10，与控制层同显同隐，锁屏/失败隐藏；
-            直播与进度条同口径隐藏 ±10、保留中心暂停/播放；与缓冲提示
-            同口径隐藏：buffering 或首帧前播放中（!hasFrame && isPlaying，
-            未 emit loading 时 buffering 仍为假）整组不出现，不与缓冲
-            提示同屏，底栏播放钮保留；首帧后恢复 */}
-        {controlsVisible && !locked && !error && !buffering && (hasFrame || !isPlaying) && !(ended && isDrama && selectedEpisode < (item.episodes || 1)) ? (
-          <View pointerEvents="box-none" style={styles.centerMask}>
-            <View pointerEvents="box-none" style={[styles.centerRow, landscape ? styles.centerRowLandscape : null]}>
-              {!isLive ? (
+        {/* 中心三钮：-10/暂停播放/+10。删底栏暂停后中心为唯一暂停入口：
+            缓冲/首帧前主钮保留可点（转圈绕外圈、pointerEvents none 不挡
+            点击），±10 加载期隐藏；控制层隐藏时加载中主钮仍在，正常
+            播放同隐；锁屏/失败/播完下一集隐藏。图标按 intentPlaying */}
+        {centerVisible ? (
+          <View pointerEvents="box-none" style={[styles.centerMask, geo.centerShiftUp ? { transform: [{ translateY: -geo.centerShiftUp }] } : null]}>
+            <View pointerEvents="box-none" style={[styles.centerRow, { gap: geo.centerGap }]}>
+              {centerSideVisible ? (
               <Pressable
                 style={styles.centerSideBtn}
                 accessibilityRole="button"
                 accessibilityLabel={t("rewind10")}
+                disabled={orientPending} accessibilityState={{ disabled: orientPending }}
                 onPress={() => { seekBy(-10, "中心控件"); resetHideTimer(); }}
               >
                 <Feather name="rotate-ccw" size={24} color={C.textOnMedia} />
                 <Text style={styles.centerSideText}>10</Text>
               </Pressable>
               ) : null}
-              <Pressable
-                style={styles.centerMainBtn}
-                accessibilityRole="button"
-                accessibilityLabel={isPlaying ? t("pause") : t("play")}
-                onPress={() => togglePlay("中心控件")}
-              >
-                <Feather name={isPlaying ? "pause" : "play"} size={28} color={C.textOnMedia} />
-              </Pressable>
-              {!isLive ? (
+              <View pointerEvents="box-none" style={styles.centerMainWrap}>
+                <Pressable
+                  style={styles.centerMainBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel={intentPlaying ? t("pause") : t("play")}
+                  disabled={orientPending} accessibilityState={{ disabled: orientPending }}
+                  onPress={() => togglePlay("中心控件")}
+                >
+                  <Feather name={intentPlaying ? "pause" : "play"} size={28} color={C.textOnMedia} />
+                </Pressable>
+                {/* 转圈绕主钮外圈：size 数值 72（large 直径仅 36 非外圈），
+                    树序在主钮之后置其上，pointerEvents none 不挡暂停点击 */}
+                {isLoading || (buffering && !userPaused && !error && !ended && !locked) ? (
+                  <ActivityIndicator pointerEvents="none" color={C.onPurple} size={72} style={[styles.centerSpinner, { transform: [{ translateY: -geo.spinnerShiftUp }] }]} />
+                ) : null}
+              </View>
+              {centerSideVisible ? (
               <Pressable
                 style={styles.centerSideBtn}
                 accessibilityRole="button"
                 accessibilityLabel={t("forward10")}
+                disabled={orientPending} accessibilityState={{ disabled: orientPending }}
                 onPress={() => { seekBy(10, "中心控件"); resetHideTimer(); }}
               >
                 <Feather name="rotate-cw" size={24} color={C.textOnMedia} />
@@ -1411,31 +1864,12 @@ export function PlayerPage({
           </View>
         ) : null}
 
-        {/* 暂停态且控制层隐藏：中央大播放钮指示（控制层可见时中心钮承担） */}
-        {!isPlaying && !ended && !locked && !error && !controlsVisible ? (
+{/* 暂停态且控制层隐藏：中央大播放钮指示（控制层可见时中心钮承担） */}
+        {userPaused && !isPlaying && !ended && !locked && !error && !controlsVisible ? (
           <View pointerEvents="none" style={styles.centerMask}>
             <View style={styles.pausedBtn}>
               <Feather name="play" size={26} color={C.textOnMedia} />
             </View>
-          </View>
-        ) : null}
-
-        {/* 加载中：转圈 + 正在缓冲 + 已缓冲秒数；慢缓冲提示换源 */}
-        {((!hasFrame && isPlaying) || buffering) && !locked && !error ? (
-          <View testID="player-buffering" pointerEvents="box-none" style={styles.bufferingWrap}>
-            <ActivityIndicator color={C.onPurple} size="large" />
-            <Text pointerEvents="none" style={styles.bufferingText}>
-              {t("buffering")}
-              {duration > 0 && bufferedPos - currentTime > 1 ? tf("bufferedSuffix", { v0: Math.round(bufferedPos - currentTime) }) : ""}
-            </Text>
-            {slowBuffer ? (
-              <View pointerEvents="box-none" style={styles.slowRow}>
-                <Text pointerEvents="none" style={styles.slowText}>{t("slowBufferHint")}</Text>
-                <Pressable style={styles.slowBtn} onPress={() => setSheet("sources")}>
-                  <Text style={styles.slowBtnText}>{t("switchResource")}</Text>
-                </Pressable>
-              </View>
-            ) : null}
           </View>
         ) : null}
 
@@ -1482,6 +1916,7 @@ export function PlayerPage({
                 busyAction={failureBusy}
                 layout="row"
                 onAction={(action) => {
+                  if (orientPendingNow()) return; // S13 pending 期失败层动作禁用
                   const label = action === "retry" ? "重试点击" : action === "switch" ? "切换最快源点击" : "返回点击";
                   logFeedback(`操作 播放失败 ${label}: ${item.title} 第${selectedEpisode}集 origin=player-failed`);
                   if (action === "back") { onClose(); return; }
@@ -1508,10 +1943,10 @@ export function PlayerPage({
 
 
         {/* 顶栏：返回 + 标题 + 音量/画中画；失败页 A 只留返回+标题
-            （控件隐藏、顶栏透明、返回永不禁用） */}
+            （控件隐藏、顶栏透明；S13 旋转 pending 期返回禁用） */}
         {showUi || error ? (
           <View style={[styles.topbar, landscape ? styles.topbarLandscape : null, error ? styles.topbarError : null]} pointerEvents="box-none">
-            <Pressable style={styles.topBtn} onPress={handleBackPress} accessibilityRole="button" accessibilityLabel={t("back")}>
+            <Pressable style={styles.topBtn} onPress={handleBackPress} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityRole="button" accessibilityLabel={t("back")}>
               <Feather name="arrow-left" size={22} color={C.textOnMedia} />
             </Pressable>
             <Text style={styles.topTitle} numberOfLines={1}>
@@ -1522,7 +1957,9 @@ export function PlayerPage({
             <Pressable
               style={styles.topIconBtn}
               accessibilityLabel={t("volumeLabel")}
+              disabled={orientPending} accessibilityState={{ disabled: orientPending }}
               onPress={() => {
+                if (orientPendingNow()) return;
                 const next = !muted;
                 setMuted(next);
                 try {
@@ -1542,7 +1979,9 @@ export function PlayerPage({
             <Pressable
               style={styles.topIconBtn}
               accessibilityLabel={t("pip")}
+              disabled={orientPending} accessibilityState={{ disabled: orientPending }}
               onPress={() => {
+                if (orientPendingNow()) return;
                 if (!pipSupported) {
                   showToast(t("pipUnsupported"));
                   return;
@@ -1563,65 +2002,80 @@ export function PlayerPage({
 
         {/* 锁屏按钮（右边缘） */}
         {controlsVisible && !locked && !error ? (
-          <Pressable style={styles.lockBtn} onPress={lockPlayer} accessibilityLabel={t("lockBtn")}>
+          <Pressable style={[styles.lockBtn, { right: geo.lockPlacement.right, top: geo.lockPlacement.top as any }]} hitSlop={{ top: 2, bottom: 2, left: 2, right: 2 }} onPress={lockPlayer} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityLabel={t("lockBtn")}>
             <Feather name="lock" size={17} color={C.textOnMedia} />
           </Pressable>
         ) : null}
         {locked && !error ? (
-          <View pointerEvents="none" style={styles.lockedBadge}>
+          <View pointerEvents="none" style={[styles.lockedBadge, { right: geo.lockPlacement.right, top: geo.lockPlacement.top as any }]}>
             <Feather name="lock" size={17} color={C.textOnMedia} />
           </View>
         ) : null}
 
         {/* 底部：进度条 + 控制行（失败页 A 全隐藏） */}
         {controlsVisible && !locked && !error ? (
-          <View testID="player-bottom-bar" style={styles.bottom} pointerEvents="box-none" onLayout={(e) => setBottomBarHeight(e.nativeEvent.layout.height)}>
+          <View testID="player-bottom-bar" style={[styles.bottom, { paddingTop: barMetrics.progressHitPadTop }]} pointerEvents="box-none" onLayout={(e) => setBottomBarHeight(e.nativeEvent.layout.height - barMetrics.progressHitPadTop)}>
+            {/* 容器顶部 12 透明垫层（点播）容纳进度
+                触摸顶带，背景下移至绝对层保视觉栏高 totalH 不变；
+                onLayout 实测扣垫层再入 geo，禁布局高直当 barH。 */}
+            <View pointerEvents="none" style={[styles.bottomBg, { top: barMetrics.progressHitPadTop }]} />
             {!isLive && !error ? (
-              <View style={[styles.progressRow, landscape ? styles.progressRowLandscape : null]}>
-                <Text style={styles.timeText}>{formatPlayerTime(scrubbing ? scrubTime : currentTime)}</Text>
-                <View
+              <View style={styles.progressRow} pointerEvents="box-none">
+                <Text style={styles.timeText} pointerEvents="none" maxFontSizeMultiplier={1.3}>{formatPlayerTime(scrubbing ? scrubTime : currentTime)}</Text>
+                {/* hitSlop 只对 Pressable 的 Pressability 生效，普通
+                    View 上不扩张触摸区；Pressability 又覆盖 responder
+                    handlers，故 PanResponder seek 经 onPressIn/Move/Out
+                    桥接，pressRetentionOffset 放大防拖动漂移提前结束。
+                    M1：Pressable 不转发 minPressDuration/delayPressOut
+                    （RN 0.88 config 无此二字段），onPressOut 默认延迟
+                    130ms；onPress 在 responder release 同步触发，
+                    借它抬手即清 scrubbing，延迟的 onPressOut 随后
+                    幂等再清（deactivate/terminate 路径靠它）。 */}
+                <Pressable
                   style={styles.track}
+                  hitSlop={{ top: barMetrics.progressHitSlop, bottom: barMetrics.progressHitSlop }}
+                  pressRetentionOffset={{ top: 999, bottom: 999, left: 999, right: 999 }}
                   accessibilityLabel={t("playbackProgress")}
+                  accessibilityState={{ disabled: orientPending }}
                   onLayout={(e) => setTrackWidth(e.nativeEvent.layout.width)}
-                  {...trackResponder.panHandlers}
+                  onPressIn={(e) => trackResponder.panHandlers.onResponderGrant(e)}
+                  onPressMove={(e) => trackResponder.panHandlers.onResponderMove(e)}
+                  onPressOut={(e) => trackResponder.panHandlers.onResponderRelease(e)}
+                  onPress={() => clearScrubbing()}
                 >
-                  <View style={[styles.trackBuffered, { width: `${bufferedFrac * 100}%` }]} />
-                  <View style={[styles.trackPlayed, { width: `${progress}%` }]} />
-                  <View style={[styles.trackThumb, { left: `${progress}%` }]} />
-                </View>
-                <Text style={styles.timeText}>{formatPlayerTime(duration)}</Text>
+                  <View style={[styles.trackBuffered, { width: `${bufferedFrac * 100}%` }]} pointerEvents="none" />
+                  <View style={[styles.trackPlayed, { width: `${progress}%` }]} pointerEvents="none" />
+                  <View style={[styles.trackThumb, { left: `${progress}%` }]} pointerEvents="none" />
+                </Pressable>
+                <Text style={styles.timeText} pointerEvents="none" maxFontSizeMultiplier={1.3}>{formatPlayerTime(duration)}</Text>
               </View>
             ) : null}
             <View style={styles.controls} pointerEvents="box-none">
-              {!error ? (
-              <Pressable style={styles.ctlBtn} onPress={() => togglePlay()} accessibilityLabel={isPlaying ? t("pause") : t("play")}>
-                <Feather name={isPlaying ? "pause" : "play"} size={21} color={C.textOnMedia} />
-              </Pressable>
-              ) : null}
               {isDrama && !error ? (
-                <Pressable style={styles.ctlBtn} onPress={playPrevEpisode} accessibilityLabel={t("prevEp")} disabled={selectedEpisode <= 1}>
+                <Pressable style={styles.ctlBtn} hitSlop={{ top: 4, bottom: 4 }} onPress={playPrevEpisode} accessibilityLabel={t("prevEp")} disabled={orientPending || selectedEpisode <= 1} accessibilityState={{ disabled: orientPending || selectedEpisode <= 1 }}>
                   <Feather name="skip-back" size={20} color={C.textOnMedia} style={selectedEpisode <= 1 ? styles.ctlDisabled : null} />
                 </Pressable>
               ) : null}
               {isDrama && !error ? (
-                <Pressable style={styles.ctlBtn} onPress={() => playNextEpisode()} accessibilityLabel={t("nextEp")} disabled={selectedEpisode >= (item.episodes || 1)}>
+                <Pressable style={styles.ctlBtn} hitSlop={{ top: 4, bottom: 4 }} onPress={() => playNextEpisode()} accessibilityLabel={t("nextEp")} disabled={orientPending || selectedEpisode >= (item.episodes || 1)} accessibilityState={{ disabled: orientPending || selectedEpisode >= (item.episodes || 1) }}>
                   <Feather name="skip-forward" size={20} color={C.textOnMedia} style={selectedEpisode >= (item.episodes || 1) ? styles.ctlDisabled : null} />
                 </Pressable>
               ) : null}
-              <View style={styles.ctlSpacer} />
+              <View style={styles.ctlSpacer} pointerEvents="none" />
               {!error ? (<>
-              <Pressable style={styles.ctlTextBtn} onPress={() => setSheet("subtitles")} accessibilityLabel={t("subtitleLabel")}><Text style={styles.ctlTextSmall}>{t("subtitleLabel")}</Text></Pressable>
-              <Pressable style={styles.ctlTextBtn} onPress={() => setSheet("quality")} accessibilityLabel={t("quality")}>
+              <Pressable style={styles.ctlTextBtn} hitSlop={{ top: 4, bottom: 4 }} onPress={() => openSheet("subtitles")} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityLabel={t("subtitleLabel")}><Text style={styles.ctlTextSmall}>{t("subtitleLabel")}</Text></Pressable>
+              <Pressable style={styles.ctlTextBtn} hitSlop={{ top: 4, bottom: 4 }} onPress={() => openSheet("quality")} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityLabel={t("quality")}>
                 <Text style={styles.ctlTextSmall}>{effectiveQuality === "AUTO" ? t("qualityAuto") : effectiveQuality}</Text>
               </Pressable>
-              <Pressable style={styles.ctlTextBtn} onPress={() => setSheet("speed")} accessibilityLabel={t("speed")}>
+              <Pressable style={styles.ctlTextBtn} hitSlop={{ top: 4, bottom: 4 }} onPress={() => openSheet("speed")} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityLabel={t("speed")}>
                 <Text style={styles.ctlTextSmall}>{formatSpeedLabel(prefs.speed)}</Text>
               </Pressable>
               </>) : null}
               {isDrama && !error ? (
                 <Pressable
-                  style={styles.ctlBtn}
+                  style={styles.ctlBtn} hitSlop={{ top: 4, bottom: 4 }}
                   onPress={() => {
+                    if (orientPendingNow()) return;
                     // 打开选集抽屉时定位到当前集所在页（对齐参考版 scrollIntoView 当前集）
                     const total = item.episodes || 1;
                     const idx = episodeDesc ? total - selectedEpisode : selectedEpisode - 1;
@@ -1629,28 +2083,30 @@ export function PlayerPage({
                     setEpisodeDrawerNotice(false);
                     setSheet("episodes");
                   }}
+                  disabled={orientPending} accessibilityState={{ disabled: orientPending }}
                   accessibilityLabel={t("episodes")}
                 >
                   <Feather name="list" size={20} color={C.textOnMedia} />
                 </Pressable>
               ) : null}
               {!isLive ? (
-                <Pressable style={styles.ctlBtn} onPress={() => setSheet("sources")} accessibilityLabel={t("sourcesBtn")}>
+                <Pressable style={styles.ctlBtn} hitSlop={{ top: 4, bottom: 4 }} onPress={() => openSheet("sources")} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityLabel={t("sourcesBtn")}>
                   <Feather name="repeat" size={20} color={C.textOnMedia} />
                 </Pressable>
               ) : null}
               {landscape && !error ? (
                 <Pressable
-                  style={styles.ctlTextBtn}
+                  style={styles.ctlTextBtn} hitSlop={{ top: 4, bottom: 4 }}
                   accessibilityLabel={`${t("aspectFit")}/${t("aspectFill")}: ${prefs.aspect === "fill" ? t("aspectFill") : t("aspectFit")}`}
-                  accessibilityState={{ selected: prefs.aspect === "fill" }}
-                  onPress={() => setAspect?.(prefs.aspect === "fill" ? "fit" : "fill")}
+                  disabled={orientPending}
+                  accessibilityState={{ selected: prefs.aspect === "fill", disabled: orientPending }}
+                  onPress={() => { if (!orientPendingNow()) setAspect?.(prefs.aspect === "fill" ? "fit" : "fill"); }}
                 >
                   <Text style={styles.ctlTextSmall}>{prefs.aspect === "fill" ? t("aspectFill") : t("aspectFit")}</Text>
                 </Pressable>
               ) : null}
               <Pressable
-                style={styles.ctlBtnWide}
+                style={styles.ctlBtnWide} hitSlop={{ top: 4, bottom: 4 }}
                 accessibilityLabel={desiredLandscape ? t("exitFullscreen") : t("fullscreen")}
                 accessibilityState={{ selected: desiredLandscape }}
                 onPress={toggleLandscape}
@@ -1659,6 +2115,33 @@ export function PlayerPage({
               </Pressable>
             </View>
           </View>
+        ) : null}
+
+        {/* 外挂字幕覆盖层（Lu 2026-12-26 定版撤销 strip）：横竖屏
+            一致视频区内底部叠加，absolute 不占流、内容不下移；
+            bottom 由 geo 派生（控件显 barH+6 永不入底栏区，控件
+            隐竖 12/横 12+insets.bottom），渲染序在底栏与中心钮之后
+            （不被盖）；左右避安全区。无 cue 不渲染零占位；失败态
+            不显字幕，失败页保持干净；锁屏照显（控件隐口径）。 */}
+        {activeCue && !error ? (
+          <Animated.View
+            testID="player-subtitle-overlay"
+            pointerEvents="none"
+            style={[
+              styles.subtitleWrap,
+              {
+                left: geo.subtitleLeft,
+                right: geo.subtitleRight,
+                bottom: subtitleBottomAnim,
+              },
+            ]}
+          >
+            {/* L新4 不双缩放：字号/行高由 geo 派生（正常 15/20、
+                紧凑 12/16），只靠 maxFontSizeMultiplier 封顶系统
+                fontScale 缩放一次（旧写法 fontSize 先按 fontScale
+                放大、multiplier 再放大一遍） */}
+            <Text style={[styles.subtitleText, { maxWidth: geo.subtitleMaxWidth, fontSize: geo.subtitleFontSize, lineHeight: geo.subtitleLineHeight }]} maxFontSizeMultiplier={1.3}>{activeCue.text}</Text>
+          </Animated.View>
         ) : null}
       </View>
 
@@ -1676,26 +2159,23 @@ export function PlayerPage({
         <Text style={styles.contentTitle} numberOfLines={2}>
           {item.title}
         </Text>
-        <Text style={styles.contentMeta}>
-          {[item.year, ...((item.genre || []) as string[]), item.area, item.currentUpdate].filter(Boolean).join(" · ")}
-        </Text>
+        <Text testID="player-meta" style={styles.contentMeta}>{buildPlayerMeta(item)}</Text>
         {!isLive && enabledCount >= 1 ? (
           <View style={styles.sourceCard}>
-            <Feather name="grid" size={17} color={C.purpleBright} />
-            <View style={styles.sourceMain}>
-              <Text style={styles.sourceName} numberOfLines={1}>
-                {item.cmsSourceName || videoSources.find((s) => s.api === item.cmsSourceApi)?.name || t("localRecord")}
-              </Text>
-              <Text style={styles.sourceSub}>
-                {item.episodes || 1} {t("epSuffix")}
-              </Text>
+            <View style={styles.sourceCardTop}>
+              <Feather name="grid" size={17} color={C.purpleBright} />
+              <View style={styles.sourceMain}>
+                <Text style={styles.sourceName} numberOfLines={1}>
+                  {item.cmsSourceName || videoSources.find((src) => normalizeUrlKey(src.api) === normalizeUrlKey(item.cmsSourceApi || ""))?.name || t("localRecord")}
+                </Text>
+              </View>
+              {enabledCount > 1 ? (
+                <Pressable style={styles.sourceSwitch} onPress={() => openSheet("sources")} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityRole="button" accessibilityLabel={t("switchResource")}>
+                  <GradientFill />
+                  <Feather name="repeat" size={14} color={C.onPurple} /><Text style={styles.sourceSwitchText} maxFontSizeMultiplier={1.3}>{t("switchResource")}</Text>
+                </Pressable>
+              ) : null}
             </View>
-            {enabledCount > 1 ? (
-              <Pressable style={styles.sourceSwitch} onPress={() => setSheet("sources")}>
-                <GradientFill />
-                <Feather name="repeat" size={14} color={C.onPurple} /><Text style={styles.sourceSwitchText}>{t("switchResource")}</Text>
-              </Pressable>
-            ) : null}
           </View>
         ) : null}
         {description.length > 0 ? (
@@ -1713,7 +2193,9 @@ export function PlayerPage({
             <View style={styles.episodesHead}>
               <Text style={styles.sectionTitle}>{tf("episodesTotal", { v0: item.episodes || 1 })}</Text>
               <Pressable
+                disabled={orientPending} accessibilityState={{ disabled: orientPending }}
                 onPress={() => {
+                  if (orientPendingNow()) return;
                   setEpisodeDesc(!episodeDesc);
                   setEpisodePage(0);
                 }}
@@ -1738,6 +2220,7 @@ export function PlayerPage({
                     item={it}
                     fluid
                     onPress={() => {
+                      if (orientPendingNow()) return;
                       onClose();
                       onOpenRelated(it);
                     }}
@@ -1764,6 +2247,7 @@ export function PlayerPage({
           onRetest={() => item.title && probe(item.title, true)}
           onPick={(src) => {
             setSheet(null);
+            if (stateRef.current.userPaused) pendingPausedRef.current = { fromKey: attemptKeyRef.current, appliedKey: "" };
             onSwitchSource(src, currentTimeRef.current);
           }}
           t={t}
@@ -1817,7 +2301,7 @@ export function PlayerPage({
         {prefs.subtitleUrl ? <Text style={styles.sheetNote}>{t("subtitleRecentUrl")}: {prefs.subtitleUrl}</Text> : <Text style={styles.sheetNote}>{t("subtitleNoUrl")}</Text>}
       </Sheet>
       <Sheet visible={sheet === "episodes"} title={t("episodes")} closeLabel={t("close")} onClose={() => { setEpisodeDrawerNotice(false); setSheet(null); }}>
-        {episodeDrawerNotice ? (
+        {sheet === "episodes" && episodeDrawerNotice ? (
           <Text style={styles.sheetNote} accessibilityLiveRegion="polite">{t("noPlayUrl")}</Text>
         ) : null}
         {episodeGrid((n) => {
@@ -1828,6 +2312,7 @@ export function PlayerPage({
         }, selectedEpisode)}
       </Sheet>
     </View>
+    </>
   );
 }
 
@@ -1838,18 +2323,15 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   videoZone: { width: "100%", aspectRatio: playerLayout.videoAspect, backgroundColor: C.playerBg, position: "relative" },
   // 横屏沉浸：视频区撑满整屏（去掉 16/9 定高），下方内容区隐藏
   videoZoneLandscape: { flex: 1, aspectRatio: undefined },
-  belowHidden: { display: "none" },
   video: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
   brightnessMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
-  subtitleWrap: { position: "absolute", left: 16, right: 16, bottom: 64, alignItems: "center" },
+  subtitleWrap: { position: "absolute", left: 16, right: 16, alignItems: "center" },
   subtitleText: {
     color: C.textOnMedia,
-    fontSize: 15,
-    lineHeight: 21,
     textAlign: "center",
     backgroundColor: "rgba(0,0,0,0.55)",
     paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingVertical: 2,
     borderRadius: 6,
     overflow: "hidden",
   },
@@ -1865,6 +2347,9 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     alignItems: "center",
     justifyContent: "center",
   },
+  centerMainWrap: { width: 76, height: 76, alignItems: "center", justifyContent: "center" },
+  // 76 wrap 内居中 72 外圈（主钮 64），不溢出不压 ±10
+  centerSpinner: { position: "absolute", top: 2, left: 2, width: 72, height: 72 },
   centerMainBtn: {
     width: 64,
     height: 64,
@@ -1876,10 +2361,15 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   centerSideText: { color: C.textOnMedia, fontSize: 11, lineHeight: 13 },
   nextBigBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 28, paddingVertical: 14, minHeight: 52, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 6 },
   nextBigText: { color: C.onPurple, fontSize: 15, fontWeight: "700" },
-  hudWrap: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
-  hudPill: { backgroundColor: "rgba(0,0,0,0.65)", borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
+  // S14 状态给控件让位：偏移全由使用处内联 hudPaddingBottom/
+  // hudPaddingTop 按区高封顶（目标上移 66，竖屏矮区减小、负值
+  // 下移避顶栏，横屏仍上移 66），基样式不带死值偏移。容器只
+  // 管纵向居中+偏移，pill 靠 alignSelf 横向居中（全宽/半宽同）
+  hudWrap: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, justifyContent: "center" },
+  hudPill: { alignSelf: "center", backgroundColor: "rgba(0,0,0,0.65)", borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
   hudText: { color: C.textOnMedia, fontSize: 14 },
-  seekInd: { position: "absolute", top: 0, bottom: 0, width: "50%", alignItems: "center", justifyContent: "center" },
+  // S14 同 hudWrap 偏移避让：不居中压 ±10 钮（56，顶缘屏心-28）
+  seekInd: { position: "absolute", top: 0, bottom: 0, width: "50%", justifyContent: "center" },
   seekBack: { left: 0 },
   seekFwd: { right: 0 },
   pausedBtn: {
@@ -1891,12 +2381,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     justifyContent: "center",
   },
   pausedBtnText: { color: C.textOnMedia, fontSize: 26 },
-  bufferingWrap: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", gap: 10 },
-  bufferingText: { color: C.textOnMedia, fontSize: 13 },
-  slowRow: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 4 },
-  slowText: { color: C.textOnMedia2, fontSize: 13 },
-  slowBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 14, paddingVertical: 8 },
-  slowBtnText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
+  announceHidden: { position: "absolute", width: 1, height: 1, opacity: 0 },
   errorMask: {
     position: "absolute",
     top: 0,
@@ -1966,32 +2451,41 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     justifyContent: "center",
   },
   lockBtnText: { fontSize: 15 },
-  bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.35)", paddingLeft: (compactControls ? 6 : 10) + leftInset, paddingRight: (compactControls ? 6 : 10) + rightInset, paddingBottom: bottomPadding },
-  progressRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 0 },
-  timeText: { color: C.textOnMedia, fontSize: 13, minWidth: 40, textAlign: "center" },
-  track: { flex: 1, height: 36, justifyContent: "center" },
+  // 容器透明底+顶部垫层（paddingTop 渲染处取
+  // metrics.progressHitPadTop），栏底色移 bottomBg 绝对层
+  // （top=垫层）保视觉栏高；直播垫层 0 背景层贴顶同旧视觉。
+  bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "transparent", paddingLeft: (compactControls ? 6 : 10) + leftInset, paddingRight: (compactControls ? 6 : 10) + rightInset, paddingBottom: bottomPadding },
+  bottomBg: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.35)" },
+  // track 视觉高 20 横竖一致（metrics.progressH）；
+  // progressRow 高 44+上下负 margin -12（流高仍
+  // 20），track hitSlop 12/12 扩张区落在行界内触摸高 44。
+  // timeText 行高定版 15 + maxFontSizeMultiplier 1.3 封顶（渲染处），
+  // 15*1.3=19.5<=20，fs1.3 时间字不撑高行。
+  progressRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 0, height: 44, marginTop: -12, marginBottom: -12 },
+  timeText: { color: C.textOnMedia, fontSize: 13, lineHeight: 15, minWidth: 40, textAlign: "center" },
+  track: { flex: 1, height: 20, justifyContent: "center" },
   trackBuffered: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.45)" },
   trackPlayed: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: C.purple },
   trackThumb: { position: "absolute", width: 14, height: 14, borderRadius: 7, backgroundColor: C.textOnMedia, marginLeft: -7 },
   controls: { flexDirection: "row", alignItems: "center" },
-  ctlBtn: { width: compactControls ? 36 : 38, height: 44, alignItems: "center", justifyContent: "center" },
-  ctlBtnWide: { width: compactControls ? 40 : 44, height: 44, alignItems: "center", justifyContent: "center" },
+  // controlsH 36 为视觉/布局高；每钮 hitSlop 上下各 4 补触摸高 44。
+  ctlBtn: { width: compactControls ? 36 : 38, height: 36, alignItems: "center", justifyContent: "center" },
+  ctlBtnWide: { width: compactControls ? 40 : 44, height: 36, alignItems: "center", justifyContent: "center" },
   transitionMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.45)", alignItems: "center", justifyContent: "center" },
   pipIcon: { width: 22, height: 16, borderWidth: 2, borderColor: C.textOnMedia, borderRadius: 3, justifyContent: "flex-end", alignItems: "flex-end", padding: 1 },
   pipIconInner: { width: 8, height: 6, backgroundColor: C.textOnMedia, borderRadius: 1 },
-  progressRowLandscape: { paddingVertical: 0 },
   ctlText: { color: C.textOnMedia, fontSize: 17 },
   ctlDisabled: { opacity: 0.35 },
   ctlSpacer: { flex: 1 },
-  ctlTextBtn: { minWidth: compactControls ? 36 : 44, height: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: compactControls ? 1 : 4 },
+  ctlTextBtn: { minWidth: compactControls ? 36 : 44, height: 36, alignItems: "center", justifyContent: "center", paddingHorizontal: compactControls ? 1 : 4 },
   ctlTextSmall: { color: C.textOnMedia, fontSize: compactControls ? 12 : 13, fontWeight: "600" },
   content: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 32 },
   contentTitle: { color: C.text, fontSize: 17, fontWeight: "700" },
-  contentMeta: { color: C.muted, fontSize: 13, marginTop: 5 },
+  contentMeta: { color: C.muted, fontSize: 13, marginTop: 5, minHeight: 18 },
 
   sourceCard: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexDirection: "column",
+    alignItems: "stretch",
     backgroundColor: C.surface,
     borderRadius: 14,
     paddingHorizontal: 12,
@@ -1999,10 +2493,10 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     marginTop: 14,
     gap: 10,
   },
-  sourceIcon: { color: C.purpleBright, fontSize: 17 },
+  sourceCardTop: { flexDirection: "row", alignItems: "center", gap: 10 },
   sourceMain: { flex: 1 },
   sourceName: { color: C.text, fontSize: 14, fontWeight: "600" },
-  sourceSub: { color: C.muted, fontSize: 13, marginTop: 2 },
+  sourceSub: { color: C.muted, fontSize: 13, marginTop: 2, minHeight: 18 },
   sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 12, paddingVertical: 8, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   sourceSwitchText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   synopsis: { marginTop: 14 },
@@ -2010,7 +2504,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   synopsisToggle: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center" },
   synopsisToggleText: { color: C.purpleBright, fontSize: 13 },
   section: { marginTop: 18 },
-  sectionTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
+  sectionTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10, minHeight: 18 },
   episodesHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   epOrderBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 44, justifyContent: "center" },
   epOrderText: { color: C.purpleBright, fontSize: 13 },

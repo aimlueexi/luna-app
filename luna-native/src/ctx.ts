@@ -14,6 +14,7 @@ export type AppCtx = {
   // 存储水合是否完成；false（品牌门 3 秒兜底放行后）时各页不得下
   // 无数据/计数为零等假结论。未传视为已水合（组件夹具/独立渲染）。
   ready?: boolean;
+  hydrated?: boolean;
   lang: LangCode;
   t: (key: string) => string;
   tf: (key: string, vars: Record<string, any>) => string;

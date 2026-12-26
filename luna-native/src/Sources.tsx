@@ -179,7 +179,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, videoSources, setVideoSources, showToast } = ctx;
   // 水合未完成（品牌门兜底放行）时源清单未知：显加载态，不下无源结论
-  const hydrated = ctx.ready !== false;
+  const hydrated = (ctx.hydrated ?? ctx.ready) !== false;
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<VideoSource | null>(null);
   const [showAdd, setShowAdd] = useState(false);
@@ -822,7 +822,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, liveSources, setLiveSources, liveChannels, setLiveChannels, liveFavorites, setLiveFavorites, liveRecent, playLiveChannel, playLiveSource, showToast } = ctx;
   // 水合未完成时直播源清单未知：显加载态，不下无源结论
-  const hydrated = ctx.ready !== false;
+  const hydrated = (ctx.hydrated ?? ctx.ready) !== false;
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<LiveSource | null>(null);
   const [channelState, setChannelState] = useState<Record<string, "loading" | "ok" | "fail">>({});
@@ -1225,7 +1225,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, videoSources, setVideoSources, liveSources, setLiveSources, tvboxSubs, setTvboxSubs, showToast } = ctx;
   // 水合未完成时订阅清单未知：显加载态，不下无订阅结论
-  const hydrated = ctx.ready !== false;
+  const hydrated = (ctx.hydrated ?? ctx.ready) !== false;
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [url, setUrl] = useState("");

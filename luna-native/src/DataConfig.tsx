@@ -9,8 +9,6 @@ import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
 import * as Clipboard from "expo-clipboard";
 import {
-  DEFAULT_DOUBAN_MOVIE_TAGS,
-  DEFAULT_DOUBAN_TV_TAGS,
   canBeDefaultSource,
   ensureDefaultSource,
   extractTvboxSources,
@@ -449,8 +447,10 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, showToast, watchHistory, myWatchlist, searchHistory, requireUnlock } = ctx;
-  // 兜底期存量未知：导入/导出/清除/恢复出厂禁用，防覆盖或误删未水合数据
-  const hydrated = ctx.ready !== false;
+  // 兜底期/partial（任一键失败）存量未知：导入/导出/清除/恢复出厂
+  // 全禁用，防覆盖或误删未水合数据（M新2：ctx.ready 在 partial 时
+  // 为 true，须以 ctx.hydrated（phase===ready）为准，同 Profile）
+  const hydrated = (ctx.hydrated ?? ctx.ready) !== false;
   const [showImport, setShowImport] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [paste, setPaste] = useState("");

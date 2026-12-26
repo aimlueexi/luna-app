@@ -97,7 +97,7 @@ afterEach(async () => {
   await act(async () => { cleanup(); });
 });
 
-const renderPlayer = () =>
+const renderPlayer = (videoSources: any[] = []) =>
   render(
     <PlayerPage
       item={{ id: "cms-601", title: "播放测试剧", poster: "", episodes: 3, episodeUrls: ["https://a.com/1.m3u8", "https://a.com/2.m3u8", "https://a.com/3.m3u8"] } as any}
@@ -108,7 +108,7 @@ const renderPlayer = () =>
       tf={(k, v) => trf("zh-CN" as any, k, v)}
       prefs={{ autoPlay: false, loopSingle: false, quality: "1080P", speed: 1, subtitles: true, subtitleUrl: "" }}
       setQuality={() => {}} setSpeed={() => {}}
-      videoSources={[]} adultFilter hideAdultSource={false}
+      videoSources={videoSources} adultFilter hideAdultSource={false}
       probes={{}} probe={() => {}}
       resumePosition={0} related={[]}
       onClose={() => {}} onSwitchSource={() => {}}
@@ -124,15 +124,20 @@ describe("问题3：播放时触摸不被视频面/缓冲层吞掉", () => {
     expect(u.getByTestId("player-video-view").props.pointerEvents).toBe("none");
   });
 
-  it("3.2 缓冲层 pointerEvents=box-none，慢缓冲换源按钮仍可点", async () => {
+  it("3.2 删慢态（Lu 定版取代方案C）：无慢态渲染/缓冲层吞触摸，源卡换源按钮仍可点", async () => {
     const setSlow = (require("../src/Player") as any).__setSlowBufferMsForTest;
-    expect(typeof setSlow).toBe("function"); // QA 约定：阈值可注入，免真实等 8 秒
+    expect(typeof setSlow).toBe("function");
     setSlow(10);
-    const u = await renderPlayer();
+    const u = await renderPlayer([src(0), src(1)]);
     await emit("statusChange", { status: "loading" });
-    await waitFor(() => u.getByText("正在缓冲…"));
-    expect(u.getByTestId("player-buffering").props.pointerEvents).toBe("box-none");
-    await waitFor(() => u.getByText("切换资源"));
+    // Lu 定版删慢态提示条：慢因只进隐藏播报（带句号），不上屏；
+    // 等价守护：无可见慢因/慢态行/缓冲层，切换钮恒在可点
+    await waitFor(() => u.getByText("网络较慢，可尝试换源。"));
+    expect(u.queryByText("网络较慢，可尝试换源")).toBeNull();
+    expect(u.queryByTestId("slow-status-row")).toBeNull();
+    expect(u.queryByTestId("player-buffering")).toBeNull();
+    expect(u.queryByText("正在缓冲…")).toBeNull();
+    u.getByText("切换资源");
     await fireEvent.press(u.getByText("切换资源"));
     await waitFor(() => u.getByText("资源与测速"));
   });
@@ -215,17 +220,19 @@ describe("问题4：豆瓣点按并发/loading/放宽匹配/回落复用", () =>
     expect(u.queryByTestId("douban-open-loading")).toBeNull();
   });
 
-  it("4.4 边界：无启用源时点豆瓣卡直接落搜索页，不卡 loading", async () => {
+  it("4.4 边界：无启用源（all-disabled）首页五态空态+去启用，不卡 loading/无豆瓣卡可点", async () => {
     await setSources([src(0, { enabled: false })]);
     fetchRule = (u) => {
       if (u.includes("search_subjects")) return doubanSubjects("豆瓣热片一");
       return jsonRes({ list: [], class: [], subjects: [] });
     };
     const u = await render(<App />);
-    await waitFor(() => u.getByText("豆瓣热片一"), { timeout: 6000 });
-    await fireEvent.press(u.getByLabelText("豆瓣热片一"));
-    await waitFor(() => u.getByDisplayValue("豆瓣热片一"), { timeout: 3000 });
+    // 新口径A5：全停用下真空态结论，豆瓣区不渲染（旧口径点卡落搜索已不可达）
+    await waitFor(() => u.getByText("源已全部停用"), { timeout: 6000 });
+    u.getByText("去启用");
+    expect(u.queryByText("豆瓣热片一")).toBeNull();
     expect(u.queryByTestId("douban-open-loading")).toBeNull();
+    expect(u.queryByText("加载中…")).toBeNull();
   });
 
   it("4.5 异常：全部源快速失败时回落搜索且 loading 消失、不崩溃", async () => {
@@ -377,8 +384,11 @@ describe("问题5：分类表补取/重试/缓存/全失败态", () => {
     await fireEvent.press(u.getByLabelText("电影"));
     await waitFor(() => u.getByText("电影甲"), { timeout: 3000 });
     await act(async () => { u.unmount(); });
-    // 排空卸载后异步落盘，避免竞态污染下一例的 AsyncStorage 种子
-    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    // 条件等待分类表缓存落盘终态并排空卸载后微任务，避免竞态污染下一例种子
+    await waitFor(async () => {
+      expect(await AsyncStorage.getItem("luna-cms-classes")).toContain("国产剧");
+    }, { timeout: 3000 });
+    await act(async () => {});
   });
 
 });
@@ -398,8 +408,8 @@ describe("整改异常：代次守卫/分类表归属/缓存校验过期", () =>
     await waitFor(() => expect(pending.length).toBe(1), { timeout: 3000 });
     await fireEvent.press(u.getByLabelText("分类")); // 导航作废匹配
     await act(async () => { pending[0].resolve(jsonRes({ list: [vod(777, "豆瓣热片一")] })); });
-    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-    expect(u.queryByText("立即播放")).toBeNull(); // 迟到命中未开详情
+    // 条件等待：迟到命中续体已排空（act flush）后仍未开详情
+    await waitFor(() => expect(u.queryByText("立即播放")).toBeNull(), { timeout: 3000 });
     // 回首页再点，开搜索同样作废
     await fireEvent.press(u.getByLabelText("首页"));
     await waitFor(() => u.getByText("豆瓣热片一"), { timeout: 3000 });
@@ -407,8 +417,8 @@ describe("整改异常：代次守卫/分类表归属/缓存校验过期", () =>
     await waitFor(() => expect(pending.length).toBe(2), { timeout: 3000 });
     await fireEvent.press(u.getByLabelText("搜索"));
     await act(async () => { pending[1].resolve(jsonRes({ list: [vod(777, "豆瓣热片一")] })); });
-    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-    expect(u.queryByText("立即播放")).toBeNull();
+    // 条件等待：迟到命中续体已排空（act flush）后仍未开详情
+    await waitFor(() => expect(u.queryByText("立即播放")).toBeNull(), { timeout: 3000 });
   });
 
   it("M3 缓存属别源时视为无表，进分类页补取当前源分类表", async () => {

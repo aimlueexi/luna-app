@@ -297,7 +297,7 @@ const openPlayer = async () => {
   await fireEvent.press(utils.getByLabelText("横屏测试剧"));
   await waitFor(() => utils.getByText(/播放第1集/), { timeout: 6000 });
   await fireEvent.press(utils.getByText(/播放第1集/));
-  await waitFor(() => utils.getAllByLabelText("暂停")[1], { timeout: 6000 });
+  await waitFor(() => utils.getByLabelText("暂停"), { timeout: 6000 });
   await waitFor(() => utils.getByText("横屏简介标记文本"), { timeout: 6000 });
   lockAsync.mockClear();
   return utils;
@@ -512,7 +512,7 @@ describe("L02 横屏单飞串行泵：连点合并最后意图", () => {
     expect(belowHidden(utils)).toBe(false);
     expect(iconCount(utils, "maximize")).toBeGreaterThan(0);
     expect(iconCount(utils, "minimize")).toBe(0);
-    utils.getAllByLabelText("暂停")[1];
+    utils.getByLabelText("暂停");
   });
 
   it("最后意图与在途目标相同：落定后不补发，最终横屏", async () => {
@@ -532,7 +532,7 @@ describe("L02 横屏单飞串行泵：连点合并最后意图", () => {
     expect(maxInFlight()).toBe(1);
     await waitFor(() => expect(belowHidden(utils)).toBe(true), { timeout: 3000 });
     expect(iconCount(utils, "minimize")).toBeGreaterThan(0);
-    utils.getAllByLabelText("暂停")[1];
+    utils.getByLabelText("暂停");
   });
 });
 
@@ -559,13 +559,13 @@ describe("L03 退横失败回滚 landscape=true：可重试、二次返回逃生
     expect(belowHidden(utils)).toBe(true);
     expect(iconCount(utils, "minimize")).toBeGreaterThan(0);
     expect(iconCount(utils, "maximize")).toBe(0);
-    utils.getAllByLabelText("暂停")[1];
+    utils.getByLabelText("暂停");
     // 可重试：全屏钮再退横，这次成功
     await fireEvent.press(fullscreenBtn(utils));
     await waitFor(() => expect(lockCalls()).toEqual([5, 3, 3]), { timeout: 3000 });
     await waitFor(() => expect(belowHidden(utils)).toBe(false), { timeout: 3000 });
     expect(iconCount(utils, "maximize")).toBeGreaterThan(0);
-    utils.getAllByLabelText("暂停")[1];
+    utils.getByLabelText("暂停");
   });
 
   it("退横失败后二次硬件返回关闭播放器逃生，不困死", async () => {
@@ -576,7 +576,7 @@ describe("L03 退横失败回滚 landscape=true：可重试、二次返回逃生
     await waitFor(() => expect(lockCalls()).toEqual([5, 3]), { timeout: 3000 });
     await act(async () => {});
     expect(belowHidden(utils)).toBe(true);
-    utils.getAllByLabelText("暂停")[1];
+    utils.getByLabelText("暂停");
     // 二次返回 = 逃生关闭（卸载清理至多再补一发锁竖）
     expect(await pressBack()).toBe(true);
     await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull(), { timeout: 3000 });
@@ -592,7 +592,7 @@ describe("L03 退横失败回滚 landscape=true：可重试、二次返回逃生
     await act(async () => {});
     expect(belowHidden(utils)).toBe(true);
     expect(iconCount(utils, "minimize")).toBeGreaterThan(0);
-    utils.getAllByLabelText("暂停")[1];
+    utils.getByLabelText("暂停");
     await fireEvent.press(utils.getByLabelText("返回"));
     await waitFor(() => expect(utils.queryByLabelText("全屏")).toBeNull(), { timeout: 3000 });
   });
@@ -616,7 +616,7 @@ describe("L03 退横失败回滚 landscape=true：可重试、二次返回逃生
     expect(await pressBack()).toBe(true);
     await waitFor(() => expect(lockCalls()).toEqual([5, 3, 3, 5, 3]), { timeout: 3000 });
     await waitFor(() => expect(belowHidden(utils)).toBe(false), { timeout: 3000 });
-    utils.getAllByLabelText("暂停")[1];
+    utils.getByLabelText("暂停");
     fullscreenBtn(utils);
   });
 });

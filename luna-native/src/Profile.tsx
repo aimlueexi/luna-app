@@ -134,7 +134,7 @@ export function ProfileHome({ ctx, onOpenPage }: { ctx: AppCtx; onOpenPage: (p: 
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, videoSources, liveSources, myWatchlist, langSetting, networkProxy, lockHash, tvboxSubs } = ctx;
   // 水合未完成（品牌门兜底放行）时计数/状态未知：显 … 不下 0/未配置假结论
-  const hydrated = ctx.ready !== false;
+  const hydrated = (ctx.hydrated ?? ctx.ready) !== false;
   const badge = (v: string) => (hydrated ? v : "…");
   const langBadge = langSetting === "system" ? t("langFollowSystem") : langSetting === "zh-CN" ? t("langZhCN") : langSetting === "zh-TW" ? t("langZhTW") : t("langEn");
   const networkBadge = networkProxy.general ? (networkProxy.hls ? t("proxyBoth") : t("generalProxyLabel")) : networkProxy.hls ? t("proxyHlsOnly") : t("notConfigured");
@@ -206,7 +206,7 @@ export function PlaybackPage({ ctx }: { ctx: AppCtx }) {
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, autoPlay, setAutoPlay, loopSingle, setLoopSingle, subtitlesOn, setSubtitlesOn, themeMode, setThemeMode, subtitleUrl, setSubtitleUrl, recentSubtitleUrls, setRecentSubtitleUrls, showToast } = ctx;
   // 水合未完成（兜底期）偏好未知：写动作禁用，防拨动在水合完成时被存量覆盖丢失
-  const hydrated = ctx.ready !== false;
+  const hydrated = (ctx.hydrated ?? ctx.ready) !== false;
   const [draft, setDraft] = useState(subtitleUrl);
   useEffect(() => {
     setDraft(subtitleUrl);
@@ -320,7 +320,7 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
     setQosStats,
     showToast,
   } = ctx;
-  const hydrated = ctx.ready !== false;
+  const hydrated = (ctx.hydrated ?? ctx.ready) !== false;
   const [endpointDraft, setEndpointDraft] = useState(doubanEndpoint);
   const [newTag, setNewTag] = useState("");
   useEffect(() => {
@@ -402,7 +402,7 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
           {currentTags.map((tag) => (
             <View key={tag} style={styles.tagChip}>
               <Text style={styles.tagChipText} numberOfLines={1}>{tagLabel(lang, tag)}</Text>
-              <Pressable style={styles.tagDel} accessibilityLabel={tf("deleteTagAria", { v0: tag })} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => removeTag(tag)}>
+              <Pressable style={styles.tagDel} accessibilityLabel={tf("deleteTagAria", { v0: tagLabel(lang, tag) })} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => removeTag(tag)}>
                 <Feather name="x" size={14} color={C.muted} />
               </Pressable>
             </View>
@@ -460,7 +460,7 @@ export function LanguagePage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, langSetting, setLangSetting } = ctx;
-  const hydrated = ctx.ready !== false;
+  const hydrated = (ctx.hydrated ?? ctx.ready) !== false;
   const opts: { id: LangSetting; label: string }[] = [
     { id: "system", label: t("langFollowSystem") },
     { id: "zh-CN", label: t("langZhCN") },
@@ -489,7 +489,7 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, lockHash, setLockHash, showToast } = ctx;
-  const hydrated = ctx.ready !== false;
+  const hydrated = (ctx.hydrated ?? ctx.ready) !== false;
   const [showModal, setShowModal] = useState(false);
   const [mode, setMode] = useState<"set" | "change">("set");
   const [current, setCurrent] = useState("");
@@ -604,7 +604,7 @@ export function NetworkPage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, networkProxy, setNetworkProxy, lockHash, requireUnlock, showToast } = ctx;
-  const hydrated = ctx.ready !== false;
+  const hydrated = (ctx.hydrated ?? ctx.ready) !== false;
   const [generalInput, setGeneralInput] = useState(networkProxy.general);
   const [hlsInput, setHlsInput] = useState(networkProxy.hls);
   useEffect(() => {

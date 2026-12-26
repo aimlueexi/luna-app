@@ -34,8 +34,10 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, lang, watchHistory, setWatchHistory, myWatchlist, setMyWatchlist, showToast, openCmsDetail, playItemWithDetail, goHome } = ctx;
-  // 水合未完成（品牌门兜底放行）时清单未知：空态/计数不得下假结论
-  const hydrated = ctx.ready !== false;
+  // 水合未完成/partial（任一键失败，含追剧单键）时清单未知：
+  // 空态/计数不得下假结论（M新2：ctx.ready 在 partial 时为 true，
+  // 须以 ctx.hydrated 为准，同 Profile/DataPage）
+  const hydrated = (ctx.hydrated ?? ctx.ready) !== false;
   const [hubTabState, setHubTabState] = useState<HubTab>("watchlist");
   const hubTab = tabProp ?? hubTabState;
   const setHubTab = (t: HubTab) => { setHubTabState(t); onTabChange?.(t); };

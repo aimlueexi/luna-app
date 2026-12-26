@@ -231,13 +231,13 @@ describe("高：Q1-Q3", () => {
     await fireEvent.press(utils.getByLabelText("片901"));
     await waitFor(() => utils.getByText(/播放第1集/));
     await fireEvent.press(utils.getByText(/播放第1集/));
-    await waitFor(() => utils.getAllByLabelText("暂停")[1]);
+    await waitFor(() => utils.getByLabelText("暂停"));
     await fireEvent.press(utils.getByLabelText("画质"));
     await waitFor(() => utils.getByText("1080P"));
     await pressBack();
     // 抽屉关、播放器未关（暂停钮仍在）
     await waitFor(() => expect(utils.queryByText("1080P")).toBeNull());
-    utils.getAllByLabelText("暂停")[1];
+    utils.getByLabelText("暂停");
     await pressBack();
     await waitFor(() => expect(utils.queryAllByLabelText("暂停")).toHaveLength(0));
   });
@@ -267,7 +267,7 @@ describe("高：Q1-Q3", () => {
 describe("中：Q4-Q12/Q16/Q19", () => {
   it("Q4 占位入口隐藏或置灰带待实现（投屏/画中画/自动跳过/广告过滤）", async () => {
     const { utils } = await renderPlayer();
-    await waitFor(() => utils.getAllByLabelText("暂停")[1]);
+    await waitFor(() => utils.getByLabelText("暂停"));
     for (const label of ["投屏", "画中画"]) {
       const node = utils.queryByLabelText(label);
       if (node) {
@@ -311,7 +311,7 @@ describe("中：Q4-Q12/Q16/Q19", () => {
 
   it("Q5 播放器控制层有字幕入口，点开可开关", async () => {
     const { utils } = await renderPlayer();
-    await waitFor(() => utils.getAllByLabelText("暂停")[1]);
+    await waitFor(() => utils.getByLabelText("暂停"));
     const btn = utils.getByLabelText("字幕");
     await fireEvent.press(btn);
     await waitFor(() => {
@@ -372,8 +372,8 @@ describe("中：Q4-Q12/Q16/Q19", () => {
 
   it("Q8 锁屏点按有双击解锁提示", async () => {
     const { utils, showToast } = await renderPlayer();
-    await waitFor(() => utils.getByLabelText("锁屏"));
-    await fireEvent.press(utils.getByLabelText("锁屏"));
+    await waitFor(() => utils.getByLabelText("锁定"));
+    await fireEvent.press(utils.getByLabelText("锁定"));
     showToast.mockClear();
     await tapZone(utils);
     await waitFor(() => {
@@ -385,7 +385,7 @@ describe("中：Q4-Q12/Q16/Q19", () => {
 
   it("Q9 控制层显示时单击只显隐不暂停", async () => {
     const { utils } = await renderPlayer();
-    await waitFor(() => utils.getAllByLabelText("暂停")[1]);
+    await waitFor(() => utils.getByLabelText("暂停"));
     mockPlayer.pause.mockClear();
     await tapZone(utils);
     // 等过 280ms 单击判定窗（条件等待上限 900ms），期间不得 pause

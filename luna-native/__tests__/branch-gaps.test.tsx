@@ -21,6 +21,7 @@ import {
   getEpisodePage,
   hashLockPassword,
   importedVideoId,
+  isRetryableFetchError,
   isM3u8Url,
   mapDoubanSubject,
   mapImportedVideo,
@@ -314,10 +315,21 @@ describe("data 纯函数边界", () => {
     expect(hashLockPassword("")).toMatch(/^[0-9a-f]{16}$/);
   });
 
-  it("fetchJson/fetchDouban/fetchLiveChannels：HTTP 错误抛错、无 subjects 回 []、单路清单0频道不占位", async () => {
+  it("fetchJson/fetchDouban/fetchLiveChannels：HTTP 错误抛错、无 subjects 抛形状错误不重试、单路清单0频道不占位", async () => {
     (globalThis as any).fetch = jest.fn(async () => ({ ok: false, status: 503, json: async () => ({}), text: async () => "" }));
     await expect(fetchJson("https://a.com/api")).rejects.toThrow("HTTP 503");
-    (globalThis as any).fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" }));
+    // 新口径（退步4）：subjects 缺失/非数组是形状错误真故障，
+    // 抛 __lunaShapeError 且分类器判不重试（旧预期回 [] 作废）；
+    // subjects=[] 合法 0 条仍回 []，与形状错误区分
+    const doubanFetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" }));
+    (globalThis as any).fetch = doubanFetch;
+    const shapeErr: any = await fetchDouban("", "movie", "").catch((e: any) => e);
+    expect(shapeErr).toBeInstanceOf(Error);
+    expect(shapeErr.message).toContain("形状错误");
+    expect(shapeErr.__lunaShapeError).toBe(true);
+    expect(isRetryableFetchError(shapeErr)).toBe(false);
+    expect(doubanFetch).toHaveBeenCalledTimes(1);
+    (globalThis as any).fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" }));
     await expect(fetchDouban("", "movie", "")).resolves.toEqual([]);
     (globalThis as any).fetch = jest.fn(async () => ({
       ok: true, status: 200, json: async () => ({}),

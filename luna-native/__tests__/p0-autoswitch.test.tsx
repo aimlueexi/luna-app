@@ -65,9 +65,13 @@ jest.mock("expo-video", () => {
 // 三源同片（vod_id 各异，与真实多源一致）：A 默认、B 探活慢、C 探活快
 const HOSTS: Record<string, { id: number; stream: string; delay: number }> = {
   "cms-a.example.com": { id: 601, stream: "https://a.com/1.m3u8", delay: 0 },
-  // B 不用固定延迟：探活 ms 用真实时钟测，固定差距在慢 runner 上可被调度抖动翻转
-  // （#18/#22 P0-1.1 失败）。改 deferred 门控：B 的 wd 请求挂起，C 落定后才放行，
-  // B 的 ms 必然大于 C，最快源判定与机器速度无关。
+  // B 不用固定延迟：探活耗时用真实时钟测，固定差距在慢 runner 上可被调度抖动翻转
+  // （#18/#22 P0-1.1 失败）。改 deferred 门控，且门控须挂流层：选源/池排序
+  // 已改 streamMs 口径（首分片耗时优先、总 ms 兜底），旧门控挂 B 的 wd
+  // 接口请求只撑大总 ms，B/C 的 streamMs 都是即时 mock 的几毫秒竞速，
+  // C 胜 B 不再成立（P0-1.1 切到 B、P0-2.1/2.3 同理）。现挂 B 的 m3u8
+  // 流请求，settleProbes 等 B 流层已挂时长超过 C 总 ms 才放行，
+  // B 的 streamMs 必然大于 C 的 streamMs（见 settleProbes），与机器速度无关。
   "cms-b.example.com": { id: 602, stream: "https://b.com/1.m3u8", delay: 0 },
   "cms-c.example.com": { id: 603, stream: "https://c.com/1.m3u8", delay: 0 },
 };
@@ -81,21 +85,31 @@ const vod = (h: { id: number; stream: string }) => ({
   vod_play_url: [1,2,3].map((n)=>`第${n}集$${h.stream}`).join("#"),
 });
 let liveM3u = "";
-// B 源门控：每例重置，settleProbes 在 A/C 落定后放行；afterEach 兜底放行防泄漏到下一例
+// B 源流层门控：每例重置，settleProbes 在 A/C 落定且 B 流层已挂
+// 时长超过 C 总 ms 后放行；afterEach 兜底放行防泄漏到下一例。
+// bStreamStartedAt 记 B 首个 m3u8 请求到达时刻（>= 探活 streamT0），
+// 放行时刻与它的差是 B streamMs 的下界。
 let releaseB: (() => void) | null = null;
 let bGate: Promise<void> = Promise.resolve();
+let bStreamStartedAt = 0;
 const mockFetch = makeFetchMock(async (u) => {
   const host = Object.keys(HOSTS).find((h) => u.includes(h));
   if (u.endsWith(".ts")) return { ok: true, status: 206, json: async () => ({}), text: async () => "" };
   if (u.includes("a.com")) return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
-  if (/\.m3u8($|\?)/.test(u) && !u.includes("live.example.com"))
+  if (/\.m3u8($|\?)/.test(u) && !u.includes("live.example.com")) {
+    // 流层门控：只挂 B 的播放列表请求（探活 checkStreamAlive 首跳），
+    // 接口 wd 不挂——streamMs 口径下只有流层耗时决定 C 胜 B
+    if (u.includes("b.com")) {
+      if (!bStreamStartedAt) bStreamStartedAt = Date.now();
+      await bGate;
+    }
     return { ok: true, status: 200, json: async () => ({}), text: async () => "#EXTM3U\n#EXTINF:10,\nseg.ts\n" };
+  }
   if (u.includes("live.example.com"))
     return { ok: true, status: 200, json: async () => ({}), text: async () => liveM3u };
   if (host) {
     const h = HOSTS[host];
-    if (u.includes("wd=") && host === "cms-b.example.com") await bGate;
-    else if (u.includes("wd=") && h.delay) await new Promise((r) => setTimeout(r, h.delay));
+    if (u.includes("wd=") && h.delay) await new Promise((r) => setTimeout(r, h.delay));
     if (u.includes("ids=")) return { ok: true, status: 200, json: async () => ({ list: [vod(h)] }), text: async () => "" };
     return { ok: true, status: 200, json: async () => ({ list: [vod(h)], class: [{ type_id: 2, type_name: "电视剧" }], pagecount: 1 }), text: async () => "" };
   }
@@ -131,6 +145,7 @@ beforeEach(async () => {
     ]),
   );
   liveM3u = "";
+  bStreamStartedAt = 0;
   bGate = new Promise<void>((r) => { releaseB = r; });
   installFetch(mockFetch);
   mockPlayer.currentTime = 0;
@@ -212,18 +227,37 @@ const openPlayer = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("播放测试剧"));
   await waitFor(() => utils.getByText(/播放第1集/), { timeout: 15000 });
   await fireEvent.press(utils.getByText(/播放第1集/));
-  await waitFor(() => utils.getAllByLabelText("暂停")[1], { timeout: 15000 });
+  // 新口径 ±10 仅非加载态可见（rawLoading 时隐藏）：先等底栏证明
+  // 播放器已挂载，再 emit readyToPlay 出画面，±10 才上屏；旧 helper
+  // 直接等「前进10秒」会等满超时（无人 emit 出画面事件）
+  await waitFor(() => utils.getByTestId("player-bottom-bar"), { timeout: 15000 });
+  await emit("statusChange", { status: "readyToPlay" });
+  await waitFor(() => utils.getByLabelText("前进10秒"), { timeout: 15000 });
 };
 const replacedUris = () => mockPlayer.replace.mock.calls.map((c: any[]) => String(c[0]?.uri || ""));
 
 // 等三源探活全部落定再触发报错：自动切 effect 在 probes 每次变化时按「已到达的最快」切，
-// 探活未落定时切谁取决于到达顺序竞速。B 源门控挂起，先等 A/C 两行 ms 落定再放行 B，
-// B 的 ms 必然大于 C；三行齐后关抽屉并条件等待抽屉消失（sheet 非空时自动切 effect 不抢，
-// 关抽屉未落定就 emit 报错会错过切换，#22）。落定后 emit 报错同步切源+Toast。
+// 探活未落定时切谁取决于到达顺序竞速。B 源流层门控挂起，先等 A/C 两行 ms 落定
+// （树序 A、B、C，B 探活中无 ms 行，故两行依次为 A、C），再条件等待 B 流层
+// 已挂时长超过 C 的总 ms（+20ms 余量）才放行：C 的 streamMs 不超过其总 ms，
+// B 放行后的 streamMs 不小于已挂时长，故 B streamMs 必然大于 C streamMs，
+// streamMs 口径下 C 胜 B 与机器速度/调度抖动无关（通常开抽屉等待期间已挂够，
+// 条件等待立即满足，不额外拖慢）。三行齐后关抽屉并条件等待抽屉消失（sheet
+// 非空时自动切 effect 不抢，关抽屉未落定就 emit 报错会错过切换，#22）。
+// 落定后 emit 报错同步切源+Toast。
 const settleProbes = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("资源"));
   await waitFor(() => utils.getByText("资源与测速"), { timeout: 15000 });
   await waitFor(() => expect(utils.getAllByText(/\d+ms/).length).toBe(2), { timeout: 15000 });
+  const cMs = parseInt(String(utils.getAllByText(/\d+ms/)[1].props.children), 10);
+  expect(Number.isFinite(cMs)).toBe(true);
+  await waitFor(
+    () => {
+      expect(bStreamStartedAt).toBeGreaterThan(0);
+      expect(Date.now() - bStreamStartedAt).toBeGreaterThan(cMs + 20);
+    },
+    { timeout: 15000 },
+  );
   releaseBGate();
   await waitFor(() => expect(utils.getAllByText(/\d+ms/).length).toBe(3), { timeout: 15000 });
   await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
@@ -348,7 +382,7 @@ describe("P0：安卓返回键层级顺序", () => {
     await waitFor(() => utils.getByText("资源与测速"), { timeout: 15000 });
     expect(await pressBack()).toBe(true);
     await waitFor(() => expect(utils.queryByText("资源与测速")).toBeNull(), { timeout: 15000 });
-    utils.getAllByLabelText("暂停")[1];
+    utils.getByLabelText("前进10秒");
   });
 
   it("P0-3.2 详情打开时返回键关详情回列表；搜索打开时关搜索", async () => {
@@ -403,7 +437,7 @@ beforeEach(async () => {
     const utils = await renderApp();
     await waitFor(() => utils.getByText("CCTV-1 综合"), { timeout: 15000 });
     await fireEvent.press(utils.getByLabelText("CCTV-1 综合"));
-    await waitFor(() => utils.getAllByLabelText("暂停")[1], { timeout: 15000 });
+    await waitFor(() => utils.getByLabelText("暂停"), { timeout: 15000 });
     expect(replacedUris().some((u: string) => u.includes("cctv1.m3u8"))).toBe(true);
     expect(utils.queryByLabelText("选集")).toBeNull();
     await waitFor(async () => {

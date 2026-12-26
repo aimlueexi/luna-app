@@ -4,8 +4,8 @@
 import { useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
-import type { VideoSource } from "./data";
-import type { ProbeResult } from "./probe";
+import { normalizeUrlKey, type VideoSource } from "./data";
+import { isProbeFresh, type ProbeResult } from "./probe";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
 export function SourcesSheetBody({
@@ -44,7 +44,7 @@ export function SourcesSheetBody({
       </View>
       {ordered.map((s) => {
         const pr = probes[s.id];
-        const isCurrent = !!cur && s.api === cur.cmsSourceApi;
+        const isCurrent = !!cur && normalizeUrlKey(s.api) === normalizeUrlKey(cur.cmsSourceApi || "");
         return (
           <Pressable
             key={s.id}
@@ -73,7 +73,10 @@ export function SourcesSheetBody({
                 <Text style={styles.badgeText}>{t("currentPlaying")}</Text>
               </View>
             ) : null}
-            {pr && pr.status !== "probing" && typeof pr.ms === "number" ? (
+            {/* 陈旧/未来/非有限 probedAt 的 ms 不显（L2）：与选源
+                新鲜口径一致，防拿过期耗时误导手动选源；负 ms
+                （时钟回拨/数据损坏）同口径不显 */}
+            {pr && pr.status !== "probing" && typeof pr.ms === "number" && Number.isFinite(pr.ms) && pr.ms >= 0 && isProbeFresh(pr) ? (
               <Text style={[styles.ms, { color: msColor(pr.ms) }]}>{pr.ms}ms</Text>
             ) : null}
           </Pressable>

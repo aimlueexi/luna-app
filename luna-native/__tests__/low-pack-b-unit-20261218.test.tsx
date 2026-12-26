@@ -1,5 +1,6 @@
 // QA 先行（包B 横屏方向控制器）：控制器状态机/手势校准/横屏布局纯函数/i18n。
 // 覆盖 L01/L04-L07/L13-L17 + 新增「泵双失败交错 UI 与物理不一致」+ L19。
+import { waitFor } from "@testing-library/react-native";
 import { describe, expect, it, jest } from "@jest/globals";
 import { createOrientationController, isLandscapeOrientation } from "../src/orientation";
 import { scrubDeltaSeconds, verticalGestureDelta } from "../src/playerGesture";
@@ -115,9 +116,9 @@ describe("包B 审查整改 lock 挂死超时", () => {
     const c = createOrientationController(() => { const d = deferred(); gates.push(d); return d.promise; },
       { onFailure: (t) => failures.push(t) }, { timeoutMs: 20 });
     c.request(true);
-    await new Promise((r) => setTimeout(r, 60));
+    // 条件等待：lock 超时（20ms）失败回调到达终态，不固定 sleep
+    await waitFor(() => expect(failures).toEqual([true]), { timeout: 3000 });
     expect(c.getSnapshot()).toMatchObject({ landscape: false, desired: false, pending: false });
-    expect(failures).toEqual([true]);
     gates[0].resolve(); await flush();
     expect(c.getSnapshot().landscape).toBe(false); // 迟到成功失效
     c.request(true);
@@ -151,7 +152,7 @@ describe("包B L15/L16 横屏布局", () => {
   it("Toast 横屏顶部居中避安全区，竖屏底部不变", () => {
     const ins = { top: 0, left: 44, right: 34, bottom: 21 };
     const land = toastLayout(800, 360, ins);
-    expect(land.top).toBe(16);
+    expect(land.top).toBe(54); // S15 toast 锚点入几何：insets.top(0)+顶栏46+间距8，避横屏顶栏
     expect(land.bottom).toBeUndefined();
     expect(land.left).toBeGreaterThanOrEqual(44 + 24);
     expect(land.right).toBeGreaterThanOrEqual(34 + 24);

@@ -228,6 +228,8 @@ const makeStyles = (C: ThemeTokens) =>
   },
   progressTrack: { position: "absolute", left: 0, right: 0, bottom: 0, height: 3, backgroundColor: "rgba(255,255,255,0.2)" },
   progressFill: { height: 3, backgroundColor: C.purple },
-  cardTitle: { color: C.text, fontSize: 13, marginTop: 6 },
-  cardSub: { color: C.muted, fontSize: 13, marginTop: 2 },
+  // S7 行高同源：显式 lineHeight 16 与首页骨架灰条高/margin
+  // 一致（homeSkeletonBarTitle/Sub），不靠平台默认行高漂移
+  cardTitle: { color: C.text, fontSize: 13, lineHeight: 16, marginTop: 6 },
+  cardSub: { color: C.muted, fontSize: 13, lineHeight: 16, marginTop: 2 },
 });

@@ -75,8 +75,11 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, showToast } = ctx;
-  // 兜底期写动作（日志开关/草稿/清空）禁用，导出反馈保留可用
-  const hydrated = ctx.ready !== false;
+  // 兜底期/partial（任一键失败）写动作与导出/清空全禁用（M新2：
+  // ctx.ready 在 partial 时为 true，须以 ctx.hydrated（phase===ready）
+  // 为准，同 DataPage/Profile；partial 期导出会带不完整状态、清日志
+  // 会毁诊断证据）
+  const hydrated = (ctx.hydrated ?? ctx.ready) !== false;
   const [enabled, setEnabled] = useState(isFeedbackEnabled());
   const [logCount, setLogCount] = useState(getFeedbackLogs().length);
   const [description, setDescriptionState] = useState(getFeedbackDraft());
@@ -93,6 +96,7 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
   const dangerText = C.diagFail;
   const dangerBg = C.dangerBg;
   const clearDisabled = exporting || logCount === 0 || !hydrated;
+  const exportDisabled = exporting || !hydrated;
 
   useEffect(() => {
     const sync = () => {
@@ -134,7 +138,7 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
   };
 
   const exportReport = async () => {
-    if (exportingRef.current) return;
+    if (exportingRef.current || !hydrated) return;
     logFeedback("操作 帮助与反馈 导出 开始点击");
     setConfirmClear(false);
     exportingRef.current = true;
@@ -309,10 +313,10 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
       </View>
       <Text style={styles.count}>{tf("feedbackLogCount", { v0: logCount })}</Text>
       <Pressable
-        style={[styles.exportBtn, exporting ? styles.btnDisabled : null]}
+        style={[styles.exportBtn, exportDisabled ? styles.btnDisabled : null]}
         accessibilityLabel={t("feedbackExport")}
-        accessibilityState={{ disabled: exporting }}
-        disabled={exporting}
+        accessibilityState={{ disabled: exportDisabled }}
+        disabled={exportDisabled}
         onPress={() => void exportReport()}
       >
         <Feather name="share-2" size={17} color={C.onPurple} />
