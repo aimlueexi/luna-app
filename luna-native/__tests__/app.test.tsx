@@ -54,7 +54,7 @@ describe("Luna native app 首页（批次 1）", () => {
       "luna-video-sources",
       JSON.stringify([{ id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true, isDefault: true }]),
     );
-    const { getByText, getAllByText, queryByText } = await render(<App />);
+    const { getByText, getAllByText } = await render(<App />);
     await waitFor(() => getByText("最新上映"));
     await waitFor(() => getByText("测试片1"));
     getByText("测试片6");

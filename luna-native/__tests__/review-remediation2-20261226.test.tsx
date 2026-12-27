@@ -48,7 +48,7 @@ import {
   __setFirstFrameSwitchMsForTest,
   __setSlowBufferMsForTest,
 } from "../src/Player";
-import { resolveLang, tr, trf } from "../src/i18n";
+import { tr, trf } from "../src/i18n";
 import { unwrapProxyUrl } from "./mock-fetch";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
@@ -638,8 +638,6 @@ describe("N2 App自动切源池排序按streamMs+新鲜度", () => {
 
 // ================= UI M1/L7 竖屏缓冲 pill 与慢缓冲钮 =================
 describe("UI M1/L7 竖屏慢态移源卡不压底栏+切换钮高>=44（方案C）", () => {
-  const ZONE_H = (390 * 9) / 16; // 219.375
-  const BOTTOM_BAR_TOP = ZONE_H - 86; // 进度36+控件44+底垫6
   const effBtnH = (btn: any) => {
     const s = flat(btn);
     const text = subtree(btn).find((n) => typeof n.props?.children === "string");
@@ -655,38 +653,6 @@ describe("UI M1/L7 竖屏慢态移源卡不压底栏+切换钮高>=44（方案C�
       btn = btn.parent;
     }
     return btn;
-  };
-  const pillHeight = (wrap: any) => {
-    const s = flat(wrap);
-    const pad = (s.paddingVertical || 0) * 2 + (s.paddingTop || 0) + (s.paddingBottom || 0);
-    const textNode = subtree(wrap).find(
-      (n) => typeof n.props?.children === "string" && n.props.children.includes("正在缓冲"),
-    );
-    const ts = flat(textNode);
-    let h = pad + (typeof ts.lineHeight === "number" ? ts.lineHeight : (ts.fontSize || 13) * 1.3);
-    const slowBtn = findSlowBtn(wrap);
-    if (slowBtn) h += (typeof s.gap === "number" ? s.gap : 8) + effBtnH(slowBtn);
-    return h;
-  };
-  // pill 底边在视频区坐标系的位置；落在视频区下方（top>=区高
-  // 或非绝对定位流内）视为不压底栏，返回 -1
-  const pillBottom = (wrap: any): number => {
-    const s = flat(wrap);
-    if (s.position !== "absolute") return -1;
-    const ty = Array.isArray(s.transform)
-      ? s.transform.reduce((acc: number, t: any) => acc + (typeof t?.translateY === "number" ? t.translateY : 0), 0)
-      : 0;
-    if (typeof s.bottom === "number") return ZONE_H - s.bottom + ty;
-    const top =
-      typeof s.top === "number"
-        ? s.top
-        : typeof s.top === "string" && s.top.endsWith("%")
-          ? (parseFloat(s.top) / 100) * ZONE_H
-          : NaN;
-    if (!Number.isFinite(top)) return NaN;
-    const topEdge = top + (typeof s.marginTop === "number" ? s.marginTop : 0) + ty;
-    if (topEdge >= ZONE_H) return -1; // 视频区下方
-    return topEdge + pillHeight(wrap);
   };
   const renderBuffering = async (slow: boolean) => {
     useFake();

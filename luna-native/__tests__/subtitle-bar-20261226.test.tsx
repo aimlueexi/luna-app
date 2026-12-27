@@ -103,16 +103,6 @@ const ancestors = (node: any): any[] => {
   while (cur) { out.push(cur); cur = cur.parent; }
   return out;
 };
-// overlay 锚位判定（2026-12-26 收紧）：真锚位 bottom 恒 >0（竖隐
-// 12/横隐 12+insets.bottom 起，见下方纯函数基线）；根 layer（accessibilityLabel
-// "播放器"，absolute 四边 0 的全屏层）bottom=0 不是锚位，显式排除，
-// 防祖先链把根 layer 误报成 strip 态仍有区内 overlay。
-const isOverlayAnchor = (n: any): boolean => {
-  if (n?.props?.accessibilityLabel === "播放器") return false;
-  const s = flat(n?.props?.style);
-  const fullBleed = s.top === 0 && s.left === 0 && s.right === 0 && s.bottom === 0;
-  return s.position === "absolute" && typeof s.bottom === "number" && s.bottom > 0 && !fullBleed;
-};
 
 const SOURCES = [
   { id: "s1", name: "源A", api: "https://cms-a.example.com/api", enabled: true, isDefault: true },

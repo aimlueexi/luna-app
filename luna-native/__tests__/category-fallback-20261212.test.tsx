@@ -35,7 +35,7 @@ const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const mockFetch = makeFetchMock(async (u) => {
   requested.push(u);
   if (u.includes("search_subjects")) return jsonRes({ subjects: [] });
-  const isA = u.startsWith(A), isB = u.startsWith(B), isC = u.startsWith(C), isD = u.startsWith(D);
+  const isA = u.startsWith(A), isB = u.startsWith(B), isC = u.startsWith(C);
   const isList = u.includes("ac=list");
   const isCatPage = u.includes("ac=videolist") && u.includes("pg=");
   const t = /(?:^|[?&])t=(\d+)(?:&|$)/.exec(u)?.[1];

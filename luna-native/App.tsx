@@ -585,7 +585,7 @@ function AppContent() {
   const [videoSources, setVideoSources] = useState<VideoSource[]>([]);
   const [liveSources, setLiveSources] = useState<LiveSource[]>([]);
   const [watchHistory, setWatchHistory] = useState<VideoItem[]>([]);
-  const [watchlist, setWatchlist] = useState<VideoItem[]>([]);
+  const [, setWatchlist] = useState<VideoItem[]>([]);
   // 追剧 id 列表（原型格式：luna-watchlist 存 id 字符串数组）
   const [myWatchlist, setMyWatchlist] = useState<string[]>([]);
   // 播放偏好（key: luna-playback-settings / luna-subtitle-url / luna-gesture-hint-count）
@@ -596,7 +596,7 @@ function AppContent() {
   const [aspect, setAspect] = useState<"fit" | "fill">("fit");
   const [subtitlesOn, setSubtitlesOn] = useState(true);
   const [subtitleUrl, setSubtitleUrl] = useState("");
-  const [gestureHintCount, setGestureHintCount] = useState(0);
+  const [, setGestureHintCount] = useState(0);
   // 详情/播放器层状态
   const [activeDetailItem, setActiveDetailItem] = useState<VideoItem | null>(null);
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
@@ -1010,7 +1010,7 @@ function AppContent() {
         seenApi.add(k);
         return true;
       });
-        const { ordered, skipped, skippedCircuit } = partitionSearchPool(pool);
+        const { ordered, skipped } = partitionSearchPool(pool);
         if (ordered.length === 0) {
           setSearchQuery(item.title);
           setSearchAutoFocus(false);
@@ -1368,8 +1368,8 @@ function AppContent() {
       invalidateDoubanMatch();
       openCmsDetail(item);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [videoSources, adultFilter, hideAdultSource, invalidateDoubanMatch, partitionSearchPool],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- openCmsDetail 在本 useCallback 之后才声明（const TDZ），写进依赖数组会在渲染期引用未初始化绑定抛错；其余稳定回调已补入依赖
+    [videoSources, adultFilter, hideAdultSource, invalidateDoubanMatch, partitionSearchPool, dismissKeyboardProgrammatic, isProxyNetworkError, recordHealthFail, recordHealthOk, recordHealthSlow],
   );
 
   // CMS 影片：先开详情页，再异步取详情（集数/播放地址）回填；无 cmsSourceApi 的历史/导入条目直接用本地数据开详情
@@ -1395,7 +1395,7 @@ function AppContent() {
         setDetailLoadingId((prev) => (prev === item.id ? null : prev));
         setDetailFailedId(item.id);
       });
-  }, [invalidateDoubanMatch, invalidateSourceSwitch]);
+  }, [invalidateDoubanMatch, invalidateSourceSwitch, dismissKeyboardProgrammatic]);
 
   // 详情换源：优先用新鲜测速命中的条目（陈旧 hit 不复用 L2），
   // 否则去目标源按片名重新搜索，命中后用该源数据重开详情
@@ -1494,7 +1494,7 @@ function AppContent() {
         return [base, ...prev.filter((i) => i.id !== item.id)].slice(0, 50);
       });
     },
-    [showToast, t, tf, qosEnabled, invalidateSourceSwitch],
+    [showToast, t, tf, qosEnabled, invalidateSourceSwitch, dismissKeyboardProgrammatic, markPersistExplicit],
   );
   // 切换最快源共享池判定（L11）：骨架失败态禁用判定与 resolver 实际
   // 换源共用同一份。其余启用源（排除当前/已试源规范化 api、成人过滤）
@@ -1966,7 +1966,7 @@ function AppContent() {
   const recordLiveRecent = useCallback((ch: LiveChannel) => {
     markPersistExplicit(K_LIVE_RECENT);
     setLiveRecent((prev) => [{ name: ch.name, m3u: ch.url, logo: ch.logo || "", group: ch.group || "" }, ...prev.filter((x: any) => x.m3u !== ch.url)].slice(0, 14));
-  }, []);
+  }, [markPersistExplicit]);
   // 直播频道点按：记最近 + 开播放器（首页直播行与源管理页共用）
   const playLiveChannel = useCallback(
     (ch: LiveChannel & { sourceId?: string; sourceName?: string }) => {
@@ -2055,7 +2055,7 @@ function AppContent() {
     const next = aspect === "fill" ? "fit" : "fill";
     logFeedback(`操作 播放骨架 适应填充点击: ${aspect}->${next} attempt=${playerSkeleton?.attemptId ?? 0}`);
     explicitSetter(K_PLAYBACK_SETTINGS, setAspect)(next);
-  }, [aspect, playerSkeleton]);
+  }, [aspect, playerSkeleton, explicitSetter]);
 
   // 追剧切换（id 列表落盘，与原型格式一致）。添加时把条目本体存入本地条目库，
   // 保证只点爱心、从未播放的追剧导出时也有全量条目，不再只剩字符串 ID。
@@ -2122,7 +2122,7 @@ function AppContent() {
   // 打开详情时预探测（多源时），源卡摘要与抽屉直接用
   useEffect(() => {
     if (activeDetailItem && activeDetailItem.title && videoSources.filter((x) => x.enabled).length > 1) probeSourcesByTitle(activeDetailItem.title);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只随详情条目 id 变化预探测一次；activeDetailItem 同 id enrich 回填、videoSources 增删或 probeSourcesByTitle 随源池/过滤口径换引用时补入都会在详情打开期间重复探活，标题与启用源数取打开时刻快照
   }, [activeDetailItem?.id]);
 
 
@@ -2390,8 +2390,7 @@ function AppContent() {
       cancelled = true;
       hydrationRetryRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showToast]);
+  }, [showToast, persistGuard]);
 
   const acceptDisclaimer = useCallback(() => {
     markPersistExplicit(K_DISCLAIMER);
@@ -2411,94 +2410,94 @@ function AppContent() {
     );
     if (!persistGuard(K_WATCH_HISTORY, raw)) return;
     void safeSet(K_WATCH_HISTORY, raw);
-  }, [ready, watchHistory]);
+  }, [ready, watchHistory, persistGuard]);
   // 追剧 id 列表持久化
   useEffect(() => {
     if (!ready) return;
     const raw = JSON.stringify(myWatchlist);
     if (!persistGuard(K_WATCHLIST, raw)) return;
     void safeSet(K_WATCHLIST, raw);
-  }, [ready, myWatchlist]);
+  }, [ready, myWatchlist, persistGuard]);
   // 播放偏好持久化
   useEffect(() => {
     if (!ready) return;
     const raw = JSON.stringify({ autoPlay, subtitles: subtitlesOn, quality, loopSingle, speed, aspect });
     if (!persistGuard(K_PLAYBACK_SETTINGS, raw)) return;
     void safeSet(K_PLAYBACK_SETTINGS, raw);
-  }, [ready, autoPlay, subtitlesOn, quality, loopSingle, speed, aspect]);
+  }, [ready, autoPlay, subtitlesOn, quality, loopSingle, speed, aspect, persistGuard]);
   // 批次 4 持久化（键名与原型一致）
   useEffect(() => {
     if (!ready) return;
     const raw = JSON.stringify(videoSources);
     if (!persistGuard(K_VIDEO_SOURCES, raw)) return;
     void safeSet(K_VIDEO_SOURCES, raw);
-  }, [ready, videoSources]);
+  }, [ready, videoSources, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = JSON.stringify(liveSources);
     if (!persistGuard(K_LIVE_SOURCES, raw)) return;
     void safeSet(K_LIVE_SOURCES, raw);
-  }, [ready, liveSources]);
+  }, [ready, liveSources, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = langSetting;
     if (!persistGuard(LANG_STORAGE_KEY, raw)) return;
     void safeSet(LANG_STORAGE_KEY, raw);
-  }, [ready, langSetting]);
+  }, [ready, langSetting, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = subtitleUrl;
     if (!persistGuard(K_SUBTITLE_URL, raw)) return;
     void safeSet(K_SUBTITLE_URL, raw);
-  }, [ready, subtitleUrl]);
+  }, [ready, subtitleUrl, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = JSON.stringify(recentSubtitleUrls);
     if (!persistGuard(K_RECENT_SUBTITLE_URLS, raw)) return;
     void safeSet(K_RECENT_SUBTITLE_URLS, raw);
-  }, [ready, recentSubtitleUrls]);
+  }, [ready, recentSubtitleUrls, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = themeMode;
     if (!persistGuard(K_THEME_MODE, raw)) return;
     void safeSet(K_THEME_MODE, raw);
-  }, [ready, themeMode]);
+  }, [ready, themeMode, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = autoSkip ? "1" : "0";
     if (!persistGuard(K_AUTO_SKIP, raw)) return;
     void safeSet(K_AUTO_SKIP, raw);
-  }, [ready, autoSkip]);
+  }, [ready, autoSkip, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = doubanEndpoint;
     if (!persistGuard(K_DOUBAN_ENDPOINT, raw)) return;
     void safeSet(K_DOUBAN_ENDPOINT, raw);
-  }, [ready, doubanEndpoint]);
+  }, [ready, doubanEndpoint, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = doubanDisplayType;
     if (!persistGuard(K_DOUBAN_DISPLAY_TYPE, raw)) return;
     void safeSet(K_DOUBAN_DISPLAY_TYPE, raw);
-  }, [ready, doubanDisplayType]);
+  }, [ready, doubanDisplayType, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = JSON.stringify(doubanMovieTags);
     if (!persistGuard(K_DOUBAN_MOVIE_TAGS, raw)) return;
     void safeSet(K_DOUBAN_MOVIE_TAGS, raw);
-  }, [ready, doubanMovieTags]);
+  }, [ready, doubanMovieTags, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = JSON.stringify(doubanTvTags);
     if (!persistGuard(K_DOUBAN_TV_TAGS, raw)) return;
     void safeSet(K_DOUBAN_TV_TAGS, raw);
-  }, [ready, doubanTvTags]);
+  }, [ready, doubanTvTags, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = JSON.stringify({ doubanHotEnabled: recommendOn, recommendOn, adultFilterEnabled: adultFilter, adultFilter, hideAdultSource, adFilter, adFilterEnabled: adFilter, filterRules, adRules: filterRules });
     if (!persistGuard(K_RECOMMEND_SETTINGS, raw)) return;
     void safeSet(K_RECOMMEND_SETTINGS, raw);
-  }, [ready, recommendOn, adultFilter, hideAdultSource, adFilter, filterRules]);
+  }, [ready, recommendOn, adultFilter, hideAdultSource, adFilter, filterRules, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     // 水合前禁止回写；用户显式保存后主键+备份同步写
@@ -2516,43 +2515,43 @@ function AppContent() {
     if (!persistGuard(K_ACCESS_LOCK, lockHash || "")) return;
     if (lockHash) void safeSet(K_ACCESS_LOCK, lockHash);
     else void removeItem(K_ACCESS_LOCK);
-  }, [ready, lockHash]);
+  }, [ready, lockHash, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = qosEnabled ? "1" : "0";
     if (!persistGuard(K_QOS_ENABLED, raw)) return;
     void safeSet(K_QOS_ENABLED, raw);
-  }, [ready, qosEnabled]);
+  }, [ready, qosEnabled, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = JSON.stringify(qosStats);
     if (!persistGuard(K_QOS_STATS, raw)) return;
     void safeSet(K_QOS_STATS, raw);
-  }, [ready, qosStats]);
+  }, [ready, qosStats, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = JSON.stringify(liveFavorites);
     if (!persistGuard(K_LIVE_FAVORITES, raw)) return;
     void safeSet(K_LIVE_FAVORITES, raw);
-  }, [ready, liveFavorites]);
+  }, [ready, liveFavorites, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = JSON.stringify(liveRecent);
     if (!persistGuard(K_LIVE_RECENT, raw)) return;
     void safeSet(K_LIVE_RECENT, raw);
-  }, [ready, liveRecent]);
+  }, [ready, liveRecent, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = JSON.stringify(importedItems);
     if (!persistGuard(K_IMPORTED_ITEMS, raw)) return;
     void safeSet(K_IMPORTED_ITEMS, raw);
-  }, [ready, importedItems]);
+  }, [ready, importedItems, persistGuard]);
   useEffect(() => {
     if (!ready) return;
     const raw = JSON.stringify(tvboxSubs);
     if (!persistGuard(K_TVBOX_SUBS, raw)) return;
     void safeSet(K_TVBOX_SUBS, raw);
-  }, [ready, tvboxSubs]);
+  }, [ready, tvboxSubs, persistGuard]);
   // 豆瓣当前标签不在当前类型标签表里时回落到第一个
   useEffect(() => {
     const list = doubanDisplayType === "movie" ? doubanMovieTags : doubanTvTags;
@@ -2739,7 +2738,7 @@ function AppContent() {
     return () => {
       cancelled = true;
     };
-  }, [ready, videoSources, adultFilter, hideAdultSource, showToast, tf, latestRetryNonce, persistCmsClasses, recordHealthOk]);
+  }, [ready, videoSources, adultFilter, hideAdultSource, showToast, tf, latestRetryNonce, persistCmsClasses, recordHealthOk, guardedSafeSet]);
 
   // 相关推荐：同源最新里排除当前项，同类优先，前 6（详情与播放器共用逻辑）
   const relatedFor = useCallback(
@@ -2883,7 +2882,7 @@ function AppContent() {
         setLiveSources((prev) => prev.map((x) => (x.id === s.id && x.channelState !== "fail" ? { ...x, channelState: "fail" } : x)));
       });
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- enabledLiveSources 是每渲染由 liveSources 现算的新数组，补入会每渲染重跑；liveChannels 只作已拉取快照检查（真防重拉是 liveTriedRef），补入会在每源频道落定后重跑，触发键 ready/liveSources 已在依赖
   }, [ready, liveSources]);
   // 直播源行点按播放：优先播该源已解析的第一个频道，否则把源本身当频道
   const playLiveSource = useCallback(
@@ -3745,8 +3744,8 @@ function AppContent() {
       // 未落定就被 deps 变化取消：清键允许下一轮重发，避免守卫误杀首发
       if (!settledReq && categoryReqKeyRef.current === reqKey) categoryReqKeyRef.current = "";
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, selectedCategory, videoSources, adultFilter, hideAdultSource, cmsClasses, cmsClassesApi, categoryRetryNonce, activeDataSourceId, classesFetchState, networkProxy.general]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- isFreshCategoryCache 是普通函数每渲染新引用、tf 与 maybeCategoryNoProxyToast 随语言换引用，补入会每渲染/切语言重跑分类竞速并取消在途请求；触发键（tab/选中签/源池/过滤/分类表/重试/代理）已全在依赖，稳定 helper 已补入，Toast 文案取触发时刻语言快照
+  }, [tab, selectedCategory, videoSources, adultFilter, hideAdultSource, cmsClasses, cmsClassesApi, categoryRetryNonce, activeDataSourceId, classesFetchState, networkProxy.general, categoryPool, categorySource, fetchCategoryPage, persistCmsClasses, recordHealthOk, remapSelectedCategory, showToast, sortByHealth, writeCategoryCache]);
   // 分类分页加载：取下一页追加（按 id 去重，避免源站翻页重复）
   const loadMoreCategory = useCallback((trigger = "触底") => {
     const src = categorySource();
@@ -3950,7 +3949,7 @@ function AppContent() {
     setShowSearch(false);
     setSearchQuery("");
     setFilledQuery(null);
-  }, []);
+  }, [dismissKeyboardProgrammatic]);
 
   // 安卓返回键分层关闭：播放器 → 详情 → 搜索层 → 设置子页（对齐参考版顺序；抽屉/锁屏由各自守卫先行拦截）
   useEffect(() => {
@@ -3989,7 +3988,7 @@ function AppContent() {
       return false;
     });
     return () => sub.remove();
-  }, [activePlayerItem, activeDetailItem, profilePage, showSearch, closePlayer, closeSearch, tab, switchTab, playerSkeleton, closeSkeleton, phase]);
+  }, [activePlayerItem, activeDetailItem, profilePage, showSearch, closePlayer, closeSearch, tab, switchTab, playerSkeleton, closeSkeleton, phase, invalidateSourceSwitch]);
 
   // 搜索键盘（2026-12-23 主线②）：keyboardDidHide 不绑关搜索页——
   // 收键盘按钮与 IME 返回键发同一事件、无法区分，旧绑定使收键盘=
@@ -4362,7 +4361,7 @@ function AppContent() {
           setSearchLoading(false);
         });
     }, searchDebounceMs);
-  }, [searchQuery, filledQuery, videoSources, adultFilter, hideAdultSource, searchRetryNonce, showToast, t, publishSearchSettled, partitionSearchPool]);
+  }, [searchQuery, filledQuery, videoSources, adultFilter, hideAdultSource, searchRetryNonce, showToast, t, publishSearchSettled, partitionSearchPool, isProxyNetworkError, recordHealthFail, recordHealthOk, recordHealthSlow]);
 
   // 搜索页本地结果：已在本地的数据（观看历史 + 最新上映）里按标题匹配（对齐参考版口径，不含追剧池），
   // 与源站结果按 id 去重后单独成行展示
@@ -4434,8 +4433,8 @@ function AppContent() {
       }
     })();
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, watchHistory, videoSources]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只随 ready/历史/源池变化补海报；doubanItems/sourceLatest 只作本地已有海报快照检查，补入会在豆瓣/最新落定后 cleanup 取消在途补图（已标记 tried 的条目不再重试）；adultFilter/hideAdultSource 只过滤本轮候选源快照，切换过滤不应中断已开始的补图，稳定 guardedSafeSet 已补入
+  }, [ready, watchHistory, videoSources, guardedSafeSet]);
   // 最新上映=源数据原样展示，不按观看状态/hits 剔除（问题24）
   const latestRowItems = sourceLatest;
   const liveAllChannels = enabledLiveSources.flatMap((s) => {
@@ -5143,7 +5142,7 @@ function AppContent() {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- importedItems/watchHistory 只作已知条目快照算 missing，补入会让本 effect 自己 setImportedItems 及播放进度写历史时在追剧页反复重解析未补 ID 发网络请求；只随进追剧页/追剧列表/源池变化重试
   }, [tab, myWatchlist, videoSources]);
 
   // Q6：底部角标=有更新数（fresh 集数 > 历史当前集），无更新不显

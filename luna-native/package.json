@@ -10,7 +10,9 @@
     "test": "jest --runInBand",
     "typecheck": "tsc --noEmit",
     "build:android:apk": "eas build --platform android --profile preview",
-    "build:ios:ipa": "eas build --platform ios --profile production"
+    "build:ios:ipa": "eas build --platform ios --profile production",
+    "lint": "eslint App.tsx src __tests__/harness.tsx __tests__/ctx-fixture.ts __tests__/mock-fetch.ts",
+    "check:any": "node scripts/check-any-ratchet.cjs"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",
@@ -37,6 +39,9 @@
     "@testing-library/react-native": "^14.0.0",
     "@types/jest": "^30.0.0",
     "@types/react": "~19.3.0",
+    "@typescript-eslint/parser": "^8.77.0",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "jest": "~30.5.2",
     "jest-expo": "~58.0.16",
     "typescript": "~6.0.3"

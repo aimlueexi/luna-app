@@ -12,7 +12,7 @@
 //  6) 审查 H1 partial 按域 settled 放行、H2 旧 attempt 迟到事件不污染、
 //     H3 autoPlay 最后一集 ended 重播。
 // 只写测试不改业务代码。守护型（修前应绿）用例名带「守护」。
-import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react-native";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Dimensions, StyleSheet } from "react-native";

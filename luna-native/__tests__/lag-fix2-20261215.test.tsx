@@ -365,7 +365,7 @@ describe("直连竞速+路由记忆", () => {
       ...proxySeed,
       "luna-source-routes": { [api(1)]: { route: "proxy", at: Date.now() } },
     });
-    rule = (u, opts, raw) => {
+    rule = (u, _opts, raw) => {
       if (u.includes("search_subjects")) return jsonRes({ subjects: [] });
       if (u.includes("wd=") && isProxyRaw(raw || "")) return jsonRes({ list: [vod(101, "记忆片")] });
       if (u.includes("wd=")) return jsonRes({ list: [vod(102, "直连片")] });
@@ -384,7 +384,7 @@ describe("直连竞速+路由记忆", () => {
       ...proxySeed,
       "luna-source-routes": { [api(1)]: { route: "proxy", at: Date.now() - 25 * 3600 * 1000 } },
     });
-    rule = (u, opts, raw) => {
+    rule = (u, _opts, raw) => {
       if (u.includes("search_subjects")) return jsonRes({ subjects: [] });
       if (u.includes("wd=") && !isProxyRaw(raw || "")) return jsonRes({ list: [vod(101, "重竞速片")] });
       if (u.includes("wd=")) return jsonRes({ list: [vod(102, "代理片")] });

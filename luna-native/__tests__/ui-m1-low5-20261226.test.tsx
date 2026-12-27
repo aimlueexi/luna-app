@@ -38,7 +38,7 @@ import {
   __setFirstFrameSwitchMsForTest,
   __setSlowBufferMsForTest,
 } from "../src/Player";
-import { resolveLang, tr, trf } from "../src/i18n";
+import { tr, trf } from "../src/i18n";
 import { unwrapProxyUrl } from "./mock-fetch";
 
 // 无 @types/node：fs/path/__dirname 用 declare+require（同既有套件先例），
@@ -108,11 +108,9 @@ const vod = (name: string, extra: any = {}) => ({
   type_name: "电视剧", vod_year: 2024, vod_hits: 10,
   vod_play_url: "第1集$https://a.com/1.m3u8", ...extra,
 });
-const related = (wd: string) => vod(`无关条目${++vodSeq}`, { vod_actor: wd });
 const api = (n: number) => `https://s${n}.example.com/api`;
 const src = (n: number, extra: any = {}) => ({ id: `s${n}`, name: `源${n}`, api: api(n), enabled: true, ...extra });
 const ORIG = "家族计划 第二季";
-const STRIP = "家族计划";
 
 let requested: string[] = [];
 let rule: (u: string, init?: any) => any = () => res({ list: [], class: [] });
@@ -152,10 +150,7 @@ async function seed(sources: any[], extra: Record<string, any> = {}) {
     await AsyncStorage.setItem(k, typeof v === "string" ? v : JSON.stringify(v));
   }
 }
-const wdOf = (u: string) => decodeURIComponent(/wd=([^&]+)/.exec(u)?.[1] || "");
 const wdSourceOf = (u: string) => Number(/s(\d+)\.example/.exec(u)?.[1]);
-const gateFor = (n: number, wd: string) =>
-  gates.find((g) => !g.done && wdSourceOf(g.key) === n && wdOf(g.key) === wd);
 const cmsBase = (latestOk: boolean) => (u: string) => {
   if (u.includes("ids=")) return res({ list: [vod("详情条目")] });
   if (!latestOk) throw new TypeError("Network request failed");

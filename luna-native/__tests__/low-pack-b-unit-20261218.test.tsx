@@ -1,7 +1,7 @@
 // QA 先行（包B 横屏方向控制器）：控制器状态机/手势校准/横屏布局纯函数/i18n。
 // 覆盖 L01/L04-L07/L13-L17 + 新增「泵双失败交错 UI 与物理不一致」+ L19。
 import { waitFor } from "@testing-library/react-native";
-import { describe, expect, it, jest } from "@jest/globals";
+import { describe, expect, it } from "@jest/globals";
 import { createOrientationController, isLandscapeOrientation } from "../src/orientation";
 import { scrubDeltaSeconds, verticalGestureDelta } from "../src/playerGesture";
 import { sheetLayout, toastLayout } from "../src/landscapeLayout";

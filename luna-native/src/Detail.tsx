@@ -114,13 +114,13 @@ export function DetailPage({
     const total = item.episodes || 1;
     const idx = episodeDesc ? Math.max(0, total - ep) : ep - 1;
     setEpisodePage(Math.floor(idx / 30));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.id]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只随 item.id 换片时重置简介/抽屉/滚动/选集页；episodeDesc 是用户倒序切换、histEntry.currentEpisode 与 item.episodes 会在详情打开期间随进度/enrich 变化，补入会在用户操作或数据回填时把滚动与展开态打回初始；恒定引用 scrollY 已补入
+  }, [item.id, scrollY]);
 
   // 打开资源抽屉时测速
   useEffect(() => {
     if (sourceSheet && item.title) probe(item.title);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在资源抽屉打开（sourceSheet 变 true）时测速一次；item.title enrich 变化或 probe 随源池换引用时补入会在抽屉开着期间重复测速，片名取打开时刻快照
   }, [sourceSheet]);
 
   const onScroll = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {

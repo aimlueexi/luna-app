@@ -4,7 +4,7 @@
 // 直播模式、历史写入与续播、外挂字幕覆盖层（.srt 经 srtToVtt 转码后自渲染）。
 // 移植自 luna-prototype 播放器（hls.js 部分由 expo-video 原生 HLS 对应）。
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AccessibilityInfo, ActivityIndicator, Animated, BackHandler, PanResponder, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
@@ -362,6 +362,18 @@ export function PlayerPage({
     title: item.title,
   };
 
+  // onProgress 身份随条目/语言变化（App useCallback 依赖条目 id 与
+  // tf），相关推荐切条目不重挂载：每提交后用 useLayoutEffect（无
+  // deps）更新 ref，不在渲染期赋值——被丢弃的渲染不会跑 layout
+  // effect，不会把未提交的回调污染进 ref；卸载回写与 timeUpdate
+  // 节流写都读最后提交的回调（layout effect 无 cleanup，卸载时
+  // ref 仍是最后提交值），避免闭包捕获挂载时回调把最终进度写到
+  // 首个条目（或语言切换后仍用旧语言写 timeLeft）
+  const onProgressRef = useRef(onProgress);
+  useLayoutEffect(() => {
+    onProgressRef.current = onProgress;
+  });
+
   // 关闭播放器时强制回写一次进度，避免节流窗口内退出导致进度没落盘；全屏中关闭时恢复竖屏
   useEffect(() => {
     return () => {
@@ -374,9 +386,9 @@ export function PlayerPage({
       const s = stateRef.current;
       if (s.isLive || !(s.duration > 0)) return;
       const pct = Math.min(100, Math.round((s.currentTime / s.duration) * 100));
-      onProgress(pct, s.currentTime, Math.round((s.duration - s.currentTime) / 60));
+      onProgressRef.current(pct, s.currentTime, Math.round((s.duration - s.currentTime) / 60));
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // cleanup 只应在卸载时清 timer 并回写最终进度，故 deps=[] 只卸载触发；onProgress 身份随条目/语言变化，补入会让 cleanup 在播放中途触发、清掉 UI timer 并提前回写，改读 onProgressRef 最后提交回调（useLayoutEffect 每提交后更新、无 cleanup，卸载时仍为最后提交值）；进度值读 stateRef 最新快照
   }, []);
 
   const pipSupported = (() => {
@@ -419,7 +431,7 @@ export function PlayerPage({
     if (orient.failureSeq === 0 || orient.failureSeq === failureSeenRef.current) return;
     failureSeenRef.current = orient.failureSeq;
     showToast(t(orient.failureTarget ? "landscapeEnterFailed" : "landscapeExitFailed"));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 以 orient.failureSeq 事件计数为唯一触发键、failureSeenRef 防同序号重复 Toast；orient.failureTarget 是该次失败的进/退方向载荷快照，showToast/t 补入只会因语言等无关变化重跑（被序号守卫挡下），文案取失败时刻语言
   }, [orient.failureSeq]);
   // L10 沉浸导航栏：横屏隐藏 Android 导航/手势条，退横/卸载恢复；iOS 不支持静默
   useEffect(() => {
@@ -469,7 +481,7 @@ export function PlayerPage({
       return true;
     });
     return () => { release(); sub.remove(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只随 backGuardActive 开关注册/注销横屏返回键监听；setLandscapeMode 是组件内普通函数每渲染新引用，补入会每渲染注销重注册 BackHandler；onClose 只在按键时调用，闭包随守卫开关刷新
   }, [backGuardActive]);
 
   const resetHideTimer = () => {
@@ -789,7 +801,7 @@ export function PlayerPage({
     } catch {
       /* 播放器未就绪时静默 */
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只随 streamUrl/retryTick/launchTick 换流重载；item.cmsSourceApi 是随流附带的源标识快照，补入会在同 URL 切源或 enrich 改 api 时 replace 重载同一流、打断播放进度
   }, [streamUrl, retryTick, launchTick]);
 
   // 换片/换集/同 id 切源/重试时重置播完与缓冲态；错误态随之清除（H1）。
@@ -824,7 +836,7 @@ export function PlayerPage({
       showToast(t("gestureHintText"));
       onGestureHintShown();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只随 item.id 换片重置进度与控件态；onGestureHintShown 是 App 内联箭头每渲染新引用，补入会每渲染把 currentTime/duration/抽屉打回初始；showToast/t 只用于首次打开手势提示的文案快照
   }, [item.id]);
 
   // 倍速落到播放器（长按快进期间不覆盖）
@@ -982,7 +994,7 @@ export function PlayerPage({
       const last = historyWriteRef.current;
       if (Math.abs(pct - last.pct) < 2 && now - last.ts < 10000) return;
       historyWriteRef.current = { ts: now, pct };
-      onProgress(pct, current, Math.round((total - current) / 60));
+      onProgressRef.current(pct, current, Math.round((total - current) / 60));
     });
     on("sourceLoad", () => {
       // sourceLoad 不算首帧，不置 hasFrame（首帧判据见 markFrameSeen）
@@ -1057,7 +1069,7 @@ export function PlayerPage({
         }
       });
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 监听只随 player/attemptKey（已含条目/源/集/launch/retry）订阅一次；patchAttempt/setBuffering/setEnded/setSlowBuffer 是普通函数每渲染新引用，补入会随 timeUpdate 每次 setState 重渲染反复注销重订阅全部播放器事件；回调内状态读 stateRef/attemptKeyRef 最新值，onProgress 读 onProgressRef 最后提交回调（语言变化不换 attempt 也不用旧回调），onEndedMark/t 随 attempt 刷新、语言单独变化不刷新（播放器覆盖期间语言设置不可达）
   }, [player, attemptKey]);
 
   // 控制栏自动隐藏：播放中 3 秒无操作淡出；锁屏时强制隐藏；暂停 / 抽屉打开 / 拖动时常驻
@@ -1076,17 +1088,16 @@ export function PlayerPage({
     return () => {
       if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isPlaying, sheet, locked, scrubbing]);
 
   // 打开资源抽屉 / 播放失败时测速（已测过的源不重复测）
   useEffect(() => {
     if (sheet === "sources" && item.title) probe(item.title);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在资源抽屉打开（sheet 变 sources）时测速一次；item.title 变化或 probe 随源池换引用时补入会在抽屉开着期间重复测速，片名取打开时刻快照（probe 内另有新鲜度防重）
   }, [sheet]);
   useEffect(() => {
     if (error && item.title) probe(item.title);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在 error 置真时测速供自动/手动切源；probe 随源池换引用或 item.title 变化时补入会在错误态持续期间反复测速，片名取报错时刻快照
   }, [error]);
   // 失败播报单通道（整改 Low）：只走失败标题 accessibilityLiveRegion，
   // 不再 announceForAccessibility 双通道重复播报（同骨架失败）。
@@ -1197,7 +1208,7 @@ export function PlayerPage({
     if (userPaused || locked) { errorSuppressedRef.current = attemptKey; return; }
     if (errorSuppressedRef.current === attemptKey) return;
     triggerAutoSwitch("error");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- triggerAutoSwitch 是普通函数每渲染新引用，补入会每渲染重跑自动切源判定（靠 pending/抑制守卫挡重复）；isLive/launchTick/playIdentity 是与报错时刻 errorIdentityRef/errorLaunchTickRef 对账的身份守卫快照，触发键 error/probes/抽屉/遮盖/暂停/锁屏/attemptKey 已在依赖
   }, [error, probes, sheet, accessibilityHidden, userPaused, locked, attemptKey]);
 
   // 退步3 探活提前：attempt 后 2 秒启动探候选（不等 buffering 事件），
@@ -1212,7 +1223,7 @@ export function PlayerPage({
       probe(item.title);
     }, 2000);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只随 attemptKey 等触发键在 attempt 后 2 秒探候选一次；probe 随源池换引用时补入会 cleanup 清掉 2 秒计时并重新计时，源池频繁变化时探活被无限推迟；片名已在依赖
   }, [attemptKey, isLive, error, item.title, accessibilityHidden]);
 
   // 探活只挂 buffering=true 时触发（起播计时本身不依赖 buffering，
@@ -1220,7 +1231,7 @@ export function PlayerPage({
   useEffect(() => {
     if (!buffering || error || isLive || !item.title || accessibilityHidden) return;
     probe(item.title);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在 buffering 置真边沿探候选；isLive/item.title 只作本轮守卫与片名快照，probe 随源池换引用时补入会在持续缓冲期间反复测速
   }, [buffering, error, accessibilityHidden]);
 
   // 自动切源双阶段计时（frameSeen 互斥，与报错共用上限 2 次、走
@@ -1298,14 +1309,14 @@ export function PlayerPage({
     const key = attemptKey;
     return scheduleAutoSwitchGate("first-frame-timeout", firstFrameSwitchMs, 7000, key,
       () => frameSeenKeyRef.current !== key);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- scheduleAutoSwitchGate 是普通函数每渲染新引用，补入会随每次重渲染 cleanup 清计时并重排 8 秒首帧阈值、计时永不到期；触发条件（frameSeen/error/直播/片名/抽屉/遮盖/暂停/锁屏/attemptKey）已全在依赖，回调内读 stateRef/probesRef 最新值
   }, [frameSeen, error, isLive, item.title, sheet, accessibilityHidden, userPaused, locked, attemptKey]);
   useEffect(() => {
     if (!frameSeen || !buffering || error || isLive || !item.title || sheet || accessibilityHidden || userPaused || locked) return;
     const key = attemptKey;
     return scheduleAutoSwitchGate("buffering", bufferSwitchMs, 4000, key,
       () => bufferingRef.current && frameSeenKeyRef.current === key);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- scheduleAutoSwitchGate 是普通函数每渲染新引用，补入会随每次重渲染 cleanup 清计时并重排 15 秒缓冲阈值、计时永不到期；触发条件（frameSeen/buffering/error/直播/片名/抽屉/遮盖/暂停/锁屏/attemptKey）已全在依赖，回调内读 stateRef/probesRef 最新值
   }, [frameSeen, buffering, error, isLive, item.title, sheet, accessibilityHidden, userPaused, locked, attemptKey]);
 
   // 外挂字幕：设置里保存的默认字幕 URL；.vtt 直通解析，.srt 先经 srtToVtt 转码。
@@ -1336,7 +1347,7 @@ export function PlayerPage({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只随字幕开关/URL/条目变化拉取解析；showToast/t 只用于拉取失败 Toast 文案快照，t 随语言换引用时补入会切语言重拉字幕文件
   }, [subtitlesOn, prefs.subtitleUrl, item.id]);
   const activeCue = subtitleCues.find((c) => currentTime >= c.start && currentTime <= c.end);
 
@@ -1471,7 +1482,7 @@ export function PlayerPage({
           setGestureHud({ type: "volume", value: Math.round(vol * 100) });
         }
       },
-      onPanResponderRelease: (e) => {
+      onPanResponderRelease: (_e) => {
         const st = gestureStartRef.current;
         // 失败态松手不跳转/不点按：只清在途手势状态
         if (stateRef.current.error) {
@@ -1602,7 +1613,7 @@ export function PlayerPage({
     const hint = t("slowBufferHint");
     announce(/[。.!！]$/.test(hint) ? hint : hint + (/^[\x00-\x7F]/.test(hint) ? "." : "。"));
     logFeedback(`操作 播放器 慢态只转圈: ${hint} 第${selectedEpisode}集`);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在 slowVisible 置真边沿播报并记日志一次；selectedEpisode/t 补入会在慢态持续期间因切集/切语言重复播报与写日志，集号与文案取置真时刻快照
   }, [slowVisible]);
   const topbarH = landscape ? 46 : 6 + insets.top + 44;
   const barMetrics = bottomBarMetrics({ landscape, isLive, insets });

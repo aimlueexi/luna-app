@@ -8,6 +8,6 @@ export function buildPlayerMeta(item: any): string {
   ].map((x: any) => String(x ?? "").trim()).filter(Boolean);
   return [...new Set(parts)].join(" · ");
 }
-export function buildSourceSub(item: any, episodesText?: string): string {
+export function buildSourceSub(_item: any, episodesText?: string): string {
   return episodesText || "";
 }

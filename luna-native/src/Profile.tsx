@@ -496,7 +496,7 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
   const [showClose, setShowClose] = useState(false);
-  const [failCount, setFailCount] = useState(getLockFail().count);
+  const [, setFailCount] = useState(getLockFail().count);
   const [lockUntil, setLockUntil] = useState(getLockFail().until);
   useEffect(() => {
     void loadLockFail().then((st) => { setFailCount(st.count); setLockUntil(st.until); });

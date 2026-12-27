@@ -858,7 +858,7 @@ describe("审查残留 pointerEvents：progressRow box-none、展示/间隔/trac
       const s = flat(n.props?.style);
       return s.fontSize === 13 && s.minWidth === 40 && s.lineHeight === 15;
     });
-  const progressParts = (barNode: any, scope: any) => {
+  const progressParts = (_barNode: any, scope: any) => {
     const track = scope.getByLabelText("播放进度");
     const row = track.parent;
     const rowS = flat(row?.props?.style);

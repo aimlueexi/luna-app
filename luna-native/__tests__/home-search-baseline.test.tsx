@@ -11,7 +11,7 @@
 // - 历史行填充箭头 accessibilityLabel={`将${keyword}填入搜索框`}
 // - 清除历史按钮 accessibilityLabel="清除历史"
 // - 有历史时推荐区标题「你可能喜欢」；无历史时热门区标题「热门搜索」
-import { Dimensions, ScrollView, Text } from "react-native";
+import { Dimensions, Text } from "react-native";
 import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";

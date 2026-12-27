@@ -687,7 +687,7 @@ describe("P4 父签聚合子签", () => {
     const sources = [1, 2, 3, 4].map((n) =>
       src(String(n), `cms-${n}.example.com`, n === 1 ? { isDefault: true } : {}),
     );
-    await seedCategory((u, init) => {
+    await seedCategory((u, _init) => {
       const host = hostOf(u);
       if (u.includes("ac=videolist") && tOf(u)) return gateFor(host);
       if (u.includes("ac=list")) return jsonRes({ list: [catVod(901, "首页片")], class: parentClasses });

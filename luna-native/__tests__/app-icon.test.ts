@@ -39,7 +39,7 @@ describe("app 图标配置与资产", () => {
   });
 
   it("三个图标资产均存在且各自小于 97KB", () => {
-    for (const [name, rel] of Object.entries(assets)) {
+    for (const [, rel] of Object.entries(assets)) {
       const abs = path.join(root, rel);
       expect(fs.existsSync(abs)).toBe(true);
       const size = fs.statSync(abs).size;

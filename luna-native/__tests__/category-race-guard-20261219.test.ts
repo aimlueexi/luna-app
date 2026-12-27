@@ -940,7 +940,7 @@ describe("终审 Medium-1：缓存表空后刷新 ac=list 失败落失败态（�
     installFetch(makeFetchMock(async (u) => {
       requested.push(u);
       if (u.includes("search_subjects")) return jsonRes({ subjects: [] });
-      const isA = u.startsWith(A), isB = u.startsWith(B);
+      const isA = u.startsWith(A);
       if (u.includes("ac=list")) {
         // 甲表恒可取（首页分类表 + 具体签空后刷新同 id=6 确认真空）；
         // 乙 ac=list 恒失败：具体签只能靠缓存表命中，空后刷新必失败
@@ -1089,7 +1089,7 @@ describe("第4轮 Low1：videolist 空封顶分级 confirmed/unknown（组件级
     installFetch(makeFetchMock(async (u) => {
       requested.push(u);
       if (u.includes("search_subjects")) return jsonRes({ subjects: [] });
-      const isA = u.startsWith(R4A), isB = u.startsWith(R4B);
+      const isA = u.startsWith(R4A);
       if (u.includes("ac=list")) {
         if (isA) return jsonRes({ class: r4ClassesA });
         return jsonRes({ class: [{ type_id: 66, type_name: "动作片" }] });
@@ -1181,7 +1181,7 @@ describe("第4轮 Low1：videolist 空封顶分级 confirmed/unknown（组件级
     installFetch(makeFetchMock(async (u) => {
       requested.push(u);
       if (u.includes("search_subjects")) return jsonRes({ subjects: [] });
-      const isA = u.startsWith(R4A), isB = u.startsWith(R4B), isC = u.startsWith(R4C);
+      const isA = u.startsWith(R4A), isB = u.startsWith(R4B);
       if (u.includes("ac=list")) {
         if (isA) return jsonRes({ class: r4ClassesA });
         if (isB) return jsonRes({ class: [{ type_id: 66, type_name: "动作片" }] });
@@ -1298,7 +1298,7 @@ describe("第4轮 Low1：videolist 空封顶分级 confirmed/unknown（组件级
     installFetch(makeFetchMock(async (u) => {
       requested.push(u);
       if (u.includes("search_subjects")) return jsonRes({ subjects: [] });
-      const isA = u.startsWith(R4A), isB = u.startsWith(R4B);
+      const isA = u.startsWith(R4A);
       if (u.includes("ac=list")) {
         if (isA) return jsonRes({ class: r4ClassesA });
         return jsonRes({ class: [{ type_id: 66, type_name: "动作片" }] }); // 刷新同 id=66

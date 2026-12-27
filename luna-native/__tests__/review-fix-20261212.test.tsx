@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import App from "../App";
 import { HubPage } from "../src/Hub";
-import { applyImportedConfig, buildExportJson } from "../src/DataConfig";
+import { applyImportedConfig } from "../src/DataConfig";
 import { fetchLiveChannels, hasWatchlistUpdate, normalizeQuality, normalizeUrlKey, restoreAt } from "../src/data";
 import { getLockFail, mergeLockFail, recordLockFail, resetLockFail } from "../src/lockFail";
 import { backGuardOpen, pushBackGuard } from "../src/Sheet";
@@ -66,7 +66,6 @@ describe("审查整改", () => {
 
   it("H3/M4 重复导入不翻倍：尾斜杠源/混合收藏/非法live/字段保留", () => {
     let video: any[] = []; let live: any[] = []; let wl: string[] = []; let imported: any[] = []; let liveFavs: any[] = [];
-    const apply = (v: any) => (x: any) => { const n = typeof x === "function" ? x(v()) : x; return n; };
     const ctx: any = makeCtx({
       videoSources: [], liveSources: [], myWatchlist: [], importedItems: [], liveFavorites: [],
       setVideoSources: (x: any) => { video = typeof x === "function" ? x(video) : x; },

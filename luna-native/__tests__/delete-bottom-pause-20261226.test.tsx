@@ -38,7 +38,7 @@ import {
   __setFirstFrameSwitchMsForTest,
   __setSlowBufferMsForTest,
 } from "../src/Player";
-import { resolveLang, tr, trf } from "../src/i18n";
+import { tr, trf } from "../src/i18n";
 import { clearFeedbackLogs, getFeedbackLogs, setFeedbackEnabled } from "../src/feedbackLog";
 import { installFetch, jsonRes, makeFetchMock } from "./mock-fetch";
 

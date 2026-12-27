@@ -270,7 +270,7 @@ describe("§3.2 useSourceProbes 换片取消与槽守恒", () => {
     id: `s${i + 1}`, name: `源${i + 1}`, api: `https://s${i + 1}.example.com/api`, enabled: true,
   }));
 
-  function ProbeHarness({ title, expose }: { title: string; expose: (api: any) => void }) {
+  function ProbeHarness({ expose }: { title: string; expose: (api: any) => void }) {
     const api = useSourceProbes(sources as any, true, false);
     useEffect(() => { expose(api); });
     return <Text>{JSON.stringify(api.probes)}</Text>;

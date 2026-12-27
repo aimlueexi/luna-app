@@ -1148,8 +1148,6 @@ describe("终审残留 M1/M2/M3/L1（修前红）", () => {
 // ================= 8) 复审残留 M3动作/L1首帧前（修前红）=================
 describe("复审残留 M3动作/L1首帧前（修前红）", () => {
   const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  const isDisabled = (el: any) =>
-    el.props.disabled ?? el.props.accessibilityState?.disabled ?? false;
   // 水合永挂起 -> 品牌门 3 秒兜底放行，ready 仍为 false（兜底期）；
   // 语言键同样挂起、界面语言未知，标签按中/英双语锚定匹配（同终审M3）
   const renderHydrationFallback = async () => {
@@ -1160,10 +1158,6 @@ describe("复审残留 M3动作/L1首帧前（修前红）", () => {
     await waitFor(() => expect(utils.queryByTestId("boot-brand-gate", { includeHiddenElements: true })).toBeNull(), { timeout: 6000, interval: 100 });
     await fireEvent.press(utils.getByTestId("bottom-tab-profile"));
     return utils;
-  };
-  const openSubpage = async (utils: any, entry: RegExp) => {
-    const el = await waitFor(() => utils.getByLabelText(entry), WAIT);
-    await fireEvent.press(el);
   };
 
   it("复审M3动作 水合挂起只读壳：视频源页不可达，添加/导入无从触发", async () => {
