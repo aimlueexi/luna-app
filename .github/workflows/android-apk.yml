@@ -216,10 +216,7 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          script: |
-            APK="$GITHUB_WORKSPACE/emulator-apk/luna-preview.apk" \
-            OUT="$GITHUB_WORKSPACE/emulator-screenshots" \
-            bash luna-native/scripts/emulator-smoke.sh
+          script: APK="$GITHUB_WORKSPACE/emulator-apk/luna-preview.apk" OUT="$GITHUB_WORKSPACE/emulator-screenshots" bash luna-native/scripts/emulator-smoke.sh
 
       - name: Upload screenshots
         if: always()
