@@ -5,7 +5,7 @@
 set -eo pipefail
 
 ADB="${ADB:-adb}"
-PKG="${PKG:-com.luna.streaming}"
+PKG="${PKG:-com.luna.app}"
 APK="${APK:?APK env required (path to luna-preview.apk)}"
 OUT="${OUT:-emulator-screenshots}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-180}"
