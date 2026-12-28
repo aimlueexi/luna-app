@@ -187,3 +187,45 @@ jobs:
           path: luna-native/artifacts/luna-preview.apk
           if-no-files-found: error
           retention-days: 14
+
+  emulator-smoke:
+    name: Emulator UI smoke screenshots
+    needs: build-apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: luna-android-preview-apk
+          path: emulator-apk
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run emulator smoke screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            APK="$GITHUB_WORKSPACE/emulator-apk/luna-preview.apk" \
+            OUT="$GITHUB_WORKSPACE/emulator-screenshots" \
+            bash luna-native/scripts/emulator-smoke.sh
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: luna-emulator-screenshots
+          path: emulator-screenshots/
+          if-no-files-found: warn
+          retention-days: 14
