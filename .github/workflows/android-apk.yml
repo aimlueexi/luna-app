@@ -229,3 +229,32 @@ jobs:
           path: emulator-screenshots/
           if-no-files-found: warn
           retention-days: 14
+
+  test-lab:
+    name: Firebase Test Lab Robo (real device)
+    needs: build-apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: luna-android-preview-apk
+          path: apk
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+      - name: Run Robo test on real device
+        run: |
+          APK=$(find apk -name '*.apk' | head -1)
+          echo "APK: $APK"
+          gcloud firebase test android run \
+            --project=${{ secrets.FIREBASE_PROJECT_ID }} \
+            --type=robo \
+            --app="$APK" \
+            --device=model=oriole,version=34,locale=en,orientation=portrait \
+            --timeout=5m
