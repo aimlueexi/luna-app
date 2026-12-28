@@ -112,6 +112,7 @@ export function playerGeometry(input: PlayerGeometryInput) {
   const s = clamp(0.85, fsEff, 1.3);
   const budgetNormal = 2 * Math.ceil(20 * s) + 4;
   const budgetCompact = 2 * Math.ceil(16 * s) + 4;
+  const budgetTiny = 2 * Math.ceil(14 * s) + 4;
   // baseCap 竖 clamp(16, zoneH/2-42-it, 40)、横恒 40：竖屏未触
   // 下限 16 时，baseShift 单独作用使中心钮顶边 >= it+8；触下限
   // 或横屏不作此保证，额外上移（下）另以顶边守卫封顶。
@@ -120,32 +121,50 @@ export function playerGeometry(input: PlayerGeometryInput) {
     : clamp(16, zoneH / 2 - 42 - (insets.top || 0), 40);
   // 紧凑档判定以 metrics 栏高+控件显
   // 锚+正常档 budget+baseCap 预测 gapNormalBase，与当前显隐/cue/
-  // 实测栏高无关，档位不随显隐跳变。竖 w<=390 且 fs>=1.15 且
-  // 预测 deficit 才降一档 15/20->12/16；横屏不降档。
+  // 实测栏高无关，档位不随显隐跳变。竖 w<=390 且预测 deficit
+  // 才降一档 15/20->12/16，fs 门槛 w<=320 为 >1.05、其余
+  // w<=390 为 >=1.15（CR-20261228 整改轮1 M1：320 档 fs1.06/
+  // 1.10/1.14 同样 deficit，须降档保 gap 余量）；横屏不降档。
   const predAnchor = metrics.totalH + 6;
   const predNeeded = predAnchor + budgetNormal + 8 - (zoneH / 2 - 34);
   const predShift = clamp(0, predNeeded, baseCap);
   const gapNormalBase = zoneH / 2 - 34 + predShift - (predAnchor + budgetNormal);
-  const subtitleCompact = !input.landscape && input.w <= 390 && fsEff >= 1.15 && gapNormalBase < 0;
-  const subtitleFontSize = subtitleCompact ? 12 : 15;
-  const subtitleLineHeight = subtitleCompact ? 16 : 20;
-  const subtitleBudgetH = subtitleCompact ? budgetCompact : budgetNormal;
+  const subtitleCompact = !input.landscape && input.w <= 390 && (input.w <= 320 ? fsEff > 1.05 : fsEff >= 1.15) && gapNormalBase < 0;
+  // 登记退步消除①（CR-20261228，f61ffea 知情登记：竖屏 320
+  // 大字号双行字幕 gap 恰 0 零余量）：该档再降一档 tiny
+  // 11/14，budget 按 budgetTiny。tiny 随 compact（w<=320 且
+  // compact 即 tiny，不再另设 fs 门槛）。控件隐/字幕轨关时
+  // 照常派生（档位不随显隐跳变，与 compact 同口径）。
+  const subtitleTiny = !input.landscape && input.w <= 320 && subtitleCompact;
+  const subtitleFontSize = subtitleTiny ? 11 : subtitleCompact ? 12 : 15;
+  const subtitleLineHeight = subtitleTiny ? 14 : subtitleCompact ? 16 : 20;
+  const subtitleBudgetH = subtitleTiny ? budgetTiny : subtitleCompact ? budgetCompact : budgetNormal;
   const subtitleMaxWidth = Math.max(0, Math.min(input.w - 32 - (insets.left || 0) - (insets.right || 0), 720));
-  const neededShift = subtitleBottom + subtitleBudgetH + 8 - (zoneH / 2 - 34);
+  // 中心上移仍按旧 compact/normal budget 派生（中心三钮位置
+  // 零变化），tiny 省下的 budget 全数转为 subtitleGap 正余量
+  // （fs1.15/1.3 均 +4，gap 0->4）；非 tiny 档差值为 0，
+  // 几何输出与改前逐值不变。
+  const shiftBudgetH = subtitleCompact ? budgetCompact : budgetNormal;
+  const neededShift = subtitleBottom + shiftBudgetH + 8 - (zoneH / 2 - 34);
   const gated = controlsVisible && !!input.subtitleTrackEnabled;
   const baseShift = gated ? clamp(0, neededShift, baseCap) : 0;
-  const gapBase = zoneH / 2 - 34 + baseShift - (subtitleBottom + subtitleBudgetH);
+  const gapBase = zoneH / 2 - 34 + baseShift - (subtitleBottom + shiftBudgetH);
   // 额外上移只补负 gap 到 0（不补设计余量 8，最小位移），顶边
   // 守卫竖 0/横 topbarH+8 封顶不裁切中心钮。
   const topGuard = input.landscape ? topbarH + 8 : 0;
   const headroom = Math.max(0, zoneH / 2 - 34 - baseShift - topGuard);
   const centerExtraShiftUp = gated ? clamp(0, -gapBase, headroom) : 0;
   const centerShiftUp = baseShift + centerExtraShiftUp;
-  const subtitleGap = gapBase + centerExtraShiftUp;
-  // 转圈上移 4（半高 36 比中心半高 34 多 2，净
-  // spinnerGap=subtitleGap+2，控件显）；尺寸/布局不变。
-  const spinnerShiftUp = 4;
-  const spinnerGap = zoneH / 2 - 36 + centerShiftUp + spinnerShiftUp - (subtitleBottom + subtitleBudgetH);
+  const subtitleGap = gapBase + centerExtraShiftUp + (shiftBudgetH - subtitleBudgetH);
+  // 登记退步消除②（CR-20261228，f61ffea 知情登记：320 竖屏
+  // 转圈 72 直径顶弧越界 6）：竖屏 w<=320 转圈缩至 64（与
+  // 主钮同径）且不上移，顶边回到区内、下弧与双行字幕顶
+  // gap>=2；其余档 72/上移 4 不变（半高 36 比中心半高 34
+  // 多 2，净 spinnerGap=subtitleGap+2，控件显）。spinnerGap
+  // 按实际半高 spinnerSize/2 与实际字幕 budget 计算。
+  const spinnerSize = !input.landscape && input.w <= 320 ? 64 : 72;
+  const spinnerShiftUp = spinnerSize === 64 ? 0 : 4;
+  const spinnerGap = zoneH / 2 - spinnerSize / 2 + centerShiftUp + spinnerShiftUp - (subtitleBottom + subtitleBudgetH);
   // HUD fontScale 不钳制（只 ||1 回落，另挡非有限值防 NaN/Inf
   // 污染几何）；封顶时 pill 顶边 = topbarH + 8，横屏常态 66。
   const hudFs = typeof fs === "number" && Number.isFinite(fs) && fs > 0 ? fs : 1;
@@ -154,7 +173,7 @@ export function playerGeometry(input: PlayerGeometryInput) {
     centerGap, lockPlacement, subtitleBottom, subtitleLeft, subtitleRight,
     bottomBar: metrics, centerShiftUp, centerExtraShiftUp, subtitleMaxWidth, subtitleBudgetH,
     subtitleGap, hudShiftUp,
-    subtitleCompact, subtitleFontSize, subtitleLineHeight,
-    spinnerShiftUp, spinnerGap,
+    subtitleCompact, subtitleTiny, subtitleFontSize, subtitleLineHeight,
+    spinnerSize, spinnerShiftUp, spinnerGap,
   };
 }

@@ -265,17 +265,27 @@ const oracle = (input: GeoIn) => {
   const gapNormalBase = zoneH / 2 - 34
     + clamp(predAnchor + budgetNormal + 8 - (zoneH / 2 - 34), 0, shiftCap)
     - (predAnchor + budgetNormal);
-  const subtitleCompact = !landscape && w <= 390 && fsEff >= 1.15 && gapNormalBase < 0;
-  const subtitleBudgetH = subtitleCompact ? 2 * Math.ceil(16 * s) + 4 : budgetNormal;
-  const neededShift = subtitleBottom + subtitleBudgetH + 8 - (zoneH / 2 - 34);
+  // CR-20261228：w<=320 compact 门槛 fs>1.05（审查 M1），
+  // 321-390 仍 fs>=1.15 不放宽；tiny 随 compact（仅竖
+  // w<=320）budget 按 14 行高，shift 按旧 compact/normal
+  // budget 派生，tiny 节省量全数转为 gap 余量（320 gap0->4）。
+  const subtitleCompact = !landscape && gapNormalBase < 0
+    && (w <= 320 ? fsEff > 1.05 : w <= 390 && fsEff >= 1.15);
+  const subtitleTiny = !landscape && w <= 320 && subtitleCompact;
+  const budgetCompact = 2 * Math.ceil(16 * s) + 4;
+  const subtitleBudgetH = subtitleTiny
+    ? 2 * Math.ceil(14 * s) + 4
+    : subtitleCompact ? budgetCompact : budgetNormal;
+  const shiftBudgetH = subtitleCompact ? budgetCompact : budgetNormal;
+  const neededShift = subtitleBottom + shiftBudgetH + 8 - (zoneH / 2 - 34);
   const gated = controlsVisible && !!input.subtitleTrackEnabled;
   const baseShift = gated ? clamp(neededShift, 0, shiftCap) : 0;
-  const gapBase = zoneH / 2 - 34 + baseShift - (subtitleBottom + subtitleBudgetH);
+  const gapBase = zoneH / 2 - 34 + baseShift - (subtitleBottom + shiftBudgetH);
   const topGuard = landscape ? 46 + 8 : 0;
   const headroom = Math.max(0, zoneH / 2 - 34 - baseShift - topGuard);
   const centerExtraShiftUp = gated ? clamp(-gapBase, 0, headroom) : 0;
   const centerShiftUp = baseShift + centerExtraShiftUp;
-  const subtitleGap = gapBase + centerExtraShiftUp;
+  const subtitleGap = gapBase + centerExtraShiftUp + (shiftBudgetH - subtitleBudgetH);
   return { zoneH, metrics, barH, subtitleBottom, subtitleBudgetH, neededShift, shiftCap, centerShiftUp, subtitleGap };
 };
 // 旧基线 gap（瘦身前：progress 竖36/横28、controls44、pad6+ib、
@@ -380,9 +390,12 @@ describe("A1 几何矩阵：gap 逐格/包络>=0/残留登记", () => {
 
   it("§4.1 竖屏登记表逐格硬编码（it0，fs0.85/1/1.15/1.3）：点播+直播 gap 精确、残留不劣于登记", () => {
     // [w, 点播四格, 直播四格]（方案 §4.1 精确值）
-    // 小退步三条后登记（compact+extraShift）：矩阵内全>=0
+    // 小退步三条后登记（compact+extraShift）：矩阵内全>=0；
+    // CR-20261228 tiny 同步：320 点播 fs1.15/1.3 gap0->4、
+    // 直播 fs1.3 gap4->8（直播 fs1.15 无 deficit 不降档仍0），
+    // 非 320 行逐值不变。
     const table: Array<[number, number[], number[]]> = [
-      [320, [0, 0, 0, 0], [8, 6, 0, 4]],
+      [320, [0, 0, 4, 4], [8, 6, 0, 8]],
       [360, [3.25, 0, 0, 0], [8, 8, 8, 5.25]],
       [390, [8, 5.6875, 7.6875, 3.6875], [8, 8, 8, 8]],
       [412, [8, 8, 5.875, 0], [8, 8, 8, 8]],
@@ -506,7 +519,7 @@ describe("A1 几何矩阵：gap 逐格/包络>=0/残留登记", () => {
     expect(combos).toBe(810);
     expect(envelope).toBe(342);
     expect(residual).toBe(0);
-    expect(saturated).toBe(297);
+    expect(saturated).toBe(303); // CR-20261228：320直播fs1.3/2 it0 共6格 gap4->8 入饱和
     expect(failures).toEqual([]);
   });
 

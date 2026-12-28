@@ -13,18 +13,24 @@
 //     （名义触摸44）；onLayout 实测扣12 入 geo（72->锚66，禁72
 //     直当 barH）。骨架同构镜像但无 hitSlop、progressbar+disabled
 //     不变、actionArea 预留 totalH。直播无垫层无进度行。
-//  ② playerGeometry：compact=!横&&w<=390&&fs有效>=1.15&&
-//     gapNormalBase<0（metrics 预测、与显隐/cue 无关）；字号/行高
-//     compact 12/16 否则 15/20；budget=2*ceil(行高*s)+4，
-//     s=clamp(0.85,fs有效,1.3)，fs 非有限/<=0 回落1；
-//     baseShift=clamp(0,needed,baseCap)（仅控件显+轨开）；
-//     extraShift=clamp(0,-gapBase,headroom)，headroom 以顶边守卫
-//     竖0/横 topbarH+8 封顶；centerShiftUp=base+extra；
-//     返回 subtitleCompact/subtitleFontSize/subtitleLineHeight/
-//     centerExtraShiftUp/spinnerShiftUp(=4)/spinnerGap。
+//  ② playerGeometry：compact=!横&&gapNormalBase<0&&
+//     (w<=320?fs有效>1.05:w<=390&&fs有效>=1.15)（metrics 预测、
+//     与显隐/cue 无关；CR-20261228 审查 M1：320 档门槛降至
+//     fs>1.05，非 320 档门槛不变）；tiny=!横&&w<=320&&compact，
+//     字号/行高 tiny 11/14、compact 12/16、否则 15/20；
+//     budget=2*ceil(行高*s)+4，s=clamp(0.85,fs有效,1.3)，
+//     fs 非有限/<=0 回落1；shift 按旧 compact/normal budget
+//     派生不变，tiny 节省量全数转为 gap 余量（320 大字号
+//     gap0->4）；baseShift=clamp(0,needed,baseCap)（仅控件显+
+//     轨开）；extraShift=clamp(0,-gapBase,headroom)，headroom
+//     以顶边守卫竖0/横 topbarH+8 封顶；centerShiftUp=base+extra；
+//     返回 subtitleCompact/subtitleTiny/subtitleFontSize/
+//     subtitleLineHeight/centerExtraShiftUp/spinnerSize/
+//     spinnerShiftUp/spinnerGap。
 //     矩阵 320/360/390×fs1/1.3/1.5×横竖×直播点播 gap>=0。
-//  ③ 转圈 translateY(-4)、尺寸72 不变；spinnerGap=gap+2（控件
-//     显），控件隐加载竖320紧凑档恰0；骨架转圈不上移。
+//  ③ 转圈竖 w<=320 尺寸64/translateY(0)，其余尺寸72/
+//     translateY(-4) 不变；spinnerGap=gap+2（控件显），控件隐
+//     加载竖320 tiny 档 spinnerGap=4；骨架转圈不上移。
 // 守护型（修前应绿）用例名带「守护」。
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
@@ -269,34 +275,43 @@ const oracle = (input: GeoIn) => {
   const s = clamp(fsEff, 0.85, 1.3);
   const budgetNormal = 2 * Math.ceil(20 * s) + 4;
   const budgetCompact = 2 * Math.ceil(16 * s) + 4;
+  const budgetTiny = 2 * Math.ceil(14 * s) + 4;
   const baseCap = landscape ? 40 : clamp(zoneH / 2 - 42 - insets.top, 16, 40);
   // 档位预测：metrics 栏高+控件显锚+正常档 budget+baseCap，
-  // 与当前显隐/cue/实测栏高无关。
+  // 与当前显隐/cue/实测栏高无关。CR-20261228：w<=320 compact
+  // 门槛 fs>1.05（审查 M1），321-390 仍 fs>=1.15 不放宽；
+  // tiny 随 compact（仅竖 w<=320）。
   const predAnchor = metrics.totalH + 6;
   const predNeeded = predAnchor + budgetNormal + 8 - (zoneH / 2 - 34);
   const predShift = clamp(predNeeded, 0, baseCap);
   const gapNormalBase = zoneH / 2 - 34 + predShift - (predAnchor + budgetNormal);
-  const subtitleCompact = !landscape && w <= 390 && fsEff >= 1.15 && gapNormalBase < 0;
-  const subtitleFontSize = subtitleCompact ? 12 : 15;
-  const subtitleLineHeight = subtitleCompact ? 16 : 20;
-  const subtitleBudgetH = subtitleCompact ? budgetCompact : budgetNormal;
-  const neededShift = subtitleBottom + subtitleBudgetH + 8 - (zoneH / 2 - 34);
+  const subtitleCompact = !landscape && gapNormalBase < 0
+    && (w <= 320 ? fsEff > 1.05 : w <= 390 && fsEff >= 1.15);
+  const subtitleTiny = !landscape && w <= 320 && subtitleCompact;
+  const subtitleFontSize = subtitleTiny ? 11 : subtitleCompact ? 12 : 15;
+  const subtitleLineHeight = subtitleTiny ? 14 : subtitleCompact ? 16 : 20;
+  const subtitleBudgetH = subtitleTiny ? budgetTiny : subtitleCompact ? budgetCompact : budgetNormal;
+  // shift 按旧 compact/normal budget 派生（中心钮位置不变），
+  // tiny 节省量全数转为 subtitleGap 余量。
+  const shiftBudgetH = subtitleCompact ? budgetCompact : budgetNormal;
+  const neededShift = subtitleBottom + shiftBudgetH + 8 - (zoneH / 2 - 34);
   const gated = controlsVisible && !!input.subtitleTrackEnabled;
   const baseShift = gated ? clamp(neededShift, 0, baseCap) : 0;
-  const gapBase = zoneH / 2 - 34 + baseShift - (subtitleBottom + subtitleBudgetH);
+  const gapBase = zoneH / 2 - 34 + baseShift - (subtitleBottom + shiftBudgetH);
   const topbarH = input.topbarH ?? (landscape ? 46 : 6 + insets.top + 44);
   const topGuard = landscape ? topbarH + 8 : 0;
   const headroom = Math.max(0, zoneH / 2 - 34 - baseShift - topGuard);
   const centerExtraShiftUp = gated ? clamp(-gapBase, 0, headroom) : 0;
   const centerShiftUp = baseShift + centerExtraShiftUp;
-  const subtitleGap = gapBase + centerExtraShiftUp;
-  const spinnerShiftUp = 4;
-  const spinnerGap = zoneH / 2 - 36 + centerShiftUp + spinnerShiftUp - (subtitleBottom + subtitleBudgetH);
+  const subtitleGap = gapBase + centerExtraShiftUp + (shiftBudgetH - subtitleBudgetH);
+  const spinnerSize = !landscape && w <= 320 ? 64 : 72;
+  const spinnerShiftUp = spinnerSize === 64 ? 0 : 4;
+  const spinnerGap = zoneH / 2 - spinnerSize / 2 + centerShiftUp + spinnerShiftUp - (subtitleBottom + subtitleBudgetH);
   return {
     zoneH, metrics, barH, subtitleBottom, subtitleBudgetH, budgetNormal,
-    gapNormalBase, subtitleCompact, subtitleFontSize, subtitleLineHeight,
+    gapNormalBase, subtitleCompact, subtitleTiny, subtitleFontSize, subtitleLineHeight,
     neededShift, baseCap, baseShift, gapBase, headroom, centerExtraShiftUp,
-    centerShiftUp, subtitleGap, spinnerShiftUp, spinnerGap,
+    centerShiftUp, subtitleGap, spinnerSize, spinnerShiftUp, spinnerGap,
     topEdge: zoneH / 2 - 34 - centerShiftUp,
   };
 };
@@ -314,9 +329,12 @@ const checkGeo = (input: GeoIn, tag: string, failures: string[]) => {
   close(g.subtitleBudgetH, o.subtitleBudgetH, `${tag} subtitleBudgetH`, failures);
   close(g.subtitleGap, o.subtitleGap, `${tag} subtitleGap`, failures);
   close(g.spinnerGap, o.spinnerGap, `${tag} spinnerGap`, failures);
-  close(g.spinnerShiftUp, 4, `${tag} spinnerShiftUp`, failures);
+  close(g.spinnerShiftUp, o.spinnerShiftUp, `${tag} spinnerShiftUp`, failures);
+  close(g.spinnerSize, o.spinnerSize, `${tag} spinnerSize`, failures);
   if (g.subtitleCompact !== o.subtitleCompact)
     failures.push(`${tag} subtitleCompact=${g.subtitleCompact} want=${o.subtitleCompact}`);
+  if (g.subtitleTiny !== o.subtitleTiny)
+    failures.push(`${tag} subtitleTiny=${g.subtitleTiny} want=${o.subtitleTiny}`);
   if (g.subtitleFontSize !== o.subtitleFontSize)
     failures.push(`${tag} subtitleFontSize=${g.subtitleFontSize} want=${o.subtitleFontSize}`);
   if (g.subtitleLineHeight !== o.subtitleLineHeight)
@@ -411,7 +429,7 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
             const { g } = checkGeo(input, tag, failures);
             if (!(g.subtitleGap >= -1e-9)) failures.push(`${tag} gap=${g.subtitleGap}<0`);
             if (!(g.spinnerGap >= -1e-9)) failures.push(`${tag} spinnerGap=${g.spinnerGap}<0`);
-            // 控件显转圈净空=字幕 gap+2（半高差2+上移4）
+            // 控件显转圈净空=字幕 gap+2（72/4 与 320 档 64/0 均差2）
             if (Math.abs(g.spinnerGap - (g.subtitleGap + 2)) > 1e-9)
               failures.push(`${tag} spinnerGap 非 gap+2`);
             // 中心顶边不越守卫：竖>=0、横>=topbarH+8=54
@@ -423,18 +441,18 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
     expect(failures).toEqual([]);
   });
 
-  it("竖屏登记表逐格硬编码（方案§4.2）：点播/直播 gap、shift、档位精确，最差格恰0零余量", () => {
+  it("竖屏登记表逐格硬编码（方案§4.2+CR-20261228）：点播/直播 gap、shift、档位精确，320大字号gap=4有余量", () => {
     // [w, isLive, fs, gap, shift, compact, budget]
     const table: Array<[number, boolean, number, number, number, boolean, number]> = [
       [320, false, 1, 0, 54, false, 44],
-      [320, false, 1.3, 0, 56, true, 46],
-      [320, false, 1.5, 0, 56, true, 46],
+      [320, false, 1.3, 4, 56, true, 42], // tiny 11/14，gap0->4
+      [320, false, 1.5, 4, 56, true, 42],
       [360, false, 1, 0, 42.75, false, 44],
       [360, false, 1.3, 0, 44.75, true, 46],
       [390, false, 1, 5.6875, 40, false, 44],
       [390, false, 1.3, 3.6875, 40, true, 46],
       [320, true, 1, 6, 40, false, 44],
-      [320, true, 1.3, 4, 40, true, 46],
+      [320, true, 1.3, 8, 40, true, 42], // tiny，gap4->8
       // 直播非 deficit 格 shift=neededShift（§1 公式：锚46+budget+8
       // -(zoneH/2-34)），gap 恰 8；旧硬编码多加 2~4 与 oracle 矛盾，
       // 按公式更正（360/fs1 needed30.75、390/fs1 22.3125、
@@ -504,11 +522,11 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
           };
           const tag = `w${w} fs${fontScale} it${top}`;
           const { g, o } = checkGeo(input, tag, failures);
-          // deficit 格（it0 gap恰0）：extra 等量补 baseCap 损失，
+          // deficit 格（it0 extra>0，含 320 tiny gap=4）：extra 等量补 baseCap 损失，
           // 最终 shift/gap 与 it0 相同；非 deficit 格（390）it 大
           // 时 baseCap 跌破下限16、extra 只补到 gap0，shift 小于
           // it0（方案§4.2敏感性表述仅 deficit 格成立，按§1公式）。
-          if (Math.abs(base.subtitleGap) <= 1e-9) {
+          if (base.centerExtraShiftUp > 1e-9) {
             if (Math.abs(g.centerShiftUp - base.centerShiftUp) > 1e-9)
               failures.push(`${tag} deficit格 shift=${g.centerShiftUp} 与 it0=${base.centerShiftUp} 不同`);
             if (Math.abs(g.subtitleGap - base.subtitleGap) > 1e-9)
@@ -561,15 +579,15 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
     ] as Array<[string, GeoIn]>) {
       const { g } = checkGeo(input, tag, failures);
       if (g.subtitleCompact !== true) failures.push(`${tag} compact 应恒 true`);
-      if (g.subtitleFontSize !== 12 || g.subtitleLineHeight !== 16)
-        failures.push(`${tag} 字号/行高=${g.subtitleFontSize}/${g.subtitleLineHeight} want=12/16`);
+      if (g.subtitleFontSize !== 11 || g.subtitleLineHeight !== 14)
+        failures.push(`${tag} 字号/行高=${g.subtitleFontSize}/${g.subtitleLineHeight} want=11/14`);
       if (tag !== "控件显+轨开" && (g.centerShiftUp !== 0 || g.centerExtraShiftUp !== 0))
         failures.push(`${tag} shift/extra=${g.centerShiftUp}/${g.centerExtraShiftUp} want=0/0`);
     }
     expect(failures).toEqual([]);
   });
 
-  it("控件隐加载转圈：竖320 fs1 spinnerGap+2、fs1.3/1.5 紧凑档恰0，360/390逐格精确（直播大字号不降档非同值）", () => {
+  it("控件隐加载转圈：竖320 fs1 spinnerGap=2、fs1.3/1.5 tiny档=4，360/390逐格精确（直播大字号不降档非同值）", () => {
     // 方案 §4.3「360/390>=11、直播同值」与 §3 档位判定矛盾：
     // 直播 360/390 fs1.3 无 deficit 不降档，budget56（非紧凑46），
     // spinnerGap=zoneH/2-44-budget 分别 1.25/9.6875（仍>=0）。
@@ -578,8 +596,8 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
     // [w][isLive][fs] 精确 spinnerGap
     const wantGap: Record<number, Record<string, Record<string, number>>> = {
       320: {
-        false: { "1": 2, "1.3": 0, "1.5": 0 },
-        true: { "1": 2, "1.3": 0, "1.5": 0 },
+        false: { "1": 2, "1.3": 4, "1.5": 4 },
+        true: { "1": 2, "1.3": 4, "1.5": 4 },
       },
       360: {
         false: { "1": 13.25, "1.3": 11.25, "1.5": 11.25 },
@@ -638,9 +656,9 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
     }
   });
 
-  it("矩阵外 w280 饱和登记：顶边恰0不裁切、gap 残留负值精确（fs1.3 约-22.5、fs1 -20.5），不假称达标", () => {
+  it("矩阵外 w280 饱和登记：顶边恰0不裁切、gap 残留负值精确（fs1.3 tiny 约-18.5、fs1 -20.5），不假称达标", () => {
     const failures: string[] = [];
-    for (const [fontScale, wantGap] of [[1.3, -22.5], [1, -20.5]] as Array<[number, number]>) {
+    for (const [fontScale, wantGap] of [[1.3, -18.5], [1, -20.5]] as Array<[number, number]>) {
       const input: GeoIn = {
         w: 280, h: 844, landscape: false, insets: Z,
         controlsVisible: true, fontScale, subtitleTrackEnabled: true,
@@ -824,20 +842,20 @@ describe("① Player 组件：进度触摸44/视觉20、垫层结构、锚位防
   });
 });
 
-describe("②③ Player 组件：紧凑档字幕、中心上移、转圈上移4", () => {
+describe("②③ Player 组件：tiny/紧凑档字幕、中心上移、非320转圈上移4", () => {
   const cueStyleOf = (utils: any) => {
     const overlay = utils.getByTestId("player-subtitle-overlay");
     const cue = within(overlay).getByText(/字幕标记文本/);
     return { overlay, cue, cs: flat(cue.props.style) };
   };
 
-  it("竖320/fs1.3 紧凑档：字幕12/16、中心上移56、锚66、maxFontSizeMultiplier1.3/paddingVertical2不变", async () => {
+  it("竖320/fs1.3 tiny档：字幕11/14、中心上移56、锚66、maxFontSizeMultiplier1.3/paddingVertical2不变", async () => {
     setWindow(320, 844, 1.3);
     const utils = await renderPlayer();
     await showCue();
     const { overlay, cue, cs } = cueStyleOf(utils);
-    expect(cs.fontSize).toBe(12);
-    expect(cs.lineHeight).toBe(16);
+    expect(cs.fontSize).toBe(11);
+    expect(cs.lineHeight).toBe(14);
     expect(cs.paddingVertical).toBe(2);
     expect(cue.props.maxFontSizeMultiplier).toBe(1.3);
     expect(bottomOf(overlay)).toBe(66);
@@ -875,7 +893,7 @@ describe("②③ Player 组件：紧凑档字幕、中心上移、转圈上移4"
     expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(40, 9);
   });
 
-  it("转圈上移4：size72不变、translateY-4、pointerEvents none 不挡暂停", async () => {
+  it("竖390转圈上移4（非320守护）：size72不变、translateY-4、pointerEvents none 不挡暂停", async () => {
     const utils = await renderPlayer();
     // 首帧前加载态：转圈在场
     const spinner = walkAll(utils).find((n) => n.props?.size === 72);

@@ -1853,10 +1853,12 @@ export function PlayerPage({
                 >
                   <Feather name={intentPlaying ? "pause" : "play"} size={28} color={C.textOnMedia} />
                 </Pressable>
-                {/* 转圈绕主钮外圈：size 数值 72（large 直径仅 36 非外圈），
-                    树序在主钮之后置其上，pointerEvents none 不挡暂停点击 */}
+                {/* 转圈绕主钮：size 由 geo.spinnerSize 派生（常规 72 外圈、
+                    竖屏 w<=320 为 64 与主钮同径消顶弧越界，CR-20261228；
+                    large 直径仅 36 非外圈），76 wrap 内居中，树序在主钮
+                    之后置其上，pointerEvents none 不挡暂停点击 */}
                 {isLoading || (buffering && !userPaused && !error && !ended && !locked) ? (
-                  <ActivityIndicator pointerEvents="none" color={C.onPurple} size={72} style={[styles.centerSpinner, { transform: [{ translateY: -geo.spinnerShiftUp }] }]} />
+                  <ActivityIndicator pointerEvents="none" color={C.onPurple} size={geo.spinnerSize} style={[styles.centerSpinner, { width: geo.spinnerSize, height: geo.spinnerSize, top: (76 - geo.spinnerSize) / 2, left: (76 - geo.spinnerSize) / 2, transform: [{ translateY: -geo.spinnerShiftUp }] }]} />
                 ) : null}
               </View>
               {centerSideVisible ? (
@@ -2148,7 +2150,7 @@ export function PlayerPage({
             ]}
           >
             {/* L新4 不双缩放：字号/行高由 geo 派生（正常 15/20、
-                紧凑 12/16），只靠 maxFontSizeMultiplier 封顶系统
+                紧凑 12/16、tiny 11/14），只靠 maxFontSizeMultiplier 封顶系统
                 fontScale 缩放一次（旧写法 fontSize 先按 fontScale
                 放大、multiplier 再放大一遍） */}
             <Text style={[styles.subtitleText, { maxWidth: geo.subtitleMaxWidth, fontSize: geo.subtitleFontSize, lineHeight: geo.subtitleLineHeight }]} maxFontSizeMultiplier={1.3}>{activeCue.text}</Text>
@@ -2359,8 +2361,9 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     justifyContent: "center",
   },
   centerMainWrap: { width: 76, height: 76, alignItems: "center", justifyContent: "center" },
-  // 76 wrap 内居中 72 外圈（主钮 64），不溢出不压 ±10
-  centerSpinner: { position: "absolute", top: 2, left: 2, width: 72, height: 72 },
+  // 尺寸/居中偏移由使用处按 geo.spinnerSize 内联（76 wrap 内
+  // 居中，不溢出不压 ±10），此处只留绝对定位
+  centerSpinner: { position: "absolute" },
   centerMainBtn: {
     width: 64,
     height: 64,

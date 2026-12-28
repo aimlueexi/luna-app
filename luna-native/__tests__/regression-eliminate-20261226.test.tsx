@@ -45,6 +45,8 @@
 // 档字幕12/16、budget 按档位行高、extraShift 只补负 gap 到0
 // （中心顶边守卫竖0/横 topbarH+8），残留 gap 口径由「精确登记
 // 负值」更新为「补到>=0」；纯函数 oracle 与组件硬编码均已同步。
+// CR-20261228 再同步：320 档 tiny 11/14（gap0->4）、转圈64/0、
+// compact 门槛 w<=320 降 fs>1.05（M1，非320档不变）。
 // 只改测试不改业务代码。守护型（修前应绿）用例名带「守护」。
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
@@ -265,22 +267,31 @@ const oracle = (input: GeoIn) => {
   const budgetNormal = 2 * Math.ceil(20 * s) + 4;
   const subtitleMaxWidth = Math.max(0, Math.min(w - 32 - insets.left - insets.right, 720));
   const shiftCap = landscape ? 40 : clamp(zoneH / 2 - 42 - insets.top, 16, 40);
-  // 小退步三条同步：compact 档位（metrics 预测）+extraShift 补 gap 到0
+  // 小退步三条同步：compact 档位（metrics 预测）+extraShift 补 gap 到0；
+  // CR-20261228：w<=320 compact 门槛 fs>1.05（审查 M1），321-390
+  // 仍 fs>=1.15 不放宽；tiny 随 compact（仅竖 w<=320）11/14，
+  // shift 按旧 compact/normal budget 派生，tiny 节省量转 gap 余量。
   const predAnchor = metrics.progressH + metrics.controlsH + metrics.bottomPad + 6;
   const gapNormalBase = zoneH / 2 - 34
     + clamp(predAnchor + budgetNormal + 8 - (zoneH / 2 - 34), 0, shiftCap)
     - (predAnchor + budgetNormal);
-  const subtitleCompact = !landscape && w <= 390 && fsEff >= 1.15 && gapNormalBase < 0;
-  const subtitleBudgetH = subtitleCompact ? 2 * Math.ceil(16 * s) + 4 : budgetNormal;
-  const neededShift = subtitleBottom + subtitleBudgetH + 8 - (zoneH / 2 - 34);
+  const subtitleCompact = !landscape && gapNormalBase < 0
+    && (w <= 320 ? fsEff > 1.05 : w <= 390 && fsEff >= 1.15);
+  const subtitleTiny = !landscape && w <= 320 && subtitleCompact;
+  const budgetCompact = 2 * Math.ceil(16 * s) + 4;
+  const subtitleBudgetH = subtitleTiny
+    ? 2 * Math.ceil(14 * s) + 4
+    : subtitleCompact ? budgetCompact : budgetNormal;
+  const shiftBudgetH = subtitleCompact ? budgetCompact : budgetNormal;
+  const neededShift = subtitleBottom + shiftBudgetH + 8 - (zoneH / 2 - 34);
   const gated = controlsVisible && !!input.subtitleTrackEnabled;
   const baseShift = gated ? clamp(neededShift, 0, shiftCap) : 0;
-  const gapBase = zoneH / 2 - 34 + baseShift - (subtitleBottom + subtitleBudgetH);
+  const gapBase = zoneH / 2 - 34 + baseShift - (subtitleBottom + shiftBudgetH);
   const topbarForGuard = input.topbarH ?? (landscape ? 46 : 6 + insets.top + 44);
   const headroom = Math.max(0, zoneH / 2 - 34 - baseShift - (landscape ? topbarForGuard + 8 : 0));
   const centerExtraShiftUp = gated ? clamp(-gapBase, 0, headroom) : 0;
   const centerShiftUp = baseShift + centerExtraShiftUp;
-  const subtitleGap = gapBase + centerExtraShiftUp;
+  const subtitleGap = gapBase + centerExtraShiftUp + (shiftBudgetH - subtitleBudgetH);
   const topbarH = input.topbarH ?? (landscape ? 46 : 6 + insets.top + 44);
   const hudFs = typeof fs === "number" && Number.isFinite(fs) && fs > 0 ? fs : 1;
   const hudShiftUp = Math.min(66, zoneH / 2 - topbarH - 8 - (7 + 11 * hudFs));
@@ -321,12 +332,12 @@ describe("退步1纯函数：playerGeometry 中心上移/字幕预算/间隙公�
       // gap 补到0（小退步三条；竖 ib 不入 barH，bar 恒60）
       [{ ...P390, insets: { top: 47, left: 0, right: 0, bottom: 34 } }, 34.3125, 0, 44, 358],
       // 竖点播窄屏大字体大 inset 最差：320/top47/bottom34/fs1.3
-      // compact budget46，shift56 顶边恰0、gap恰0
+      // tiny budget42，shift56 顶边恰0、gap=4（CR-20261228）
       [{
         w: 320, h: 844, landscape: false,
         insets: { top: 47, left: 0, right: 0, bottom: 34 },
         controlsVisible: true, fontScale: 1.3, subtitleTrackEnabled: true,
-      }, 56, 0, 46, 288],
+      }, 56, 4, 42, 288],
       // 竖直播 390 fs0.85 达标：needed16.3125<=cap40，gap 恰 8
       [{ ...P390, isLive: true, fontScale: 0.85 }, 16.3125, 8, 38, 358],
       // 竖直播 430 fs0.85 达标：shift5.0625，gap 恰 8
@@ -617,8 +628,9 @@ const bottomOf = (node: any): number => {
   return NaN;
 };
 const centerShift = (utils: any) => shiftUpOf(utils.getByLabelText("暂停"));
-// 小退步三条同步：紧凑档（竖 w<=390/fs>=1.15/deficit）字号12/16，
-// 其余正常档15/20；调用方按档位传值，其余样式断言不删减。
+// 小退步三条+CR-20261228 同步：tiny 档（竖 w<=320/compact）
+// 字号11/14、紧凑档12/16、其余正常档15/20；调用方按档位
+// 传值，其余样式断言不删减。
 const expectSubtitleStyle = (
   utils: any, maxWidth: number, fontSize = 15, lineHeight = 20,
 ) => {
@@ -878,10 +890,11 @@ describe("退步2组件：三处HUD同用 geo.hudShiftUp、pill顶边=topbarH+8"
     const sharedPadding = (src.match(/hudPaddingBottom/g) || []).length >= 4;
     const directGeo = (src.match(/geo\.hudShiftUp/g) || []).length >= 3;
     expect(sharedPadding || directGeo).toBe(true);
-    // 字幕样式基线已迁 geo 派生（正常15/20、紧凑12/16）：静态样式
-    // 只留 paddingVertical2，不得再写死 fontSize/lineHeight 覆盖 geo；
-    // Player 使用处须消费 geo.subtitleFontSize/subtitleLineHeight，
-    // 且 landscapeLayout 派生值仍锁正常15/20、紧凑12/16。
+    // 字幕样式基线已迁 geo 派生（正常15/20、紧凑12/16、tiny
+    // 11/14）：静态样式只留 paddingVertical2，不得再写死
+    // fontSize/lineHeight 覆盖 geo；Player 使用处须消费
+    // geo.subtitleFontSize/subtitleLineHeight，且 landscapeLayout
+    // 三档派生表达式仍锁 tiny11/14、紧凑12/16、正常15/20。
     const styleBlock = src.match(/subtitleText:\s*\{[\s\S]{0,400}?\}/);
     expect(styleBlock).not.toBeNull();
     expect(styleBlock![0]).not.toMatch(/fontSize:/);
@@ -890,7 +903,7 @@ describe("退步2组件：三处HUD同用 geo.hudShiftUp、pill顶边=topbarH+8"
     expect(src).toMatch(/fontSize:\s*geo\.subtitleFontSize/);
     expect(src).toMatch(/lineHeight:\s*geo\.subtitleLineHeight/);
     const geoSrc = fs.readFileSync(path.join(__dirname, "..", "src", "landscapeLayout.ts"), "utf8");
-    expect(geoSrc).toMatch(/subtitleFontSize\s*=\s*subtitleCompact\s*\?\s*12\s*:\s*15/);
-    expect(geoSrc).toMatch(/subtitleLineHeight\s*=\s*subtitleCompact\s*\?\s*16\s*:\s*20/);
+    expect(geoSrc).toMatch(/subtitleFontSize\s*=\s*subtitleTiny\s*\?\s*11\s*:\s*subtitleCompact\s*\?\s*12\s*:\s*15/);
+    expect(geoSrc).toMatch(/subtitleLineHeight\s*=\s*subtitleTiny\s*\?\s*14\s*:\s*subtitleCompact\s*\?\s*16\s*:\s*20/);
   });
 });
