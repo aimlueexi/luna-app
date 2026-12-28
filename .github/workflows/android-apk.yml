@@ -45,6 +45,12 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Lint (hooks rules)
+        run: npm run lint
+
+      - name: Any ratchet
+        run: npm run check:any
+
       - name: Run tests
         run: npm test -- --ci
 
