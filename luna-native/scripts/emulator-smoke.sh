@@ -167,9 +167,8 @@ dump_failure() { # 失败取证：logcat 关键行 + dumpsys 原始输出，打�
 }
 
 launch_app() {
-  log "am start output:"
-  "$ADB" shell am start -n "$PKG/.MainActivity" 2>&1 | tee -a "$LOG" \
-    || "$ADB" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>&1 | tee -a "$LOG"
+  log "monkey launch output:"
+  "$ADB" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>&1 | tee -a "$LOG"
 }
 
 log "cold start $PKG"
