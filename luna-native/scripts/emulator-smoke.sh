@@ -22,8 +22,10 @@ command -v "$ADB" >/dev/null 2>&1 || die "adb not found: $ADB"
 command -v python3 >/dev/null 2>&1 || die "python3 not found (needed to parse UI dump)"
 
 # --- 等设备就绪：状态 device 且 boot_completed=1，条件轮询不死等 ---
+# wait_device [超时秒]：等状态 device 且 boot_completed=1；超时返回 1（由调用方决定 die 还是降级），不死等
 wait_device() {
-  local deadline=$((SECONDS + BOOT_TIMEOUT)) state boot
+  local timeout="${1:-$BOOT_TIMEOUT}" deadline state boot
+  deadline=$((SECONDS + timeout))
   while [ "$SECONDS" -lt "$deadline" ]; do
     state="$("$ADB" get-state 2>/dev/null || true)"
     if [ "$state" = "device" ]; then
@@ -32,7 +34,8 @@ wait_device() {
     fi
     sleep 2
   done
-  die "device not ready within ${BOOT_TIMEOUT}s (state=${state:-unknown})"
+  log "device not ready within ${timeout}s (state=${state:-unknown})"
+  return 1
 }
 
 dump_ui() { # 输出本地 dump 文件路径
@@ -117,7 +120,9 @@ seed_sources() {
   [ "${SEED_SOURCES:-1}" = "1" ] || { log "seed skipped (SEED_SOURCES=0)"; return 0; }
   [ -f "$cfg" ] || { log "WARN: test sources not found: $cfg; home may be empty"; return 0; }
   "$ADB" root >>"$LOG" 2>&1 || { log "WARN: adb root failed; cannot seed sources, home may be empty"; return 0; }
-  "$ADB" wait-for-device >>"$LOG" 2>&1 || true
+  # adb root 会重启 adbd，设备短暂 offline 是正常现象：等它回来再继续（#43 教训：不等就往下跑，
+  # 后面冷启动失败会被误判成 App 问题）。等不回来只降级空态，冷启动前的在线检查会明确报设备丢失。
+  wait_device "${RECOVER_TIMEOUT:-60}" || { log "WARN: device did not come back after adb root; skip seed, home may be empty"; return 0; }
   local sql="$OUT/.seed.sql"
   python3 - "$cfg" "$sql" <<'PY'
 import json, sys
@@ -137,23 +142,44 @@ PY
   fi
 }
 
-wait_device
+wait_device || die "device not ready within ${BOOT_TIMEOUT}s"
 
 log "installing $APK"
-"$ADB" install -r "$APK" >>"$LOG" 2>&1 || die "adb install failed (see $LOG)"
+if ! "$ADB" install -r "$APK" >>"$LOG" 2>&1; then
+  log "install failed once; waiting for device and retrying"
+  wait_device "${RECOVER_TIMEOUT:-60}" || die "device lost during install (emulator died, not app)"
+  "$ADB" install -r "$APK" >>"$LOG" 2>&1 || die "adb install failed after retry (see $LOG)"
+fi
 "$ADB" shell pm clear "$PKG" >>"$LOG" 2>&1 || log "pm clear failed (fresh install, ignore)"
 
 seed_sources
 
-log "cold start $PKG"
-"$ADB" shell am start -n "$PKG/.MainActivity" >>"$LOG" 2>&1 \
-  || "$ADB" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >>"$LOG" 2>&1 \
-  || die "launch failed (see $LOG)"
+# 冷启动前先确认设备还在线：掉线就等恢复，等不回来明确报设备丢失，不误判成 App 启动失败（#43）
+wait_device "${RECOVER_TIMEOUT:-60}" || die "device offline before cold start (emulator died, not app)"
 
-# 等 App 到前台
+launch_app() {
+  "$ADB" shell am start -n "$PKG/.MainActivity" >>"$LOG" 2>&1 \
+    || "$ADB" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >>"$LOG" 2>&1
+}
+
+log "cold start $PKG"
+launch_app || die "launch failed (see $LOG)"
+
+# 等 App 到前台；中途掉线先等设备恢复并重拉一次，仍不行才判失败
 deadline=$((SECONDS + UI_TIMEOUT))
+relaunched=0
 until "$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -q "mCurrentFocus.*$PKG"; do
-  [ "$SECONDS" -lt "$deadline" ] || die "app not in foreground within ${UI_TIMEOUT}s"
+  if [ "$("$ADB" get-state 2>/dev/null || true)" != "device" ]; then
+    log "device went offline while waiting for foreground"
+    wait_device "${RECOVER_TIMEOUT:-60}" || die "device lost while waiting for foreground (emulator died, not app)"
+    if [ "$relaunched" = "0" ]; then
+      relaunched=1
+      log "relaunching after device recovery"
+      launch_app || die "relaunch failed (see $LOG)"
+      deadline=$((SECONDS + UI_TIMEOUT))
+    fi
+  fi
+  [ "$SECONDS" -lt "$deadline" ] || die "app not in foreground within ${UI_TIMEOUT}s (device online, app-side)"
   sleep 2
 done
 log "app in foreground"
