@@ -67,6 +67,15 @@ export function isRetryableFetchError(err: any): boolean {
       const st = Number(http[1]);
       return st === 408 || st === 429 || (st >= 500 && st <= 599) ? "T" : "D";
     }
+    // DNS 解析失败为瞬时抖动可重试（2026-12-29 真机 UnknownHost
+    // 长消息形态 TypeError('fetch failed: java.net.UnknownHost
+    // Exception: Unable to resolve host "x"')）；须在下方 TypeError
+    // 精确消息判定之前。收紧防形状误判（审查 L1）：dns 与
+    // failed/failure/error 间须有分隔符（reading 'dnsError' 驼峰
+    // 标识符不命中），且 reading '...' 读属性形状消息整体排除
+    // （reading 'unknownHost'/'host' 不误判）；App.tsx
+    // isProxyNetworkError 同口径（审查 M2）
+    if (!/\breading\s+'[^']*'/i.test(msg) && /\bunknownhost(?:exception)?\b|\bunable to resolve host\b|\bdns resolution failed\b|\bdns(?:[\s_-]+(?:resolution|lookup|resolve))?[\s_-]+(?:failed|failure|error)\b|\benotfound\b|\beai_again\b|\bgetaddrinfo\b|\bno address associated with hostname\b/i.test(msg)) return "T";
     // S4 TypeError 细分：仅已知网络型消息可重试（RN/Hermes
     // "Network request failed"、浏览器 "Failed to fetch"/"Load
     // failed"、Node undici "fetch failed"、Firefox
@@ -1503,6 +1512,16 @@ export type SourceLatestOptions = {
 // 4000）内仍无满额源，或全源落定，取条数最多者终局。暂定胜出源的
 // ac=list 迟到到达时回填 best.classes（仅当它仍是 best），终局取已
 // 到达的分类表；截止先到则 abort 在途 ac=list、取当时已到达者。
+// 默认源先上屏（2026-12-29 原型）：传 opts 且池内有有效默认源时，
+// 默认源未落定前非默认源的暂定/满额终局一律扣住不发；默认源非空
+// <targetCount 先经 onProvisional 暂定上屏，其后扣住的满额源终局
+// 替换（无满额则扣住的条数更多者再暂定、继续补齐）；默认源满额
+// 直接终局；默认源空/失败（含超时）立即放行扣住结果，不死等、
+// 不发默认暂定。审查整改：门控截止=topUpDeadlineMs（自竞速起算），
+// 默认源挂起不落定时到期放行扣住的满额终局/best 暂定，不等默认源
+// 自身 TIMEOUT_LIST；到期后已有内容上屏时默认源迟到不抢屏（不发
+// 暂定、不满额终局、不取代 best），无内容上屏时迟到默认源照常
+// 暂定/终局。
 // 不传 opts 保持最快非空立即胜出。
 export async function fetchSourceLatest(
   videoSources: VideoSource[],
@@ -1524,12 +1543,22 @@ export async function fetchSourceLatest(
     let settled = 0;
     let cursor = 0;
     let best: SourceLatestResult | null = null;
+    // 默认源先上屏门控：有效默认源未落定前扣住非默认暂定/满额终局
+    const defaultSrc = topUp ? ordered.find((s) => s.isDefault && canBeDefaultSource(s)) : undefined;
+    let defaultPending = !!defaultSrc && ordered.length > 1;
+    let heldFull: SourceLatestResult | null = null;
+    let provisionalEmitted = false;
     let topUpTimer: ReturnType<typeof setTimeout> | null = null;
+    // 门控截止定时器（审查整改）：topUpDeadlineMs 到期放行扣住结果；
+    // gateExpired 后已有暂定上屏时默认源迟到不抢屏（见 worker）
+    let gateTimer: ReturnType<typeof setTimeout> | null = null;
+    let gateExpired = false;
     const ctrls = new Set<AbortController>();
     const finish = (r: SourceLatestResult) => {
       if (done) return;
       done = true;
       if (topUpTimer) { clearTimeout(topUpTimer); topUpTimer = null; }
+      if (gateTimer) { clearTimeout(gateTimer); gateTimer = null; }
       // 全 abort（含胜出源在途 ac=list）：ctrl 只在终局后移出集合
       ctrls.forEach((c) => { try { c.abort(); } catch {} });
       ctrls.clear();
@@ -1540,6 +1569,56 @@ export async function fetchSourceLatest(
       if (best) finish(best);
       else finish({ items: [], classes: [], source: null, fellBack: false, failures, elapsedMs: Date.now() - raceT0 });
     };
+    // 暂定回调唯一出口：首发时起补齐截止定时（扣住期不计时，
+    // 默认源落定放行后才开始 topUpDeadlineMs 窗口）
+    const emitProvisional = (result: SourceLatestResult) => {
+      const first = !provisionalEmitted;
+      provisionalEmitted = true;
+      try { opts?.onProvisional?.({ ...result, failures: [...failures] }); } catch { /* 暂定回调异常不中断竞速 */ }
+      if (first && !done) topUpTimer = setTimeout(finishBestOrFail, topUpDeadlineMs);
+    };
+    // 默认源落定放行：非空先暂定上屏，再放扣住的满额终局替换；
+    // 无满额时扣住的条数更多者随后暂定；空/失败（null）直接放行
+    // 扣住结果（满额终局或 best 暂定），不发默认暂定、不死等
+    const releaseDefaultGate = (defaultResult: SourceLatestResult | null) => {
+      if (!defaultPending) return;
+      defaultPending = false;
+      if (gateTimer) { clearTimeout(gateTimer); gateTimer = null; }
+      if (done) return;
+      if (heldFull) {
+        if (defaultResult) emitProvisional(defaultResult);
+        const full = heldFull;
+        heldFull = null;
+        finish(full);
+        return;
+      }
+      if (defaultResult) {
+        emitProvisional(defaultResult);
+        if (best && best !== defaultResult && best.items.length > defaultResult.items.length) {
+          emitProvisional(best);
+        }
+      } else if (best) {
+        emitProvisional(best);
+      }
+    };
+    // 门控到期放行（审查整改）：默认源挂起超过 topUpDeadlineMs 时
+    // 不再扣住——满额扣住者终局、无满额 best 暂定上屏继续补齐、
+    // 两者皆无则解除门控后续结果照常上屏；不发默认暂定。到期后
+    // 默认源迟到且已有暂定上屏时不抢屏（worker 内 gateExpired 守卫）
+    const expireDefaultGate = () => {
+      gateTimer = null;
+      if (!defaultPending || done) return;
+      defaultPending = false;
+      gateExpired = true;
+      if (heldFull) {
+        const full = heldFull;
+        heldFull = null;
+        finish(full);
+      } else if (best) {
+        emitProvisional(best);
+      }
+    };
+    if (defaultPending) gateTimer = setTimeout(expireDefaultGate, topUpDeadlineMs);
     // best 的 ac=list 是否已落定（回填完成）：全源 settled 后终局等它，
     // 但不占 worker；截止定时器先到则直接终局取已到达分类表
     let bestListWait: Promise<void> | null = null;
@@ -1585,7 +1664,30 @@ export async function fetchSourceLatest(
             // 双腿并行排队重叠，扣较大一腿等待，不重复扣
             elapsedMs: listV.length > 0 ? videolistMs : Math.max(0, Date.now() - attemptT0 - Math.max(queueWaitV, queueWaitL)),
           };
+          // 门控到期后默认源迟到不抢屏（审查整改）：已有暂定上屏
+          // 时迟到默认结果不发暂定、不满额终局、不取代 best，仅计
+          // 落定；无内容上屏（provisionalEmitted=false）时照常走
+          // 下方暂定/终局，不浪费首个到达结果
+          if (gateExpired && provisionalEmitted && src === defaultSrc) {
+            settled += 1;
+            maybeFinish();
+            continue;
+          }
           if (!topUp || list.length >= targetCount) {
+            // 默认源未落定：非默认满额先扣住不终局，默认暂定上屏
+            // 后再放行替换；扣住期 ac=list 迟到回填其分类表
+            if (topUp && defaultPending && src !== defaultSrc) {
+              if (!heldFull) {
+                heldFull = result;
+                void pL.then(() => {
+                  const lateClasses = classOf(dl);
+                  if (heldFull === result && lateClasses) heldFull.classes = lateClasses;
+                });
+              }
+              settled += 1;
+              maybeFinish();
+              continue;
+            }
             // ctrl 仍在集合内，finish 全 abort 含本源在途 ac=list
             finish(result);
             return;
@@ -1593,8 +1695,8 @@ export async function fetchSourceLatest(
           // 条数更多者胜；等长时带 classes 者胜无表 best（分类表不丢，
           // 源与表同源不串套）；等长同有/同无表保留先到者
           const equalSwap = !!best && result.items.length === best.items.length && result.classes.length > 0 && best.classes.length === 0;
-          if (!best || result.items.length > best.items.length || equalSwap) {
-            const firstProvisional = !best;
+          const becameBest = !best || result.items.length > best.items.length || equalSwap;
+          if (becameBest) {
             best = result;
             // ac=list 迟到回填：仅当它仍是 best（被条数更多者取代则
             // 不回填，防别源分类表套用）；worker 不等它、照常取下一源
@@ -1606,13 +1708,14 @@ export async function fetchSourceLatest(
                 bestListDone = true;
               }
             });
-            // 等长换带表者不重复暂定（条数未增，终局替换上屏即可）
-            if (!equalSwap) {
-              try { opts?.onProvisional?.({ ...result, failures: [...failures] }); } catch { /* 暂定回调异常不中断竞速 */ }
-            }
-            if (firstProvisional && !done) {
-              topUpTimer = setTimeout(finishBestOrFail, topUpDeadlineMs);
-            }
+          }
+          if (defaultPending && src === defaultSrc) {
+            // 默认源先暂定上屏（哪怕扣住的 best 条数更多），再放行
+            releaseDefaultGate(result);
+          } else if (!defaultPending && becameBest && !equalSwap) {
+            // 等长换带表者不重复暂定（条数未增，终局替换上屏即可）；
+            // 默认源未落定时非默认暂定扣住不发，放行时统一发
+            emitProvisional(result);
           }
           settled += 1;
           maybeFinish();
@@ -1623,6 +1726,8 @@ export async function fetchSourceLatest(
         const reason = err ? sourceFailureReason(err) : "暂无数据";
         const code = !err ? "empty" : reason === "超时" ? "timeout" : reason.startsWith("HTTP") ? "http" : "conn";
         failures.push({ id: src.id, name: src.name, api: src.api, reason, code: code as any, httpStatus: code === "http" ? Number(reason.replace(/\D/g, "")) : undefined, idx });
+        // 默认源空/失败不死等：立即放行扣住的满额/best（失败已入账）
+        if (defaultPending && src === defaultSrc) releaseDefaultGate(null);
         maybeFinish();
       }
     };

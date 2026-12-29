@@ -198,6 +198,13 @@ const SEARCH_CONCURRENCY = 6;
 // 成立，effective∈[2000,2500) 墙钟回落 ∈[500,1000) 为接受边缘
 const DOUBAN_PER_SOURCE_MS = 3000;
 const DOUBAN_MIN_EFFECTIVE_MS = 2000;
+// 豆瓣点卡自动重试（2026-12-29）：整轮可重试失败间隔 2 秒重跑、
+// 最多重试 3 次；审查整改总预算 12 秒含间隔真封顶——下一轮须在
+// 间隔后仍留得下最小有效轮次（DOUBAN_MIN_EFFECTIVE_MS）才启动，
+// 且每轮两阶段封顶按剩余预算截断（多源排队单轮可达 8 秒，只预留
+// 最小轮次会放行重试越过 12 秒），超预算不再重试、直接落搜索
+const DOUBAN_RETRY_INTERVAL_MS = 2000;
+const DOUBAN_RETRY_BUDGET_MS = 12000;
 export const __setDoubanDeadlineMsForTest = (ms: number | null) => { doubanDeadlineMs = ms ?? 4000; };
 export const __setCategoryDeadlineMsForTest = (ms: number | null) => { categoryDeadlineMs = ms ?? 8000; };
 export const __setDetailDeadlineMsForTest = (ms: number | null) => { detailDeadlineMs = ms ?? 8000; };
@@ -789,6 +796,10 @@ function AppContent() {
     if (e.name === "QueueTimeoutError") return true;
     const msg = String(e.message || e);
     if (/network|failed to fetch|connection|econn|enotfound|etimedout/i.test(msg)) return true;
+    // DNS 解析失败与 data.ts isRetryableFetchError 同口径（审查
+    // M2）：本机 DNS 抖动不计源熔断；收紧同 L1，reading
+    // 'dnsError'/'unknownHost' 形状标识符不命中
+    if (!/\breading\s+'[^']*'/i.test(msg) && /\bunknownhost(?:exception)?\b|\bunable to resolve host\b|\bdns resolution failed\b|\bdns(?:[\s_-]+(?:resolution|lookup|resolve))?[\s_-]+(?:failed|failure|error)\b|\benotfound\b|\beai_again\b|\bgetaddrinfo\b|\bno address associated with hostname\b/i.test(msg)) return true;
     const m = msg.match(/HTTP\s*(\d+)/);
     return !!m && [502, 503, 504].includes(Number(m[1]));
   }, []);
@@ -1023,7 +1034,12 @@ function AppContent() {
         doubanOpeningRef.current = true;
         doubanOpeningKeyRef.current = openingKey;
         setDoubanOpening(true);
-        (() => {
+        // 整轮可重跑（2026-12-29 网络抖动自动重试）：attempt 0=首轮，
+        // 全源可重试失败时 land 内等 2 秒以 attempt+1 重跑，最多重试
+        // 3 次（共 4 轮），等待期保持转圈不落搜索；重试总预算 12 秒
+        // 自点卡起算含间隔（审查整改），超预算 land 直接落搜索
+        const retryBudgetT0 = Date.now();
+        const runRound = (attempt: number) => {
           // 任务队列（退步6）：剥后名查全源+原名只查默认源排尾，
           // 无后缀退化单查。并发 4 不加压代理；精确/tier1 立即进
           // 详情，包含候选 4 秒封顶取最优（srcIdx→查询序→lenDiff，
@@ -1044,13 +1060,22 @@ function AppContent() {
             ordered.forEach((src, srcIdx) => tasks.push({ src, srcIdx, query: item.title, queryIdx: 0 }));
           }
           const concurrency = Math.min(4, tasks.length);
-          // 启动门下限随封顶等比缩小（同搜索批手法）：生产封顶
-          // 4000 时 remain<2000 不启动；测试注入小封顶时不整轮零启动
-          const minEffectiveMs = Math.min(DOUBAN_MIN_EFFECTIVE_MS, Math.ceil(doubanDeadlineMs / 2));
-          // 启动门 deadline：首阶段 4 秒；进仅精确迟到窗口时同步
-          // 延长至 8 秒（M2），窗口内被释放 worker 拉起的排队任务
-          // 按延长后 remain 计、不被旧 deadline 全 gateSkipped
-          let deadline = Date.now() + doubanDeadlineMs;
+          // 总预算真封顶：剩余预算截断两阶段封顶，stage1+stage2
+          // ≤剩余（首轮剩余 12 秒不截断 4+4；重试轮剩余不足 8 秒
+          // 先截迟到窗口、剩余 ≤4 秒只剩首阶段到期即落态），任一
+          // 轮挂死都在点卡起 12 秒内落态，不靠预留最小轮次估算
+          const budgetEndAt = retryBudgetT0 + DOUBAN_RETRY_BUDGET_MS;
+          const budgetRemainMs = Math.max(0, budgetEndAt - Date.now());
+          const stage1Ms = Math.min(doubanDeadlineMs, budgetRemainMs);
+          const stage2Ms = Math.min(doubanDeadlineMs, budgetRemainMs - stage1Ms);
+          // 启动门下限随首阶段封顶等比缩小（同搜索批手法）：生产
+          // 封顶 4000 时 remain<2000 不启动；测试注入小封顶或预算
+          // 截断末轮时不整轮零启动，末轮仍能真发请求抢命中
+          const minEffectiveMs = Math.min(DOUBAN_MIN_EFFECTIVE_MS, Math.max(1, Math.ceil(stage1Ms / 2)));
+          // 启动门 deadline：首阶段 stage1Ms；进仅精确迟到窗口时
+          // 同步延长 stage2Ms（M2），窗口内被释放 worker 拉起的
+          // 排队任务按延长后 remain 计、不被旧 deadline 全 gateSkipped
+          let deadline = Date.now() + stage1Ms;
           const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
           doubanMatchCtrlRef.current = ctrl;
           // 每源证据（worker 只记证据不落账）：健康账终局合并唯一
@@ -1151,8 +1176,33 @@ function AppContent() {
             notifyWork();
             clearDeadline();
             if (byDeadline) ctrl?.abort();
-            finalizeHealth();
             if (!isCurrent()) return;
+            // 网络抖动自动重试（2026-12-29）：整轮无成功无命中且
+            // 失败含可重试类（DNS/超时等瞬时）时，等 2 秒重跑整轮，
+            // 最多重试 3 次；等待期不 finish 保持转圈不落搜索。
+            // 确定性失败（404 等）不含可重试类直接落搜索；耗尽后
+            // 落搜索复用最后一轮 settled。等待定时器登记到作废
+            // 清理槽，新点卡 supersede/导航作废/卸载时真 clearTimeout
+            // 取消等待中的重试，代次校验再兜一层。审查整改总预算：
+            // 已耗时+间隔+最小有效轮次超过 12 秒不再启动下一轮，
+            // 直接落搜索，不空等间隔（预算含间隔自点卡起算）
+            const failReasons = [...settledBySrc.values()].map((e) => e.reason).filter(Boolean);
+            if (
+              attempt < 3 &&
+              contains.length === 0 &&
+              !srcStates.some((s) => s.anySuccess) &&
+              failReasons.some((e) => isRetryableFetchError(e)) &&
+              Date.now() - retryBudgetT0 + DOUBAN_RETRY_INTERVAL_MS + DOUBAN_MIN_EFFECTIVE_MS <= DOUBAN_RETRY_BUDGET_MS
+            ) {
+              const retryTimer = setTimeout(() => { if (isCurrent()) runRound(attempt + 1); }, DOUBAN_RETRY_INTERVAL_MS);
+              doubanMatchTimerCleanupRef.current = () => clearTimeout(retryTimer);
+              return;
+            }
+            // 健康账仅终局轮落账（不重试/重试耗尽/包含命中经
+            // land 落态）：重试轮不落，防 unsupported 等确定性
+            // 证据随每轮重试重复记账。精确命中路径在 worker 内
+            // 单独 finalizeHealth，deadline 终局经此落账不丢
+            finalizeHealth();
             finish();
             // D3 部分证据不下完整结论：有 skipped（熔断/不支持）源
             // 未查时包含候选不直达详情，落搜索 partial 可续查集合
@@ -1175,17 +1225,20 @@ function AppContent() {
             setSearchAutoFocus(false);
             setShowSearch(true);
           };
-          // 退步5 两阶段封顶：4 秒有包含候选落包含；无包含进仅精确
-          // 迟到窗口至 8 秒（迟到包含丢弃、迟到精确直达），8 秒落搜索。
-          // M2：进窗口同步延长启动门 deadline 至 8 秒，排队任务在
-          // 窗口内被释放的 worker 拉起时 remain 按 8 秒计能启动
-          armDeadline(doubanDeadlineMs, () => {
+          // 退步5 两阶段封顶：stage1 有包含候选落包含；无包含进仅
+          // 精确迟到窗口 stage2（迟到包含丢弃、迟到精确直达），
+          // 到期落搜索；预算截断至 stage2=0 时首阶段到期直接落态
+          // （包含直达详情/无包含落搜索或按预算判定重试）。
+          // M2：进窗口同步延长启动门 deadline，排队任务在窗口内
+          // 被释放的 worker 拉起时 remain 按延长后计能启动
+          armDeadline(stage1Ms, () => {
             if (landed || done) return;
-            if (contains.length > 0) { land(true); return; }
+            if (contains.length > 0 || stage2Ms <= 0) { land(true); return; }
             lateExactOnly = true;
-            deadline = Date.now() + doubanDeadlineMs;
+            // 按预算绝对终点截断，stage1 定时器迟到不漂移总封顶
+            deadline = Math.min(Date.now() + stage2Ms, budgetEndAt);
             notifyWork();
-            armDeadline(doubanDeadlineMs, () => land(true));
+            armDeadline(Math.max(0, deadline - Date.now()), () => land(true));
           });
           const worker = async () => {
             while (!done && !landed && isCurrent()) {
@@ -1362,7 +1415,8 @@ function AppContent() {
           // done/landed 时 land 幂等无操作
           void Promise.allSettled(Array.from({ length: concurrency }, () => worker()))
             .then(() => land(false));
-        })();
+        };
+        runRound(0);
         return;
       }
       invalidateDoubanMatch();
@@ -3856,7 +3910,7 @@ function AppContent() {
     seq: number;
     state: "loading" | "done-ok" | "done-failed" | "partial";
     hasResults: boolean;
-    progress: { done: number; total: number };
+    progress: { done: number; total: number; skippedCircuit: number };
     cancel?: () => void;
   } | null>(null);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -3868,7 +3922,12 @@ function AppContent() {
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
   }, []);
   const [searchLoading, setSearchLoading] = useState(false);
-  const [searchProgress, setSearchProgress] = useState({ done: 0, total: 0 });
+  // total=本轮实际查的源数（区头已查 N/M 口径不变）；skippedCircuit
+  // 单独计熔断跳过数，只供空态先出分母（审查整改，见 searchEarlyEmpty）
+  const [searchProgress, setSearchProgress] = useState({ done: 0, total: 0, skippedCircuit: 0 });
+  // 本轮已有源成功应答（空/无关亦算）：空态先出守卫，已查全是
+  // 失败时不得先出「没有找到」再翻失败态（批次②，2026-12-29）
+  const [searchCheckedOk, setSearchCheckedOk] = useState(false);
   const searchSeqRef = useRef(0);
   const [searchHistory, setSearchHistory] = useState<{ keyword: string; searchedAt: number }[]>([]);
   // ↖ 填充箭头只把词填入搜索框、不触发搜索（YouTube 式）；提交/改字后解除
@@ -4176,7 +4235,7 @@ function AppContent() {
       const allFailed = uncheckedCount === 0 && preloaded.settled.length > 0 &&
         preloaded.settled.every((r) => r.status === "rejected");
       searchSettledRef.current = preloaded.settled;
-      setSearchProgress({ done: pool.length, total: pool.length });
+      setSearchProgress({ done: pool.length, total: pool.length, skippedCircuit: 0 });
       searchUncheckedRef.current = preloaded.uncheckedSources || [];
       if (uncheckedCount > 0) setSearchPartial(true);
       else if (allFailed) {
@@ -4187,7 +4246,7 @@ function AppContent() {
         key: roundKey, nonce: searchRetryNonce, seq,
         state: uncheckedCount > 0 ? "partial" : allFailed ? "done-failed" : "done-ok",
         hasResults: preloaded.settled.some((r) => r.status === "fulfilled" && r.value.length > 0),
-        progress: { done: pool.length, total: pool.length },
+        progress: { done: pool.length, total: pool.length, skippedCircuit: 0 },
       };
       publishSearchSettled(preloaded.settled, q, seq);
       setSearchLoading(false);
@@ -4202,7 +4261,7 @@ function AppContent() {
       lastSearchRoundRef.current = {
         key: roundKey, nonce: searchRetryNonce, seq, state: "done-ok",
         hasResults: searchSettledRef.current.some((r) => r.status === "fulfilled" && r.value.length > 0),
-        progress: { done: pool.length, total: pool.length },
+        progress: { done: pool.length, total: pool.length, skippedCircuit: 0 },
       };
       return;
     }
@@ -4215,10 +4274,12 @@ function AppContent() {
     const skipped = { circuit: skippedCircuit.length, unsupported: skippedUnsupported.length };
     // 防闪：防抖窗口内也算加载中，避免先闪一帧「没有找到匹配结果」再出结果
     setSearchLoading(true);
-    setSearchProgress({ done: 0, total: ordered.length });
+    setSearchProgress({ done: 0, total: ordered.length, skippedCircuit: skippedCircuit.length });
+    // 新轮重置成功应答守卫；继续查找沿用旧轮已查结果的应答事实
+    if (!continueOnly) setSearchCheckedOk(false);
     const round: NonNullable<typeof lastSearchRoundRef.current> = {
       key: roundKey, nonce: searchRetryNonce, seq, state: "loading",
-      hasResults: false, progress: { done: 0, total: ordered.length },
+      hasResults: false, progress: { done: 0, total: ordered.length, skippedCircuit: skippedCircuit.length },
     };
     lastSearchRoundRef.current = round;
     // 封顶从接受查询起算（含防抖）：deadline 与独立落态定时器在此登记，
@@ -4266,7 +4327,7 @@ function AppContent() {
       setSearchAllFailed(allFailed);
       if (allFailed) showToast(t("searchFailed"));
       // 进度定格真实落定数，不伪造查完
-      const progress = { done: checkedApis.size, total: ordered.length };
+      const progress = { done: checkedApis.size, total: ordered.length, skippedCircuit: skippedCircuit.length };
       setSearchProgress(progress);
       publish();
       if (lastSearchRoundRef.current === round) {
@@ -4291,7 +4352,7 @@ function AppContent() {
       }
       logFeedback(`操作 搜索 查询加载开始: 关键词=${q} ${ordered.length}个源`);
       setSearchLoading(true);
-      setSearchProgress({ done: 0, total: ordered.length });
+      setSearchProgress({ done: 0, total: ordered.length, skippedCircuit: skippedCircuit.length });
       if (ordered.length === 0) { finishRound(false); return; }
       // 并发 6（Lu 确认）+ 渐进出结果：哪个源先回来先合并显示。
       // 单源固定 6000ms、effective=min(6000,remain)，effective<4000
@@ -4331,6 +4392,7 @@ function AppContent() {
               const items = sanitizeCmsList(d?.list).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
               settled.push({ status: "fulfilled", value: items });
             }
+            setSearchCheckedOk(true);
             checkedApis.add(src.api);
           } catch (e: any) {
             if (landed || seq !== searchSeqRef.current) return; // 迟到/作废丢弃
@@ -4491,7 +4553,8 @@ function AppContent() {
     const doubanTagList = doubanDisplayType === "movie" ? doubanMovieTags : doubanTvTags;
     const doubanCardW = (windowWidth - 22) / 3 - 10;
     const doubanCardH = Math.round(doubanCardW * 1.5) + 40 + 14;
-    const doubanReservedH = 46 + (doubanTagList.length > 1 ? 54 : 0) + doubanCardH * 2;
+    // 标签未落定时 chips 骨架行恒占 54（落定原地换真 chip），预留同口径
+    const doubanReservedH = 46 + (doubanTagList.length > 1 || (!tagsSettled && !tagsFailed) ? 54 : 0) + doubanCardH * 2;
     // §A4/L新3 直播区预留含标题动作钮：标题行 18(marginTop)+44
     // (全部频道钮高)+10(marginBottom)+chips恒预留54+卡行84=210；
     // 全部落定 0 频道整区塌陷（真空结论）
@@ -4620,7 +4683,9 @@ function AppContent() {
           </View>
         ) : null}
 
-        <View>
+        {/* 最新区固定 254（标题行46+卡行208）：骨架/暂定/补齐同高，
+            补齐不顶动豆瓣区；失败清单可超高故 minHeight 不裁剪 */}
+        <View style={styles.latestSection}>
           <SectionTitle title={t("cmsLatest")} color={C.purple} />
           {sourcesFailed ? (
             hydrationRetrySlot === "sources" ? (
@@ -4664,7 +4729,20 @@ function AppContent() {
         {(recommendOn || tagsFailed) && (doubanItems.length > 0 || doubanState === "fail" || doubanSkeletonCount > 0 || tagsFailed) ? (
           <View style={{ minHeight: doubanReservedH }}>
             <SectionTitle title={t("homeDouban")} color={C.amber} />
-            {tagsSettled && doubanTagList.length > 1 ? (
+            {!tagsSettled && !tagsFailed ? (
+              // 标签未落定：chips 骨架行先占位 54（44+marginBottom10
+              // 同真 chips 行），无标签文字不可点，落定原地换真 chip
+              <View
+                testID="home-skeleton-douban-chips"
+                style={styles.homeSkeletonChipsRow}
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+              >
+                {[64, 88, 72, 96].map((w) => (
+                  <View key={w} style={[styles.homeSkeletonChip, { width: w }]} />
+                ))}
+              </View>
+            ) : tagsSettled && doubanTagList.length > 1 ? (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
                 {(doubanDisplayType === "movie" ? doubanMovieTags : doubanTvTags).map((tag) => (
                   <Pressable
@@ -4901,6 +4979,16 @@ function AppContent() {
       );
     }
     const total = searchLocalResults.length + sourceSearchResults.length;
+    // 空态先出（批次② 2026-12-29）：已查严格过半、全空且已有源
+    // 成功应答时先出空态替代加载行，不等剩余源（约 6 秒）；剩余源
+    // 后台继续，结果回来 total>0 自动补上屏、空态消失。恰半数不
+    // 出；全部查完/部分态/失败态口径不变（落态后 loading=false）。
+    // 审查整改：分母计入熔断跳过 skippedCircuit（未查源不算已查
+    // 覆盖，有熔断跳过时不得按 ordered 分母误判过半先出空态）；
+    // 区头已查 N/M 仍按实际查源数 total，不含熔断跳过
+    const searchEarlyEmptyDenominator = searchProgress.total + searchProgress.skippedCircuit;
+    const searchEarlyEmpty = searchLoading && searchCheckedOk &&
+      searchEarlyEmptyDenominator > 0 && searchProgress.done * 2 > searchEarlyEmptyDenominator;
     // 方案 A 单行区头右侧只报一次：搜索中显已查进度（不显计数）；
     // 落定显总数，有源站结果才带贡献源数（searchSourceCount 单调
     // 口径），仅本地/空/全失败只显「N 个结果」不带「· 0 个源」
@@ -4928,7 +5016,7 @@ function AppContent() {
           </View>
         ) : null}
         {total === 0 ? (
-          searchLoading || searchPartial ? (
+          (searchLoading && !searchEarlyEmpty) || searchPartial ? (
             searchLoading ? loadingLine : null
           ) : (
             <View style={styles.searchEmpty}>
@@ -5996,6 +6084,13 @@ const makeStyles = (C: ThemeTokens) =>
   // margin 同真卡 cardTitle/cardSub）不跳高，豆瓣 fluid+2/3
   // 自适应；扫光 shimmer 横扫封面，根无静态 0.6 过淡。骨架三色
   // 走 skeleton token（M3 浅色对比达标，深色等值现行）
+  // 最新区固定高 254=标题行46（marginTop18+行高18+marginBottom10）
+  // +卡行208，骨架/真卡同高不顶动下方豆瓣区
+  latestSection: { minHeight: 254 },
+  // 豆瓣 chips 骨架行：高44+marginBottom10=54 同真 chips 行，
+  // pill 高44 同真 chip 触控高，左垫16/gap8 同 chipRow
+  homeSkeletonChipsRow: { flexDirection: "row", paddingHorizontal: 16, gap: 8, height: 44, marginBottom: 10 },
+  homeSkeletonChip: { height: 44, borderRadius: 999, backgroundColor: C.skeletonCover },
   homeSkeletonLatest: { width: 112 },
   homeSkeletonDouban: { width: "100%" },
   homeSkeletonCover: { width: 112, height: 168, borderRadius: 14, backgroundColor: C.skeletonCover },

@@ -15,8 +15,10 @@
 //   listCap=clamp(effective-1500,3000,4000)（上限 4000ms）；慢源超
 //   listCap 整源失败——单源落失败态（视频源暂时不可用+重新搜索），
 //   多源有成功时落部分态，迟到结果不得上屏（见 1a，断言不弱化）。
-// 2 竞速首成功：首页最新多源并发（至少默认源与次源同时发出），首个非空成功
-//   即上屏，慢首源不阻塞快次源；迟到的慢源结果不得覆盖已上屏的快源结果。
+// 2 默认源先上屏门控（口径变更，Lu 2026-12-29 确认，推翻旧「竞速首成功
+//   快源 2 秒内上屏」）：首页最新多源并发（至少默认源与次源同时发出），
+//   默认源优先上屏，快次源须等门控截止 4 秒后才上屏；门控后迟到的慢
+//   默认源结果不得覆盖已上屏的快源结果。
 // 3 缓存兜底：最新上映成功后落盘（键名自定，如 luna-latest-cache，含条目与
 //   保存时间）；冷启动全源失败时显上次成功数据，不显「加载失败，点击重试」。
 // 4 逐源失败原因：首页最新全源失败/空时，在失败区逐源一行显「源名：原因」
@@ -40,7 +42,8 @@
 // 性能/规范：条件等待（waitFor 终态）不用固定 sleep；mock 延迟差距 >=300ms
 // （竞速快源即时 vs 慢源挂起、超时分级假定时器）；组件/函数级优先
 // （详情/列表/心形/未知/tab 直测），App 级仅搜索/竞速/缓存/原因/返回/海报；
-// 唯一真实长等待是搜索慢源 4.6 秒（终态等待，listCap 4000ms 到点落失败态）。
+// 真实长等待：搜索慢源 4.6 秒（listCap 4000ms 到点落失败态）与默认源
+// 门控 4 秒（口径变更 2026-12-29，快源门控截止后上屏，等待超时 >4 秒）。
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -252,8 +255,8 @@ describe("1 超时分级：搜索 listCap 上限 4000ms（方案A）、详情 8 
   });
 });
 
-describe("2 竞速首成功：首页最新多源并发", () => {
-  it("慢首源挂起时快次源先上屏，迟到慢源不覆盖", async () => {
+describe("2 默认源先上屏门控：首页最新多源并发（口径变更 2026-12-29）", () => {
+  it("慢默认源挂起时快源在门控截止 4 秒后上屏，迟到慢默认源不覆盖", async () => {
     await setSources([src(0), src(1)]);
     const resolvers: Array<() => void> = [];
     fetchRule = (u, init) => {
@@ -268,8 +271,9 @@ describe("2 竞速首成功：首页最新多源并发", () => {
     };
     const u = await render(<App />);
     try {
-      // 串行实现须等首源 3 秒超时才轮到次源；竞速实现快源即时上屏
-      await waitFor(() => u.getByText("快源片"), { timeout: 2000 });
+      // 新口径（Lu 2026-12-29）：默认源先上屏门控截止 4 秒，快源在门控
+      // 截止后才上屏（旧口径快源 2 秒内上屏已推翻）；等待超时放宽至 >4 秒
+      await waitFor(() => u.getByText("快源片"), { timeout: 8000 });
     } catch (e) {
       await act(async () => { resolvers.forEach((r) => r()); });
       throw e;

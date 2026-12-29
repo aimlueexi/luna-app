@@ -636,6 +636,15 @@ describe("③ 单源预算保底与启动门", () => {
     expect(entry.abortAt).toBeDefined();
     expect(entry.abortAt! - entry.at).toBe(2000);
     await act(async () => {});
+    // 2026-12-29 自动重试：超时属可重试失败，全败不再立即落搜索，
+    // 间隔 2 秒重跑整轮共 4 轮；每轮 list 腿仍 2000ms abort，
+    // 走完 3 次重试（等待 2s+挂死 2s）×3 后才落搜索（原意图不变）
+    expect(u.queryByDisplayValue("预算保底片")).toBeNull();
+    for (let i = 0; i < 3; i++) {
+      await advance(2000); // 重试间隔
+      await advance(2000); // 本轮 list 腿 abort
+      await act(async () => {});
+    }
     expect(u.queryByDisplayValue("预算保底片")).toBeTruthy();
   });
 
@@ -763,8 +772,15 @@ describe("③ 健康账每源一次/settled 合并", () => {
     useFake();
     await actFire(() => fireEvent.press(u.getByLabelText("家族计划 第二季")));
     await act(async () => {});
-    // 先等终局落搜索页，再等健康落盘防抖窗口过后读账；
+    // 2026-12-29 自动重试：全源 500 属可重试失败，全败不再立即
+    // 落搜索，间隔 2 秒重跑共 4 轮，耗尽才落搜索、落账时点后移；
+    // 先走完 3 次重试等终局落搜索页，再等健康落盘防抖窗口读账；
     // 禁以「storage 非空」为等待条件（种子已使其恒真，§14.5）
+    expect(u.queryByDisplayValue("家族计划 第二季")).toBeNull();
+    await advance(2000);
+    await advance(2000);
+    await advance(2000);
+    await act(async () => {});
     expect(u.queryByDisplayValue("家族计划 第二季")).toBeTruthy();
     expect(wdList()).toContain("1:家族计划");
     expect(wdList()).toContain("2:家族计划");
@@ -1320,6 +1336,15 @@ describe("§14 F 健康终局合并（证据不全不落账/作废零落账）",
     const u = await renderHome(ORIG);
     useFake();
     await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    // 2026-12-29 自动重试：同轮含可重试失败（源2 500）时全败
+    // 不再立即落搜索，间隔 2 秒重跑共 4 轮，耗尽才落搜索；
+    // 落账时点后移但原意图不变：unsupported 照常标定恰 +1、
+    // 双 fail 源（roundOk=0）不落账，中间轮不得重复落账
+    expect(u.queryByDisplayValue(ORIG)).toBeNull();
+    await advance(2000);
+    await advance(2000);
+    await advance(2000);
     await act(async () => {});
     expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
     await advance(600);

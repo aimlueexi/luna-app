@@ -246,7 +246,10 @@ describe("问题4：豆瓣点按并发/loading/放宽匹配/回落复用", () =>
     const u = await render(<App />);
     await waitFor(() => u.getByText("豆瓣热片一"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("豆瓣热片一"));
-    await waitFor(() => u.getByDisplayValue("豆瓣热片一"), { timeout: 3000 });
+    // 2026-12-29 自动重试：全源网络失败属可重试，全败不再立即
+    // 回落搜索，间隔 2 秒重跑共 4 轮（等待约 6 秒）耗尽才回落；
+    // 本文件用真实时钟，故等待上限放宽至 12 秒，原意图不变
+    await waitFor(() => u.getByDisplayValue("豆瓣热片一"), { timeout: 12000 });
     expect(u.queryByTestId("douban-open-loading")).toBeNull();
   });
 });
