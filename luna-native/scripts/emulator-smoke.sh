@@ -5,7 +5,7 @@
 set -eo pipefail
 
 ADB="${ADB:-adb}"
-PKG="${PKG:-com.luna.app}"
+PKG="${PKG:-com.luna.streaming}"  # 与 app.json android.package 一致；装后 pm list 核对自愈
 APK="${APK:?APK env required (path to luna-preview.apk)}"
 OUT="${OUT:-emulator-screenshots}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-180}"
@@ -16,6 +16,18 @@ LOG="$OUT/smoke.log"
 
 log() { echo "[smoke] $*" | tee -a "$LOG"; }
 die() { echo "[smoke] FAIL: $*" | tee -a "$LOG" >&2; exit 1; }
+
+dump_failure() { # 失败取证：logcat 关键行 + dumpsys 原始输出，打到 stdout 和日志
+  log "--- failure evidence: pm list packages (luna) ---"
+  "$ADB" shell pm list packages 2>/dev/null | tr -d '\r' | grep -i luna | tee -a "$LOG" || true
+  log "--- failure evidence: logcat (AndroidRuntime/ActivityTaskManager/FATAL) ---"
+  "$ADB" logcat -d 2>/dev/null | grep -iE 'AndroidRuntime|ActivityTaskManager|FATAL' | tail -100 | tee -a "$LOG" || true
+  log "--- failure evidence: dumpsys window (mCurrentFocus/mFocusedApp) ---"
+  "$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp' | tee -a "$LOG" || true
+  log "--- failure evidence: pidof $PKG ---"
+  "$ADB" shell pidof "$PKG" 2>&1 | tee -a "$LOG" || true
+}
+
 
 command -v "$ADB" >/dev/null 2>&1 || die "adb not found: $ADB"
 [ -f "$APK" ] || die "APK not found: $APK"
@@ -150,6 +162,16 @@ if ! "$ADB" install -r "$APK" >>"$LOG" 2>&1; then
   wait_device "${RECOVER_TIMEOUT:-60}" || die "device lost during install (emulator died, not app)"
   "$ADB" install -r "$APK" >>"$LOG" 2>&1 || die "adb install failed after retry (see $LOG)"
 fi
+# 核对实际安装包名（#45/#46 教训：脚本写死 com.luna.app 与实际 com.luna.streaming 不符，
+# Monkey -4/am start 类不存在全是查错包名）。pm list 为准，不符则自愈切换，无 luna 包才判失败。
+installed="$("$ADB" shell pm list packages 2>/dev/null | tr -d '\r' | sed 's/^package://' | grep -i luna || true)"
+log "installed luna packages: ${installed:-none}"
+if ! printf '%s\n' "$installed" | grep -qx "$PKG"; then
+  detected="$(printf '%s\n' "$installed" | head -1)"
+  [ -n "$detected" ] || { dump_failure; die "no luna package installed after adb install (APK applicationId mismatch?)"; }
+  log "WARN: expected $PKG not installed; using detected package $detected"
+  PKG="$detected"
+fi
 "$ADB" shell pm clear "$PKG" >>"$LOG" 2>&1 || log "pm clear failed (fresh install, ignore)"
 
 seed_sources
@@ -157,18 +179,19 @@ seed_sources
 # 冷启动前先确认设备还在线：掉线就等恢复，等不回来明确报设备丢失，不误判成 App 启动失败（#43）
 wait_device "${RECOVER_TIMEOUT:-60}" || die "device offline before cold start (emulator died, not app)"
 
-dump_failure() { # 失败取证：logcat 关键行 + dumpsys 原始输出，打到 stdout 和日志
-  log "--- failure evidence: logcat (AndroidRuntime/ActivityTaskManager/FATAL) ---"
-  "$ADB" logcat -d 2>/dev/null | grep -iE 'AndroidRuntime|ActivityTaskManager|FATAL' | tail -100 | tee -a "$LOG" || true
-  log "--- failure evidence: dumpsys window (mCurrentFocus/mFocusedApp) ---"
-  "$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp' | tee -a "$LOG" || true
-  log "--- failure evidence: pidof $PKG ---"
-  "$ADB" shell pidof "$PKG" 2>&1 | tee -a "$LOG" || true
-}
 
 launch_app() {
-  log "monkey launch output:"
-  "$ADB" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>&1 | tee -a "$LOG"
+  # 先解析 MAIN/LAUNCHER 入口再 am start 明确组件，不靠 monkey 猜（Monkey -4=找不到入口）
+  local resolved component
+  resolved="$("$ADB" shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$PKG" 2>&1 | tr -d '\r')"
+  log "resolve-activity output: $resolved"
+  component="$(printf '%s\n' "$resolved" | grep -E '^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$' | tail -1 || true)"
+  if [ -z "$component" ]; then
+    dump_failure
+    die "no MAIN/LAUNCHER activity resolved for $PKG (manifest entry missing or wrong package)"
+  fi
+  log "am start output:"
+  "$ADB" shell am start -n "$component" 2>&1 | tee -a "$LOG"
 }
 
 log "cold start $PKG"
