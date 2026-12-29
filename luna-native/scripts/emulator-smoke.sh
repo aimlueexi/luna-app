@@ -190,8 +190,23 @@ launch_app() {
     dump_failure
     die "no MAIN/LAUNCHER activity resolved for $PKG (manifest entry missing or wrong package)"
   fi
+  # 清旧 logcat：前台判定靠本次启动的 Displayed 行，旧缓冲会误判
+  "$ADB" logcat -c >/dev/null 2>&1 || true
   log "am start output:"
   "$ADB" shell am start -n "$component" 2>&1 | tee -a "$LOG"
+}
+
+app_in_foreground() {
+  # #47 教训：App 已 Displayed、pidof 存在、无 FATAL，但 dumpsys 焦点段为空，
+  # 只认 mCurrentFocus 把正常启动误判成失败。前台判定改 pidof 存在 + logcat
+  # 本次 Displayed；dumpsys 焦点只作另一充分信号，为空不判死。
+  local pid
+  pid="$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r' || true)"
+  [ -n "$pid" ] || return 1
+  if "$ADB" logcat -d 2>/dev/null | grep "Displayed $PKG/" >/dev/null; then
+    return 0
+  fi
+  "$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep "mCurrentFocus.*$PKG" >/dev/null
 }
 
 log "cold start $PKG"
@@ -200,7 +215,7 @@ launch_app || { dump_failure; die "launch failed (see $LOG)"; }
 # 等 App 到前台；中途掉线先等设备恢复并重拉一次，仍不行才判失败
 deadline=$((SECONDS + UI_TIMEOUT))
 relaunched=0
-until "$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -q "mCurrentFocus.*$PKG"; do
+until app_in_foreground; do
   if [ "$("$ADB" get-state 2>/dev/null || true)" != "device" ]; then
     log "device went offline while waiting for foreground"
     wait_device "${RECOVER_TIMEOUT:-60}" || die "device lost while waiting for foreground (emulator died, not app)"
