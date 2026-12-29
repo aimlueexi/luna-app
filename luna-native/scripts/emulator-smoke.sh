@@ -157,13 +157,23 @@ seed_sources
 # 冷启动前先确认设备还在线：掉线就等恢复，等不回来明确报设备丢失，不误判成 App 启动失败（#43）
 wait_device "${RECOVER_TIMEOUT:-60}" || die "device offline before cold start (emulator died, not app)"
 
+dump_failure() { # 失败取证：logcat 关键行 + dumpsys 原始输出，打到 stdout 和日志
+  log "--- failure evidence: logcat (AndroidRuntime/ActivityTaskManager/FATAL) ---"
+  "$ADB" logcat -d 2>/dev/null | grep -iE 'AndroidRuntime|ActivityTaskManager|FATAL' | tail -100 | tee -a "$LOG" || true
+  log "--- failure evidence: dumpsys window (mCurrentFocus/mFocusedApp) ---"
+  "$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp' | tee -a "$LOG" || true
+  log "--- failure evidence: pidof $PKG ---"
+  "$ADB" shell pidof "$PKG" 2>&1 | tee -a "$LOG" || true
+}
+
 launch_app() {
-  "$ADB" shell am start -n "$PKG/.MainActivity" >>"$LOG" 2>&1 \
-    || "$ADB" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >>"$LOG" 2>&1
+  log "am start output:"
+  "$ADB" shell am start -n "$PKG/.MainActivity" 2>&1 | tee -a "$LOG" \
+    || "$ADB" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>&1 | tee -a "$LOG"
 }
 
 log "cold start $PKG"
-launch_app || die "launch failed (see $LOG)"
+launch_app || { dump_failure; die "launch failed (see $LOG)"; }
 
 # 等 App 到前台；中途掉线先等设备恢复并重拉一次，仍不行才判失败
 deadline=$((SECONDS + UI_TIMEOUT))
@@ -179,7 +189,10 @@ until "$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -q "mC
       deadline=$((SECONDS + UI_TIMEOUT))
     fi
   fi
-  [ "$SECONDS" -lt "$deadline" ] || die "app not in foreground within ${UI_TIMEOUT}s (device online, app-side)"
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    dump_failure
+    die "app not in foreground within ${UI_TIMEOUT}s (device online, app-side)"
+  fi
   sleep 2
 done
 log "app in foreground"
