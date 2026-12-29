@@ -198,7 +198,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Download APK artifact
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v6
         with:
           name: luna-android-preview-apk
           path: emulator-apk
@@ -235,7 +235,7 @@ jobs:
     continue-on-error: true
     steps:
       - name: Download APK artifact
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v6
         with:
           name: luna-android-preview-apk
           path: apk
