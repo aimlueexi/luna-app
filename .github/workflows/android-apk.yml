@@ -253,5 +253,5 @@ jobs:
             --project=${{ secrets.FIREBASE_PROJECT_ID }} \
             --type=robo \
             --app="$APK" \
-            --device=model=oriole,version=34,locale=en,orientation=portrait \
+            --device=model=oriole,version=35,locale=en,orientation=portrait \
             --timeout=5m
