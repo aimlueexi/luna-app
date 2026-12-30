@@ -23,7 +23,30 @@ dump_failure() { # 失败取证：logcat 关键行 + dumpsys 原始输出，打�
   log "--- failure evidence: logcat (AndroidRuntime/ActivityTaskManager/FATAL) ---"
   "$ADB" logcat -d 2>/dev/null | grep -iE 'AndroidRuntime|ActivityTaskManager|FATAL' | tail -100 | tee -a "$LOG" || true
   log "--- failure evidence: dumpsys window (mCurrentFocus/mFocusedApp) ---"
-  "$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp' | tee -a "$LOG" || true
+  
+# 基线补帧场景（Lu 同意 Muse 自行补）：空态/320/失败页，证据型不判失败
+"$ADB" shell input keyevent 4 >/dev/null || true; sleep 2
+tap_label "追剧" 0.625 0.96; sleep 3
+shot "07-watchlist-empty.png"
+tap_label "我的" 0.875 0.96; sleep 3
+if wait_text "观看历史" 10; then tap_label "观看历史" 0.5 0.5; sleep 3; shot "08-history-empty.png";
+else log "WARN: history entry not found; history-empty frame missing"; fi
+"$ADB" shell input keyevent 4 >/dev/null || true; sleep 2
+# 320dp 小屏：720px @ density 360 = 320dp 宽
+"$ADB" shell wm size 720x1280 >/dev/null || true
+"$ADB" shell wm density 360 >/dev/null || true
+sleep 3; tap_label "首页" 0.125 0.96; sleep 4
+shot "09-home-320.png"
+"$ADB" shell wm size reset >/dev/null || true
+"$ADB" shell wm density reset >/dev/null || true
+sleep 3
+# 播放失败页尝试：点首卡进详情点播放，等失败页；源可达则拍到播放器，标注未确认
+tap_label "__first_card__" 0.25 0.42; sleep 4
+if wait_text "播放" 10; then tap_label "播放" 0.5 0.4; sleep 20; fi
+shot "10-player-or-failure.png"
+log "player/failure shot taken (failure page only if source dead; check image)"
+
+"$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp' | tee -a "$LOG" || true
   log "--- failure evidence: pidof $PKG ---"
   "$ADB" shell pidof "$PKG" 2>&1 | tee -a "$LOG" || true
 }
@@ -206,7 +229,30 @@ app_in_foreground() {
   if "$ADB" logcat -d 2>/dev/null | grep "Displayed $PKG/" >/dev/null; then
     return 0
   fi
-  "$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep "mCurrentFocus.*$PKG" >/dev/null
+  
+# 基线补帧场景（Lu 同意 Muse 自行补）：空态/320/失败页，证据型不判失败
+"$ADB" shell input keyevent 4 >/dev/null || true; sleep 2
+tap_label "追剧" 0.625 0.96; sleep 3
+shot "07-watchlist-empty.png"
+tap_label "我的" 0.875 0.96; sleep 3
+if wait_text "观看历史" 10; then tap_label "观看历史" 0.5 0.5; sleep 3; shot "08-history-empty.png";
+else log "WARN: history entry not found; history-empty frame missing"; fi
+"$ADB" shell input keyevent 4 >/dev/null || true; sleep 2
+# 320dp 小屏：720px @ density 360 = 320dp 宽
+"$ADB" shell wm size 720x1280 >/dev/null || true
+"$ADB" shell wm density 360 >/dev/null || true
+sleep 3; tap_label "首页" 0.125 0.96; sleep 4
+shot "09-home-320.png"
+"$ADB" shell wm size reset >/dev/null || true
+"$ADB" shell wm density reset >/dev/null || true
+sleep 3
+# 播放失败页尝试：点首卡进详情点播放，等失败页；源可达则拍到播放器，标注未确认
+tap_label "__first_card__" 0.25 0.42; sleep 4
+if wait_text "播放" 10; then tap_label "播放" 0.5 0.4; sleep 20; fi
+shot "10-player-or-failure.png"
+log "player/failure shot taken (failure page only if source dead; check image)"
+
+"$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep "mCurrentFocus.*$PKG" >/dev/null
 }
 
 log "cold start $PKG"
@@ -285,6 +331,29 @@ shot "05-profile.png"
 tap_label "播放与外观" 0.5 0.35
 sleep 3
 shot "06-settings.png"
+
+
+# 基线补帧场景（Lu 同意 Muse 自行补）：空态/320/失败页，证据型不判失败
+"$ADB" shell input keyevent 4 >/dev/null || true; sleep 2
+tap_label "追剧" 0.625 0.96; sleep 3
+shot "07-watchlist-empty.png"
+tap_label "我的" 0.875 0.96; sleep 3
+if wait_text "观看历史" 10; then tap_label "观看历史" 0.5 0.5; sleep 3; shot "08-history-empty.png";
+else log "WARN: history entry not found; history-empty frame missing"; fi
+"$ADB" shell input keyevent 4 >/dev/null || true; sleep 2
+# 320dp 小屏：720px @ density 360 = 320dp 宽
+"$ADB" shell wm size 720x1280 >/dev/null || true
+"$ADB" shell wm density 360 >/dev/null || true
+sleep 3; tap_label "首页" 0.125 0.96; sleep 4
+shot "09-home-320.png"
+"$ADB" shell wm size reset >/dev/null || true
+"$ADB" shell wm density reset >/dev/null || true
+sleep 3
+# 播放失败页尝试：点首卡进详情点播放，等失败页；源可达则拍到播放器，标注未确认
+tap_label "__first_card__" 0.25 0.42; sleep 4
+if wait_text "播放" 10; then tap_label "播放" 0.5 0.4; sleep 20; fi
+shot "10-player-or-failure.png"
+log "player/failure shot taken (failure page only if source dead; check image)"
 
 "$ADB" shell dumpsys window windows > "$OUT/final-window.txt" 2>&1 || true
 log "done: $(ls "$OUT"/*.png | wc -l) screenshots in $OUT"
