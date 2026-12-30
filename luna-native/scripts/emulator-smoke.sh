@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Luna 模拟器 UI 冒烟截图：装 APK -> 冷启动 -> 依次截 首页/分类/详情(可选)/追剧/我的/设置。
-# 模拟器注入无 token 公开测试源（emulator-test-sources.json）让首页填充；注入失败或源站不通则空态记录，不判失败。
+# Luna 模拟器 UI 冒烟：装 APK -> 冷启动 -> 严格到达确认 10 页（首页内容/分类/搜索/详情/播放失败页/
+# 追剧/我的/播放设置/视频源管理/观看历史），任一页未到达或内容为空直接 FAIL，不再空态容忍。
+# 种子源为确定性 Fixture源（emulator-test-sources.json，api 指向仓库内 fixture-cms.json 静态 JSON，
+# 以 # 结尾使取数后缀落入 fragment 被忽略，任何 ac/wd/ids/t 请求都回同一份 12 条内容）；无 token。
 # 禁止把任何 token 写进本脚本。真机验收不可替代（播放/网络/华为差异仍靠真机）。
 set -eo pipefail
 
@@ -24,27 +26,6 @@ dump_failure() { # 失败取证：logcat 关键行 + dumpsys 原始输出，打�
   "$ADB" logcat -d 2>/dev/null | grep -iE 'AndroidRuntime|ActivityTaskManager|FATAL' | tail -100 | tee -a "$LOG" || true
   log "--- failure evidence: dumpsys window (mCurrentFocus/mFocusedApp) ---"
   
-# 基线补帧场景（Lu 同意 Muse 自行补）：空态/320/失败页，证据型不判失败
-"$ADB" shell input keyevent 4 >/dev/null || true; sleep 2
-tap_label "追剧" 0.625 0.96; sleep 3
-shot "07-watchlist-empty.png"
-tap_label "我的" 0.875 0.96; sleep 3
-if wait_text "观看历史" 10; then tap_label "观看历史" 0.5 0.5; sleep 3; shot "08-history-empty.png";
-else log "WARN: history entry not found; history-empty frame missing"; fi
-"$ADB" shell input keyevent 4 >/dev/null || true; sleep 2
-# 320dp 小屏：720px @ density 360 = 320dp 宽
-"$ADB" shell wm size 720x1280 >/dev/null || true
-"$ADB" shell wm density 360 >/dev/null || true
-sleep 3; tap_label "首页" 0.125 0.96; sleep 4
-shot "09-home-320.png"
-"$ADB" shell wm size reset >/dev/null || true
-"$ADB" shell wm density reset >/dev/null || true
-sleep 3
-# 播放失败页尝试：点首卡进详情点播放，等失败页；源可达则拍到播放器，标注未确认
-tap_label "__first_card__" 0.25 0.42; sleep 4
-if wait_text "播放" 10; then tap_label "播放" 0.5 0.4; sleep 20; fi
-shot "10-player-or-failure.png"
-log "player/failure shot taken (failure page only if source dead; check image)"
 
 "$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp' | tee -a "$LOG" || true
   log "--- failure evidence: pidof $PKG ---"
@@ -113,6 +94,68 @@ wait_text() { # wait_text <文本> <超时秒>：轮询 UI 树，出现返回 0
   return 1
 }
 
+# 子串匹配版（按钮文案带集数后缀等场景）：find_text_contains / wait_text_contains
+find_text_contains() {
+  local dump="$1" text="$2"
+  python3 - "$dump" "$text" <<'PYEOF'
+import re, sys
+import xml.etree.ElementTree as ET
+dump, want = sys.argv[1], sys.argv[2]
+try:
+    root = ET.parse(dump).getroot()
+except Exception:
+    sys.exit(1)
+for node in root.iter("node"):
+    label = node.get("text") or node.get("content-desc") or ""
+    if want in label:
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds") or "")
+        if m:
+            x1, y1, x2, y2 = map(int, m.groups())
+            print((x1 + x2) // 2, (y1 + y2) // 2)
+            sys.exit(0)
+sys.exit(1)
+PYEOF
+}
+
+wait_text_contains() { # wait_text_contains <子串> <超时秒>
+  local text="$1" timeout="${2:-$UI_TIMEOUT}" deadline=$((SECONDS + ${2:-$UI_TIMEOUT})) dump
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if dump="$(dump_ui)" && find_text_contains "$dump" "$text" >/dev/null; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+
+# 严格到达断言：等不到目标文案即取证并 FAIL（空内容/未到达不容忍）
+assert_page() { # assert_page <页名> <目标文案> <超时秒>
+  local page="$1" text="$2" timeout="${3:-30}"
+  if wait_text_contains "$text" "$timeout"; then
+    log "page ok: $page (saw: $text)"
+  else
+    shot "FAIL-$page.png" || true
+    dump_failure
+    die "page not reached or empty: $page (missing: $text)"
+  fi
+}
+
+tap_contains() { # tap_contains <子串> <x比例> <y比例>：子串定位优先，坐标兜底
+  local text="$1" fx="$2" fy="$3" dump xy w h
+  if dump="$(dump_ui)" && xy="$(find_text_contains "$dump" "$text")"; then
+    log "tap by element(contains): $text -> $xy"
+    # shellcheck disable=SC2086
+    tap_xy $xy
+    return 0
+  fi
+  read -r w h <<EOF2
+$(screen_size)
+EOF2
+  [ -n "${w:-}" ] && [ -n "${h:-}" ] || die "cannot get screen size for fallback tap: $text"
+  xy="$(python3 -c "print(int($w*$fx), int($h*$fy))")"
+  log "tap by fallback coords: $text -> $xy (element not found)"
+  # shellcheck disable=SC2086
+  tap_xy $xy
+}
+
 screen_size() { # 输出 "宽 高"
   "$ADB" shell wm size 2>/dev/null | tr -d '\r' | sed -n 's/.*: \([0-9]*\)x\([0-9]*\).*/\1 \2/p' | head -1
 }
@@ -148,7 +191,7 @@ shot() { # shot <文件名>：截图失败直接 FAIL，不吞错
   log "screenshot ok: $name ($(wc -c < "$f") bytes)"
 }
 
-# --- 注入无 token 测试源：adb root 写 AsyncStorage 数据库 RKStorage ---
+# --- 注入无 token Fixture源：adb root 写 AsyncStorage 数据库 RKStorage ---
 # release 包 run-as 不可用；GitHub 模拟器 google_apis 镜像可 adb root。失败只 WARN 降级空态。
 seed_sources() {
   local cfg="${TEST_SOURCES:-$(dirname "$0")/emulator-test-sources.json}"
@@ -171,7 +214,7 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
 PY
   "$ADB" push "$sql" /sdcard/luna-seed.sql >>"$LOG" 2>&1 || { log "WARN: push seed sql failed"; return 0; }
   if "$ADB" shell "mkdir -p /data/data/$PKG/databases && sqlite3 /data/data/$PKG/databases/RKStorage < /sdcard/luna-seed.sql" >>"$LOG" 2>&1; then
-    log "seeded test sources into RKStorage (no token, public sources only)"
+    log "seeded Fixture source into RKStorage (no token, static fixture JSON only)"
   else
     log "WARN: sqlite3 seed failed (no sqlite3 or no root); home may be empty"
   fi
@@ -230,27 +273,6 @@ app_in_foreground() {
     return 0
   fi
   
-# 基线补帧场景（Lu 同意 Muse 自行补）：空态/320/失败页，证据型不判失败
-"$ADB" shell input keyevent 4 >/dev/null || true; sleep 2
-tap_label "追剧" 0.625 0.96; sleep 3
-shot "07-watchlist-empty.png"
-tap_label "我的" 0.875 0.96; sleep 3
-if wait_text "观看历史" 10; then tap_label "观看历史" 0.5 0.5; sleep 3; shot "08-history-empty.png";
-else log "WARN: history entry not found; history-empty frame missing"; fi
-"$ADB" shell input keyevent 4 >/dev/null || true; sleep 2
-# 320dp 小屏：720px @ density 360 = 320dp 宽
-"$ADB" shell wm size 720x1280 >/dev/null || true
-"$ADB" shell wm density 360 >/dev/null || true
-sleep 3; tap_label "首页" 0.125 0.96; sleep 4
-shot "09-home-320.png"
-"$ADB" shell wm size reset >/dev/null || true
-"$ADB" shell wm density reset >/dev/null || true
-sleep 3
-# 播放失败页尝试：点首卡进详情点播放，等失败页；源可达则拍到播放器，标注未确认
-tap_label "__first_card__" 0.25 0.42; sleep 4
-if wait_text "播放" 10; then tap_label "播放" 0.5 0.4; sleep 20; fi
-shot "10-player-or-failure.png"
-log "player/failure shot taken (failure page only if source dead; check image)"
 
 "$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep "mCurrentFocus.*$PKG" >/dev/null
 }
@@ -288,72 +310,98 @@ if wait_text "同意并继续" 15; then
 else
   log "no disclaimer gate (already accepted or different first screen)"
 fi
+# --- 严格到达确认 10 页：任一页未到达/内容为空即 FAIL（Fixture源确定性内容） ---
+CONTENT_TIMEOUT="${CONTENT_TIMEOUT:-90}"
+PAGE_TIMEOUT="${PAGE_TIMEOUT:-30}"
+PLAY_TIMEOUT="${PLAY_TIMEOUT:-120}"
 
-if wait_text "首页" "$UI_TIMEOUT"; then
-  log "home tab visible"
-else
-  log "WARN: 首页 not found in UI tree within ${UI_TIMEOUT}s; screenshot anyway (empty/error state evidence)"
-fi
-# 等首页内容填充：轮询「最新上映」出现，超时容忍空态标注，不判失败
-if wait_text "最新上映" "${CONTENT_TIMEOUT:-60}"; then
-  log "home-content: filled (最新上映 visible)"
-else
-  log "home-content: empty/timeout (source unreachable or seed failed; check screenshot)"
-fi
+# 1/10 首页内容：最新上映区 + Fixture 条目上屏才算到达，空态判 FAIL
+assert_page "01-home" "首页" "$UI_TIMEOUT"
+assert_page "01-home-content" "最新上映" "$CONTENT_TIMEOUT"
+assert_page "01-home-content" "Fixture Alpha" "$CONTENT_TIMEOUT"
 shot "01-home.png"
 
+# 2/10 分类：分类签 + Fixture 内容
 tap_label "分类" 0.375 0.96
-wait_text "分类" 15 || log "WARN: category screen not confirmed"
-sleep 3
+assert_page "02-category" "全部" "$PAGE_TIMEOUT"
+assert_page "02-category" "Fixture" "$CONTENT_TIMEOUT"
 shot "02-category.png"
 
-# 详情可选：回首页点第一张卡区域；空态无卡则截图记录，不判失败
+# 3/10 搜索：回首页点头部搜索，输入 Fixture，结果含 Fixture Alpha
 tap_label "首页" 0.125 0.96
-sleep 3
-tap_label "__first_card__" 0.25 0.42
-sleep 4
-shot "03-detail-or-empty.png"
-log "detail shot taken (empty state possible without source config; check image)"
+sleep 2
+tap_label "搜索" 0.92 0.06
+assert_page "03-search" "搜索片名" "$PAGE_TIMEOUT"
+tap_contains "搜索片名" 0.5 0.06
+sleep 1
+"$ADB" shell input text "Fixture" >/dev/null
+assert_page "03-search" "Fixture Alpha" "$CONTENT_TIMEOUT"
+shot "03-search.png"
+
+# 4/10 详情：点搜索结果首条，详情含立即播放
+tap_label "Fixture Alpha" 0.25 0.3
+assert_page "04-detail" "立即播放" "$PAGE_TIMEOUT"
+assert_page "04-detail" "Fixture Alpha" "$PAGE_TIMEOUT"
+shot "04-detail.png"
+
+# 5/10 播放失败页：Fixture 播放地址确定性不可达（example.com 404），
+# 必须落播放失败页（标题+重试钮）；一直转圈/无失败页判 FAIL
+tap_contains "立即播放" 0.5 0.4
+assert_page "05-playback-failure" "播放失败" "$PLAY_TIMEOUT"
+assert_page "05-playback-failure" "重试" "$PAGE_TIMEOUT"
+shot "05-playback-failure.png"
+"$ADB" shell input keyevent 4 >/dev/null || true
+sleep 2
+# 失败页返回可能回详情：仍见立即播放则再退一层回主框架
+if wait_text_contains "立即播放" 5; then
+  "$ADB" shell input keyevent 4 >/dev/null || true
+  sleep 2
+fi
+
+# 6/10 追剧
+tap_label "追剧" 0.625 0.96
+assert_page "06-watchlist" "追剧" "$PAGE_TIMEOUT"
+shot "06-watchlist.png"
+
+# 7/10 我的：菜单含播放与外观/视频源管理（禁止进网络与代理页截图防 token 入产物）
+tap_label "我的" 0.875 0.96
+assert_page "07-profile" "播放与外观" "$PAGE_TIMEOUT"
+assert_page "07-profile" "视频源管理" "$PAGE_TIMEOUT"
+shot "07-profile.png"
+
+# 8/10 播放设置（播放与外观）
+tap_label "播放与外观" 0.5 0.35
+assert_page "08-playback-settings" "统一管理播放行为" "$PAGE_TIMEOUT"
+shot "08-playback-settings.png"
 "$ADB" shell input keyevent 4 >/dev/null || true
 sleep 2
 
-tap_label "追剧" 0.625 0.96
-wait_text "追剧" 15 || log "WARN: watchlist screen not confirmed"
-sleep 3
-shot "04-watchlist.png"
+# 9/10 视频源管理：种子 Fixture源必须在列（证明种子注入生效）
+tap_label "视频源管理" 0.5 0.45
+assert_page "09-sources" "Fixture源" "$PAGE_TIMEOUT"
+shot "09-sources.png"
+"$ADB" shell input keyevent 4 >/dev/null || true
+sleep 2
 
+# 10/10 观看历史（我的页入口）
 tap_label "我的" 0.875 0.96
-wait_text "我的" 15 || log "WARN: profile screen not confirmed"
-sleep 3
-shot "05-profile.png"
+sleep 2
+tap_label "观看历史" 0.5 0.5
+assert_page "10-history" "观看历史" "$PAGE_TIMEOUT"
+shot "10-history.png"
+"$ADB" shell input keyevent 4 >/dev/null || true
+sleep 2
 
-# 设置 = 我的页菜单「播放与外观」；禁止进「网络与代理」页截图（防 token 出现在产物里）
-tap_label "播放与外观" 0.5 0.35
-sleep 3
-shot "06-settings.png"
-
-
-# 基线补帧场景（Lu 同意 Muse 自行补）：空态/320/失败页，证据型不判失败
-"$ADB" shell input keyevent 4 >/dev/null || true; sleep 2
-tap_label "追剧" 0.625 0.96; sleep 3
-shot "07-watchlist-empty.png"
-tap_label "我的" 0.875 0.96; sleep 3
-if wait_text "观看历史" 10; then tap_label "观看历史" 0.5 0.5; sleep 3; shot "08-history-empty.png";
-else log "WARN: history entry not found; history-empty frame missing"; fi
-"$ADB" shell input keyevent 4 >/dev/null || true; sleep 2
-# 320dp 小屏：720px @ density 360 = 320dp 宽
+# 基线补帧（证据型，不判失败）：320dp 小屏首页
 "$ADB" shell wm size 720x1280 >/dev/null || true
 "$ADB" shell wm density 360 >/dev/null || true
-sleep 3; tap_label "首页" 0.125 0.96; sleep 4
-shot "09-home-320.png"
+sleep 3
+tap_label "首页" 0.125 0.96
+sleep 4
+shot "11-home-320.png"
 "$ADB" shell wm size reset >/dev/null || true
 "$ADB" shell wm density reset >/dev/null || true
-sleep 3
-# 播放失败页尝试：点首卡进详情点播放，等失败页；源可达则拍到播放器，标注未确认
-tap_label "__first_card__" 0.25 0.42; sleep 4
-if wait_text "播放" 10; then tap_label "播放" 0.5 0.4; sleep 20; fi
-shot "10-player-or-failure.png"
-log "player/failure shot taken (failure page only if source dead; check image)"
+sleep 2
 
 "$ADB" shell dumpsys window windows > "$OUT/final-window.txt" 2>&1 || true
-log "done: $(ls "$OUT"/*.png | wc -l) screenshots in $OUT"
+log "done: 10/10 pages reached, $(ls "$OUT"/*.png | wc -l) screenshots in $OUT"
