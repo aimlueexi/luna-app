@@ -4,6 +4,9 @@
 # 种子源为确定性 Fixture源（emulator-test-sources.json，api 指向仓库内 fixture-cms.json 静态 JSON，
 # 以 # 结尾使取数后缀落入 fragment 被忽略，任何 ac/wd/ids/t 请求都回同一份 12 条内容）；无 token。
 # 禁止把任何 token 写进本脚本。真机验收不可替代（播放/网络/华为差异仍靠真机）。
+# 10 页到达后默认跑对抗模式（CHAOS=1）：固定种子随机点按/滑动/返回/长按乱操作找崩，
+# 事件序列落 chaos-events.log 可复现，崩溃日志+截图收集后 FAIL；Test Runner 只收原始结果不判定。
+# 模拟器内只有 Fixture 种子源、无真实配置，随机点按不会截到 token。CHAOS=0 可关。
 set -eo pipefail
 
 ADB="${ADB:-adb}"
@@ -402,6 +405,79 @@ shot "11-home-320.png"
 "$ADB" shell wm size reset >/dev/null || true
 "$ADB" shell wm density reset >/dev/null || true
 sleep 2
+
+# --- 对抗模式：随机乱操作找崩（出包后、真机验前；崩溃先在这里暴露，不浪费真机轮次） ---
+if [ "${CHAOS:-1}" = "1" ]; then
+  CHAOS_EVENTS="${CHAOS_EVENTS:-120}"
+  CHAOS_SEED="${CHAOS_SEED:-20261230}"
+  CHAOS_LOG="$OUT/chaos-events.log"
+  : > "$CHAOS_LOG"
+  read -r cw ch <<EOF3
+$(screen_size)
+EOF3
+  [ -n "${cw:-}" ] && [ -n "${ch:-}" ] || die "chaos: cannot get screen size"
+  # 固定种子生成事件序列：同种子同序列，崩溃可按 chaos-events.log 逐步复现
+  python3 - "$CHAOS_SEED" "$CHAOS_EVENTS" "$cw" "$ch" > "$OUT/.chaos-events.txt" <<'PY'
+import random, sys
+seed, n, w, h = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+rng = random.Random(seed)
+def pt():
+    return rng.randint(int(w*0.02), int(w*0.98)), rng.randint(int(h*0.03), int(h*0.98))
+for _ in range(n):
+    r = rng.random()
+    if r < 0.60:
+        x, y = pt(); print(f"tap {x} {y}")
+    elif r < 0.85:
+        x1, y1 = pt(); x2, y2 = pt(); print(f"swipe {x1} {y1} {x2} {y2}")
+    elif r < 0.95:
+        print("back")
+    else:
+        x, y = pt(); print(f"longpress {x} {y}")
+PY
+  # 清 logcat 建基线：之后扫到的 FATAL/ANR 都是对抗期间新发生的
+  "$ADB" logcat -c >/dev/null 2>&1 || true
+  log "chaos start: events=$CHAOS_EVENTS seed=$CHAOS_SEED screen=${cw}x${ch}"
+  chaos_exits=0
+  chaos_i=0
+  chaos_check_crash() { # 扫崩溃/ANR；命中收集日志+截图并 FAIL（原始结果交 Test Runner，不在此判定根因）
+    local hits
+    hits="$("$ADB" logcat -d 2>/dev/null | grep -E 'FATAL EXCEPTION|ANR in '"$PKG" || true)"
+    if [ -n "$hits" ]; then
+      printf '%s\n' "$hits" | tee -a "$LOG" "$CHAOS_LOG" >/dev/null
+      "$ADB" logcat -d > "$OUT/chaos-crash-logcat.txt" 2>&1 || true
+      shot "chaos-crash.png" || true
+      log "chaos result: events_done=$chaos_i crashes=1 exits=$chaos_exits seed=$CHAOS_SEED"
+      die "chaos crash detected at event $chaos_i (see chaos-crash-logcat.txt + chaos-events.log)"
+    fi
+  }
+  while IFS= read -r ev; do
+    chaos_i=$((chaos_i + 1))
+    echo "$chaos_i $ev" >> "$CHAOS_LOG"
+    # shellcheck disable=SC2086
+    set -- $ev
+    case "$1" in
+      tap)       "$ADB" shell input tap "$2" "$3" >/dev/null 2>&1 || true ;;
+      swipe)     "$ADB" shell input swipe "$2" "$3" "$4" "$5" 200 >/dev/null 2>&1 || true ;;
+      back)      "$ADB" shell input keyevent 4 >/dev/null 2>&1 || true ;;
+      longpress) "$ADB" shell input swipe "$2" "$3" "$2" "$3" 800 >/dev/null 2>&1 || true ;;
+    esac
+    sleep 0.3
+    if [ $((chaos_i % 20)) -eq 0 ]; then
+      chaos_check_crash
+      shot "chaos-$(printf '%03d' "$chaos_i").png"
+      # 进程没了但无崩溃日志 = 返回键退出等正常退出：重拉继续，不误判崩溃
+      if [ -z "$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r' || true)" ]; then
+        chaos_exits=$((chaos_exits + 1))
+        log "chaos: app exited without crash at event $chaos_i, relaunching"
+        launch_app >/dev/null 2>&1 || true
+        sleep 3
+      fi
+    fi
+  done < "$OUT/.chaos-events.txt"
+  chaos_check_crash
+  shot "chaos-final.png"
+  log "chaos result: events_done=$chaos_i crashes=0 exits=$chaos_exits seed=$CHAOS_SEED"
+fi
 
 "$ADB" shell dumpsys window windows > "$OUT/final-window.txt" 2>&1 || true
 log "done: 10/10 pages reached, $(ls "$OUT"/*.png | wc -l) screenshots in $OUT"
