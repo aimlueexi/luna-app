@@ -4,6 +4,9 @@
 # 种子源为确定性 Fixture源（emulator-test-sources.json，api 指向仓库内 fixture-cms.json 静态 JSON，
 # 以 # 结尾使取数后缀落入 fragment 被忽略，任何 ac/wd/ids/t 请求都回同一份 12 条内容）；无 token。
 # 禁止把任何 token 写进本脚本。真机验收不可替代（播放/网络/华为差异仍靠真机）。
+# 种子注入（#49 教训）：先冷启让 App 自己建 RKStorage（owner/user_version 都对），force-stop 后
+# root 写种子 + PRAGMA user_version=1 + chown 还给 App + restorecon + 自检证据进日志；
+# 直接 root 建库会因 user_version=0 触发 AsyncStorage onCreate 建表冲突且 root 所有权 App 无权读写，种子整体读不到。
 # 10 页到达后默认跑对抗模式（CHAOS=1）：固定种子随机点按/滑动/返回/长按乱操作找崩，
 # 事件序列落 chaos-events.log 可复现，崩溃日志+截图收集后 FAIL；Test Runner 只收原始结果不判定。
 # 模拟器内只有 Fixture 种子源、无真实配置，随机点按不会截到 token。CHAOS=0 可关。
@@ -28,8 +31,9 @@ die() { echo "[smoke] FAIL: $*" | tee -a "$LOG" >&2; exit 1; }
 dump_failure() { # 失败取证：logcat 关键行 + dumpsys 原始输出，打到 stdout 和日志
   log "--- failure evidence: pm list packages (luna) ---"
   "$ADB" shell pm list packages 2>/dev/null | tr -d '\r' | grep -i luna | tee -a "$LOG" || true
-  log "--- failure evidence: logcat (AndroidRuntime/ActivityTaskManager/FATAL) ---"
-  "$ADB" logcat -d 2>/dev/null | grep -iE 'AndroidRuntime|ActivityTaskManager|FATAL' | tail -100 | tee -a "$LOG" || true
+  log "--- failure evidence: logcat (AndroidRuntime/ActivityTaskManager/FATAL/AsyncStorage/SQLite) ---"
+  # AsyncStorage/SQLite/RKStorage 关键字：#49 种子库打不开时 DB 错误不在旧采集范围，日志里看不到直接报错
+  "$ADB" logcat -d 2>/dev/null | grep -iE 'AndroidRuntime|ActivityTaskManager|FATAL|AsyncStorage|SQLite|RKStorage|catalystLocalStorage' | tail -100 | tee -a "$LOG" || true
   log "--- failure evidence: dumpsys window (mCurrentFocus/mFocusedApp) ---"
   
 
@@ -287,61 +291,7 @@ on_exit() { # 任何退出（含 FAIL）都停录拉回；录屏缺失把成功�
 }
 trap on_exit EXIT
 
-# --- 注入无 token Fixture源：adb root 写 AsyncStorage 数据库 RKStorage ---
-# release 包 run-as 不可用；GitHub 模拟器 google_apis 镜像可 adb root。失败只 WARN 降级空态。
-seed_sources() {
-  local cfg="${TEST_SOURCES:-$(dirname "$0")/emulator-test-sources.json}"
-  [ "${SEED_SOURCES:-1}" = "1" ] || { log "seed skipped (SEED_SOURCES=0)"; return 0; }
-  [ -f "$cfg" ] || { log "WARN: test sources not found: $cfg; home may be empty"; return 0; }
-  "$ADB" root >>"$LOG" 2>&1 || { log "WARN: adb root failed; cannot seed sources, home may be empty"; return 0; }
-  # adb root 会重启 adbd，设备短暂 offline 是正常现象：等它回来再继续（#43 教训：不等就往下跑，
-  # 后面冷启动失败会被误判成 App 问题）。等不回来只降级空态，冷启动前的在线检查会明确报设备丢失。
-  wait_device "${RECOVER_TIMEOUT:-60}" || { log "WARN: device did not come back after adb root; skip seed, home may be empty"; return 0; }
-  local sql="$OUT/.seed.sql"
-  python3 - "$cfg" "$sql" <<'PY'
-import json, sys
-src = open(sys.argv[1], encoding="utf-8").read()
-json.loads(src)  # 校验合法 JSON
-esc = src.replace("'", "''")
-with open(sys.argv[2], "w", encoding="utf-8") as f:
-    f.write("CREATE TABLE IF NOT EXISTS catalystLocalStorage (key TEXT PRIMARY KEY, value TEXT NOT NULL);\n")
-    f.write(f"INSERT OR REPLACE INTO catalystLocalStorage VALUES ('luna-video-sources', '{esc}');\n")
-    f.write("INSERT OR REPLACE INTO catalystLocalStorage VALUES ('luna-disclaimer-accepted', '1');\n")
-PY
-  "$ADB" push "$sql" /sdcard/luna-seed.sql >>"$LOG" 2>&1 || { log "WARN: push seed sql failed"; return 0; }
-  if "$ADB" shell "mkdir -p /data/data/$PKG/databases && sqlite3 /data/data/$PKG/databases/RKStorage < /sdcard/luna-seed.sql" >>"$LOG" 2>&1; then
-    log "seeded Fixture source into RKStorage (no token, static fixture JSON only)"
-  else
-    log "WARN: sqlite3 seed failed (no sqlite3 or no root); home may be empty"
-  fi
-}
-
-wait_device || die "device not ready within ${BOOT_TIMEOUT}s"
-
-log "installing $APK"
-if ! "$ADB" install -r "$APK" >>"$LOG" 2>&1; then
-  log "install failed once; waiting for device and retrying"
-  wait_device "${RECOVER_TIMEOUT:-60}" || die "device lost during install (emulator died, not app)"
-  "$ADB" install -r "$APK" >>"$LOG" 2>&1 || die "adb install failed after retry (see $LOG)"
-fi
-# 核对实际安装包名（#45/#46 教训：脚本写死 com.luna.app 与实际 com.luna.streaming 不符，
-# Monkey -4/am start 类不存在全是查错包名）。pm list 为准，不符则自愈切换，无 luna 包才判失败。
-installed="$("$ADB" shell pm list packages 2>/dev/null | tr -d '\r' | sed 's/^package://' | grep -i luna || true)"
-log "installed luna packages: ${installed:-none}"
-if ! printf '%s\n' "$installed" | grep -qx "$PKG"; then
-  detected="$(printf '%s\n' "$installed" | head -1)"
-  [ -n "$detected" ] || { dump_failure; die "no luna package installed after adb install (APK applicationId mismatch?)"; }
-  log "WARN: expected $PKG not installed; using detected package $detected"
-  PKG="$detected"
-fi
-"$ADB" shell pm clear "$PKG" >>"$LOG" 2>&1 || log "pm clear failed (fresh install, ignore)"
-
-seed_sources
-
-# 冷启动前先确认设备还在线：掉线就等恢复，等不回来明确报设备丢失，不误判成 App 启动失败（#43）
-wait_device "${RECOVER_TIMEOUT:-60}" || die "device offline before cold start (emulator died, not app)"
-
-
+# 启动/前台判定（定义在种子注入之前：种子注入要先冷启让 App 自己建库）
 launch_app() {
   # 先解析 MAIN/LAUNCHER 入口再 am start 明确组件，不靠 monkey 猜（Monkey -4=找不到入口）
   local resolved component
@@ -372,6 +322,121 @@ app_in_foreground() {
 
 "$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep "mCurrentFocus.*$PKG" >/dev/null
 }
+
+# --- 注入无 token Fixture源：先冷启建库，再 adb root 写 AsyncStorage 数据库 RKStorage ---
+# release 包 run-as 不可用；GitHub 模拟器 google_apis 镜像可 adb root。
+# #49 根因：首启前 root 直接 mkdir+sqlite3 建库两处致命——user_version=0 触发 AsyncStorage
+# onCreate 执行无 IF NOT EXISTS 的建表抛 SQLiteException；root 所有权 App uid 无写权限且
+# deleteDatabase 自愈删不掉。结果种子整体读不到（声明门照弹、源池为空、首页无「最新上映」）。
+# 修法：先冷启让 App 自己建库（owner/user_version 都对），force-stop 后写种子，
+# 仍补 PRAGMA user_version=1 + chown 还给 App + restorecon 兜底（App 没建库时手动建也成立），
+# 写完自检（user_version/keys/ls -lZ）进日志，不合格直接 FAIL 不再降级空态等 90 秒误判。
+seed_sources() {
+  local cfg="${TEST_SOURCES:-$(dirname "$0")/emulator-test-sources.json}"
+  [ "${SEED_SOURCES:-1}" = "1" ] || { log "seed skipped (SEED_SOURCES=0)"; return 0; }
+  [ -f "$cfg" ] || { dump_failure; die "seed: test sources not found: $cfg (strict pages need Fixture source)"; }
+  "$ADB" root >>"$LOG" 2>&1 || { dump_failure; die "seed: adb root failed; cannot seed Fixture source"; }
+  # adb root 会重启 adbd，设备短暂 offline 是正常现象：等它回来再继续（#43 教训）
+  wait_device "${RECOVER_TIMEOUT:-60}" || { dump_failure; die "seed: device did not come back after adb root"; }
+  local dbdir="/data/data/$PKG/databases" db="/data/data/$PKG/databases/RKStorage"
+  # 1) 先冷启让 App 自己建库，再 force-stop 写种子（不改变文件 owner）
+  log "seed: priming cold start so app creates RKStorage itself"
+  launch_app || log "WARN: seed priming launch failed; will create seed db manually"
+  local deadline=$((SECONDS + ${SEED_DB_TIMEOUT:-30})) db_seen=""
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    db_seen="$("$ADB" shell "ls $db 2>/dev/null" 2>/dev/null | tr -d '\r' || true)"
+    [ -n "$db_seen" ] && break
+    sleep 2
+  done
+  if [ -n "$db_seen" ]; then
+    log "seed: app created RKStorage; force-stop before writing seed"
+  else
+    log "WARN: app did not create RKStorage within ${SEED_DB_TIMEOUT:-30}s; creating seed db manually (user_version=1 + chown)"
+  fi
+  "$ADB" shell am force-stop "$PKG" >>"$LOG" 2>&1 || true
+  sleep 1
+  # 2) 生成 seed SQL（含 PRAGMA user_version=1，与 AsyncStorage DATABASE_VERSION 对齐）
+  local sql="$OUT/.seed.sql"
+  python3 - "$cfg" "$sql" <<'PYEOF'
+import json, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+json.loads(src)  # 校验合法 JSON
+esc = src.replace("'", "''")
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    f.write("CREATE TABLE IF NOT EXISTS catalystLocalStorage (key TEXT PRIMARY KEY, value TEXT NOT NULL);\n")
+    f.write(f"INSERT OR REPLACE INTO catalystLocalStorage VALUES ('luna-video-sources', '{esc}');\n")
+    f.write("INSERT OR REPLACE INTO catalystLocalStorage VALUES ('luna-disclaimer-accepted', '1');\n")
+    f.write("PRAGMA user_version=1;\n")
+PYEOF
+  "$ADB" push "$sql" /sdcard/luna-seed.sql >>"$LOG" 2>&1 || { dump_failure; die "seed: push seed sql failed"; }
+  # 3) 写种子
+  if ! "$ADB" shell "mkdir -p $dbdir && sqlite3 $db < /sdcard/luna-seed.sql" >>"$LOG" 2>&1; then
+    dump_failure
+    die "seed: sqlite3 seed write failed (see $LOG)"
+  fi
+  # 4) 所有权还给 App + 权限收紧 + SELinux 上下文修复（root 写过的文件三样都可能不对）
+  local uid
+  uid="$("$ADB" shell "stat -c %u /data/data/$PKG" 2>/dev/null | tr -d '\r' || true)"
+  case "$uid" in
+    ''|*[!0-9]*)
+      uid="$("$ADB" shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r' | sed -n 's/.*userId=\([0-9]*\).*/\1/p' | head -1 || true)"
+      ;;
+  esac
+  if [ -n "$uid" ]; then
+    if "$ADB" shell "chown -R $uid:$uid $dbdir && chmod 700 $dbdir && chmod 600 $dbdir/*" >>"$LOG" 2>&1; then
+      log "seed: chown -R $uid:$uid $dbdir done"
+    else
+      log "WARN: seed chown/chmod failed (uid=$uid); app may not read RKStorage"
+    fi
+  else
+    log "WARN: seed could not resolve app uid; chown skipped, app may not read RKStorage"
+  fi
+  if "$ADB" shell "restorecon -R $dbdir" >>"$LOG" 2>&1; then
+    log "seed: restorecon -R $dbdir done"
+  else
+    log "WARN: seed restorecon failed or unavailable; SELinux context may block app"
+  fi
+  # 5) 种子自检证据进日志：user_version + keys + 所有权/上下文；不合格直接 FAIL
+  local check
+  check="$("$ADB" shell "sqlite3 $db 'PRAGMA user_version; SELECT key FROM catalystLocalStorage ORDER BY key;'" 2>&1 | tr -d '\r' || true)"
+  log "seed check: user_version + keys => $(printf '%s' "$check" | tr '\n' ' ')"
+  log "seed check: ls -lZ $dbdir =>"
+  "$ADB" shell "ls -lZ $dbdir" 2>&1 | tr -d '\r' | tee -a "$LOG" || "$ADB" shell "ls -l $dbdir" 2>&1 | tr -d '\r' | tee -a "$LOG" || true
+  if ! printf '%s\n' "$check" | grep -qx '1' \
+     || ! printf '%s\n' "$check" | grep -qx 'luna-video-sources' \
+     || ! printf '%s\n' "$check" | grep -qx 'luna-disclaimer-accepted'; then
+    dump_failure
+    die "seed self-check failed: user_version/keys not as expected (see seed check lines above)"
+  fi
+  "$ADB" shell rm -f /sdcard/luna-seed.sql >/dev/null 2>&1 || true
+  log "seeded Fixture source into RKStorage (no token, static fixture JSON only; self-check ok)"
+}
+
+wait_device || die "device not ready within ${BOOT_TIMEOUT}s"
+
+log "installing $APK"
+if ! "$ADB" install -r "$APK" >>"$LOG" 2>&1; then
+  log "install failed once; waiting for device and retrying"
+  wait_device "${RECOVER_TIMEOUT:-60}" || die "device lost during install (emulator died, not app)"
+  "$ADB" install -r "$APK" >>"$LOG" 2>&1 || die "adb install failed after retry (see $LOG)"
+fi
+# 核对实际安装包名（#45/#46 教训：脚本写死 com.luna.app 与实际 com.luna.streaming 不符，
+# Monkey -4/am start 类不存在全是查错包名）。pm list 为准，不符则自愈切换，无 luna 包才判失败。
+installed="$("$ADB" shell pm list packages 2>/dev/null | tr -d '\r' | sed 's/^package://' | grep -i luna || true)"
+log "installed luna packages: ${installed:-none}"
+if ! printf '%s\n' "$installed" | grep -qx "$PKG"; then
+  detected="$(printf '%s\n' "$installed" | head -1)"
+  [ -n "$detected" ] || { dump_failure; die "no luna package installed after adb install (APK applicationId mismatch?)"; }
+  log "WARN: expected $PKG not installed; using detected package $detected"
+  PKG="$detected"
+fi
+"$ADB" shell pm clear "$PKG" >>"$LOG" 2>&1 || log "pm clear failed (fresh install, ignore)"
+
+seed_sources
+
+# 冷启动前先确认设备还在线：掉线就等恢复，等不回来明确报设备丢失，不误判成 App 启动失败（#43）
+wait_device "${RECOVER_TIMEOUT:-60}" || die "device offline before cold start (emulator died, not app)"
+
 
 log "cold start $PKG"
 record_start
