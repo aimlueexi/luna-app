@@ -36,7 +36,7 @@
 | # | 检查点 | 跑法 | 证据 |
 |---|---|---|---|
 | 4.1 | 详情渲染、选集、线路 | A | detail.test.tsx, low2-episode-index-20261223.test.ts, final-review-drawer-toast-20261223.test.tsx, final-review-newlow-20261223.test.tsx, feature-map-gaps-20261224.test.ts（子函数边界补充） |
-| 4.2 | 豆瓣点卡匹配进详情、无命中落搜索、首败重试含 DNS 解析失败 | A | five-problems-remediation1-douban-20261221.test.tsx, five-problems-remediation2-douban-20261221.test.tsx, douban-tap-retry-20261229.test.tsx, feature-map-gaps-20261224.test.ts（子函数边界补充） |
+| 4.2 | 豆瓣点卡匹配进详情、无命中落搜索、首败重试含 DNS 解析失败、DNS 抖动容错整池重试 | A | five-problems-remediation1-douban-20261221.test.tsx, five-problems-remediation2-douban-20261221.test.tsx, douban-tap-retry-20261229.test.tsx, dns-jitter-tolerance-20261230.test.tsx, feature-map-gaps-20261224.test.ts（子函数边界补充） |
 | 4.3 | 空集/异常详情不崩 | A | final-review-empty-episode-20261223.test.tsx, exception.test.tsx |
 | 4.4 | 详情页外观 | B | 预览截图 |
 

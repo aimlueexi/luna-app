@@ -322,16 +322,17 @@ describe("⑤ 空结果 / 全失败异常态区头不重复不崩", () => {
     expectNoSkipLine(u);
   });
 
-  it("全源失败落定：单行头右「0 个结果」只一次，失败态照常", async () => {
+  it("全源可重试失败落定：单行头右「0 个结果」只一次，partial态照常", async () => {
     rule = (u) => {
       if (u.includes("wd=")) throw new TypeError("Network request failed");
       return undefined;
     };
     const u = await render(<App />);
     await openSearch(u, "长征");
-    await waitFor(() => u.getByText("视频源暂时不可用"), { timeout: 6000 });
+    await waitFor(() => u.getByText(/部分源未查完/), { timeout: 6000 });
     expectSingleHead(u, "长征", "0 个结果");
-    u.getByText("重新搜索");
+    u.getByText("继续查找");
+    expect(u.queryByText("视频源暂时不可用")).toBeNull();
     expect(u.queryByText(/已查 \d+\/\d+ 个源/)).toBeNull();
     expectNoSkipLine(u);
   });

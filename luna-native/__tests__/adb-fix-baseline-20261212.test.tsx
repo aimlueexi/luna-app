@@ -196,9 +196,10 @@ describe("1 超时分级：搜索 listCap 上限 4000ms（方案A）、详情 8 
   // 方案依据（搜索预算方案 A，Lu 2026-12-22 确认）：list 腿上限
   // listCap=clamp(effective-1500,3000,4000)，首源 effective=6000 时
   // listCap=4000ms。4.6 秒慢源超 cap 整源失败，不再等它出结果（旧
-  // B 方案「5 秒内仍成功」口径作废）；单源无成功落失败态而非空态，
-  // 迟到响应不得上屏。断言强度不弱于旧基线：失败态三件套全断。
-  it("1a 搜索慢源 4.6 秒超 listCap 4000ms：整源失败落失败态，迟到结果不上屏", async () => {
+  // B 方案「5 秒内仍成功」口径作废）；2026-12-30 起全源可重试
+  // 失败落 partial+继续查找，不落不可用死胡同、更非空态；
+  // 迟到响应不得上屏。断言强度不弱于旧基线：partial 三件套全断。
+  it("1a 搜索慢源 4.6 秒超 listCap 4000ms：可重试失败落partial，迟到结果不上屏", async () => {
     fetchRule = (u, init) => {
       if (u.includes("wd=")) return delayedRes(4600, { list: [vod(11, "长征慢源片")] }, init);
       return homeRule([vod(901, "首页片")])(u);
@@ -209,11 +210,12 @@ describe("1 超时分级：搜索 listCap 上限 4000ms（方案A）、详情 8 
     await fireEvent.changeText(u.getByLabelText(/搜索片名/), "长征");
     // 终态等待：失败态或（错误地）出结果任一落定即断言，红得快且明确
     await waitFor(
-      () => expect(u.queryByText("长征慢源片") || u.queryByText("视频源暂时不可用")).toBeTruthy(),
+      () => expect(u.queryByText("长征慢源片") || u.queryByText(/部分源未查完/)).toBeTruthy(),
       { timeout: 9000 },
     );
-    expect(u.getByText("视频源暂时不可用")).toBeTruthy();
-    expect(u.getByText("重新搜索")).toBeTruthy(); // 失败态保留重试入口
+    expect(u.getByText(/部分源未查完/)).toBeTruthy();
+    expect(u.getByText("继续查找")).toBeTruthy(); // partial 保留续查入口
+    expect(u.queryByText("视频源暂时不可用")).toBeNull(); // 不落死胡同
     expect(u.queryByText("长征慢源片")).toBeNull(); // 超 cap 迟到结果不上屏
     expect(u.queryByText("没有找到匹配结果")).toBeNull(); // 失败态≠空态
   });

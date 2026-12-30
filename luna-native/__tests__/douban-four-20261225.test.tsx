@@ -26,6 +26,11 @@
 // 推进预算/封顶、条件等待；无固定真实 sleep（仅 waitFor 超时上限与
 // 健康落盘防抖的条件等待），mock 延迟不作排序依据（健康种子定序）。
 // 健康账隔离：点卡类用例让最新上映失败（不记健康 ok），防污染断言。
+// 2026-12-30 DNS 抖动容错 supersede：并发 4→6、单源预算 6000/
+// list 地板 3500（启动门 remain<3500 gateSkipped 进可重试未知）、
+// 轮窗口 8→6 秒、重试总封顶 12→20 秒、部分成功+可重试失败整轮
+// 重试（健康账终局轮落账时点后移）。下述 T9/B/Q/F/E/R5c 已按新
+// 口径更新，原意图（任务序/预算保底/健康恰一次/不抢页）不变。
 // §14 审查整改裁定（2026-12-25）追加口径：全并行交错（排队剥后不
 // 等同源原名）、不支持不跳过同源剩余任务、健康账终局合并唯一落账
 // （success>unsupported>fail>不落账；证据不全/作废轮不落账；成功
@@ -594,7 +599,7 @@ describe("② 点卡双查（原名+剥后名/tier 原标题判定）", () => {
     expect(wdList()).toContain("1:家族计划");
   });
 
-  it("T9 任务队列剥后优先：首批4=源1-4剥后，原名只查ordered[0]排尾（退步6 N+1）", async () => {
+  it("T9 任务队列剥后优先：并发6首批5=源1-4剥后+原名ordered[0]（退步6 N+1）", async () => {
     await seed([src(1), src(2), src(3), src(4)], { "luna-source-health": fastHealth([1, 2, 3, 4]) });
     rule = (u) => {
       if (u.includes("search_subjects")) return subjects("家族计划 第二季");
@@ -603,21 +608,22 @@ describe("② 点卡双查（原名+剥后名/tier 原标题判定）", () => {
     };
     const u = await renderHome("家族计划 第二季");
     await fireEvent.press(u.getByLabelText("家族计划 第二季"));
-    await waitFor(() => expect(wdEntries().length).toBe(4), { timeout: 6000 });
+    await waitFor(() => expect(wdEntries().length).toBe(5), { timeout: 6000 });
     await act(async () => {});
-    expect(wdEntries()).toHaveLength(4); // 并发不超 4
-    expect(wdList()).toEqual(["1:家族计划", "2:家族计划", "3:家族计划", "4:家族计划"]);
+    // 并发 6：剥后 4 + 原名（仅 ordered[0]=源1）共 N+1=5 同轮启动，
+    // 非默认源无原名任务，任务序仍剥后优先、原名排尾
+    expect(wdEntries()).toHaveLength(5);
+    expect(wdList()).toEqual(["1:家族计划", "2:家族计划", "3:家族计划", "4:家族计划", "1:家族计划 第二季"]);
     expect(u.queryByTestId("douban-open-loading")).toBeTruthy();
-    // 放行一剥后任务后原名任务（仅 ordered[0]=源1）才启动，总任务 N+1=5
     await act(async () => { resolveGate(gates[0], res({ list: [related("家族计划")] })); });
     await act(async () => {});
-    expect(wdList()).toEqual(["1:家族计划", "2:家族计划", "3:家族计划", "4:家族计划", "1:家族计划 第二季"]);
+    expect(wdEntries()).toHaveLength(5); // 放行不增发
   });
 });
 
 // ================= ③ 预算保底/启动门/记账 =================
 describe("③ 单源预算保底与启动门", () => {
-  it("B1 单源固定3000+listCap2000：list 腿 1999ms 不 abort、2000ms abort 落态", async () => {
+  it("B1 单源6000+list地板3500：list 腿 3499ms 不 abort、3500ms abort，重试耗尽落搜索", async () => {
     await seed([src(1)]);
     rule = (u, init) => {
       if (u.includes("search_subjects")) return subjects("预算保底片");
@@ -630,25 +636,28 @@ describe("③ 单源预算保底与启动门", () => {
     await act(async () => {});
     expect(wdEntries()).toHaveLength(1);
     const entry = wdEntries()[0];
-    await advance(1999);
+    await advance(3499);
     expect(entry.abortAt).toBeUndefined();
     await advance(1);
     expect(entry.abortAt).toBeDefined();
-    expect(entry.abortAt! - entry.at).toBe(2000);
+    expect(entry.abortAt! - entry.at).toBe(3500); // 地板不被阶段剩余切碎
     await act(async () => {});
-    // 2026-12-29 自动重试：超时属可重试失败，全败不再立即落搜索，
-    // 间隔 2 秒重跑整轮共 4 轮；每轮 list 腿仍 2000ms abort，
-    // 走完 3 次重试（等待 2s+挂死 2s）×3 后才落搜索（原意图不变）
+    // 超时属可重试失败：间隔 2 秒整轮重试；轮启动 0/5.5/11 秒，
+    // 第 3 轮 14.5 秒 abort 后下一轮须留完整 6 秒轮窗口
+    // （14.5+2+6>20 总封顶）不得启动，落搜索且零增发
     expect(u.queryByDisplayValue("预算保底片")).toBeNull();
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 2; i++) {
       await advance(2000); // 重试间隔
-      await advance(2000); // 本轮 list 腿 abort
+      await advance(3500); // 本轮 list 地板 abort
       await act(async () => {});
     }
     expect(u.queryByDisplayValue("预算保底片")).toBeTruthy();
+    expect(wdEntries()).toHaveLength(3); // 恰 3 轮
+    await advance(10000);
+    expect(wdEntries()).toHaveLength(3); // 落态零增发
   });
 
-  it("B2 list 占满近 listCap 回落：回落腿预算 ≥1000ms（不被 60% 切分饿死）", async () => {
+  it("B2 list 占满近地板3500回落：回落腿预算2501ms≥1000（单源6000不被切分饿死）", async () => {
     await seed([src(1)]);
     rule = (u, init) => {
       if (u.includes("search_subjects")) return subjects("回落保底片");
@@ -660,22 +669,22 @@ describe("③ 单源预算保底与启动门", () => {
     useFake();
     await actFire(() => fireEvent.press(u.getByLabelText("回落保底片")));
     await act(async () => {});
-    await advance(1900);
+    await advance(3499); // list 占满近地板
     await act(async () => { resolveGate(gates[0], res({ list: [] })); });
     await act(async () => {});
     const fallback = wdEntries().find((e) => e.u.includes("ac=videolist"));
     expect(fallback).toBeTruthy();
-    await advance(999);
+    await advance(2500);
     expect(fallback!.abortAt).toBeUndefined();
-    await advance(301);
+    await advance(1); // 单源 6000 预算满 abort
     expect(fallback!.abortAt).toBeDefined();
+    expect(fallback!.abortAt! - fallback!.at).toBe(2501);
     expect(fallback!.abortAt! - fallback!.at).toBeGreaterThanOrEqual(1000);
-    expect(fallback!.abortAt! - fallback!.at).toBeLessThanOrEqual(1300);
   });
 
-  it("B3 启动门：remain<2000后排源首阶段不启动回队列，迟到窗口真查后落搜索无部分态", async () => {
-    await seed([src(1), src(2), src(3), src(4), src(5), src(6)], {
-      "luna-source-health": fastHealth([1, 2, 3, 4, 5, 6]),
+  it("B3 启动门：remain<3500后排源gateSkipped进重试轮真查后落搜索无部分态", async () => {
+    await seed([1, 2, 3, 4, 5, 6, 7, 8].map((n) => src(n)), {
+      "luna-source-health": fastHealth([1, 2, 3, 4, 5, 6, 7, 8]),
     });
     rule = (u) => {
       if (u.includes("search_subjects")) return subjects("启动门片");
@@ -686,18 +695,24 @@ describe("③ 单源预算保底与启动门", () => {
     useFake();
     await actFire(() => fireEvent.press(u.getByLabelText("启动门片")));
     await act(async () => {});
-    expect(wdEntries()).toHaveLength(4); // 并发 4
-    await advance(2100); // remain=1900<2000
+    expect(wdEntries()).toHaveLength(6); // 并发 6，源7/8 排队
+    await advance(2501); // 轮窗口 remain=3499<地板3500
     await act(async () => {
       gates.filter((g) => !g.done).forEach((g) => resolveGate(g, res({ list: [related("启动门片")] })));
     });
     await act(async () => {});
-    // 首阶段启动门：源5/6 不启动（零请求）且不落终态、仍匹配中
-    expect(new Set(wdEntries().map((e) => wdSourceOf(e.u)))).toEqual(new Set([1, 2, 3, 4]));
-    expect(u.queryByDisplayValue("启动门片")).toBeNull();
-    // §4.1 回队列：过4s封顶进迟到窗口，源5/6 被真正发出
-    await advance(2200);
+    // 启动门：源7/8 本轮零请求（gateSkipped=可重试未知），
+    // 不下完整结论、保持转圈等整轮重试，不落搜索
     expect(new Set(wdEntries().map((e) => wdSourceOf(e.u)))).toEqual(new Set([1, 2, 3, 4, 5, 6]));
+    expect(u.queryByDisplayValue("启动门片")).toBeNull();
+    await advance(2000); // 间隔后重试轮：首波 6 源重查
+    expect(wdEntries()).toHaveLength(12);
+    await act(async () => {
+      gates.filter((g) => !g.done).forEach((g) => resolveGate(g, res({ list: [related("启动门片")] })));
+    });
+    await act(async () => {});
+    // 重试轮 remain 充足：源7/8 被真正发出（不永久丢弃）
+    expect(new Set(wdEntries().map((e) => wdSourceOf(e.u)))).toEqual(new Set([1, 2, 3, 4, 5, 6, 7, 8]));
     await act(async () => {
       gates.filter((g) => !g.done).forEach((g) => resolveGate(g, res({ list: [related("启动门片")] })));
     });
@@ -746,6 +761,11 @@ describe("③ 健康账每源一次/settled 合并", () => {
     const u = await renderHome("家族计划 第二季");
     useFake();
     await actFire(() => fireEvent.press(u.getByLabelText("家族计划 第二季")));
+    await act(async () => {});
+    // 部分成功+可重试失败（500）整轮重试：健康账终局轮才落账，
+    // 时点后移但恰一次；3 次重试间隔走完才落搜索
+    expect(u.queryByDisplayValue("家族计划 第二季")).toBeNull();
+    await advance(6000);
     await act(async () => {});
     expect(u.queryByDisplayValue("家族计划 第二季")).toBeTruthy();
     expect(wdList()).toContain("2:家族计划"); // 双查上下文（修前红）
@@ -1103,7 +1123,7 @@ describe("§14 Q 排队交错并行（剥后不等同源原名落定）", () => 
     await act(async () => {});
   };
 
-  it("Q1 首波4=源1-4剥后逐个放行，原名仅ordered[0]排尾启动（退步6）", async () => {
+  it("Q1 并发6首波5=源1-4剥后+原名仅ordered[0]排尾（退步6）", async () => {
     await seed([src(1), src(2), src(3), src(4)], { "luna-source-health": fastHealth([1, 2, 3, 4]) });
     rule = (u) => {
       if (u.includes("search_subjects")) return subjects(ORIG);
@@ -1112,17 +1132,18 @@ describe("§14 Q 排队交错并行（剥后不等同源原名落定）", () => 
     };
     const u = await renderHome(ORIG);
     await fireEvent.press(u.getByLabelText(ORIG));
-    await waitFor(() => expect(wdEntries()).toHaveLength(4), { timeout: 6000 });
-    expect(wdList()).toEqual([`1:${STRIP}`, `2:${STRIP}`, `3:${STRIP}`, `4:${STRIP}`]);
-    await rel(1, STRIP);
-    // 剥后全启动后原名任务（仅源1）启动，总任务 N+1=5，非默认源无原名任务
+    await waitFor(() => expect(wdEntries()).toHaveLength(5), { timeout: 6000 });
+    // 并发 6：剥后 4 + 原名（仅源1）同轮启动，总任务 N+1=5，
+    // 非默认源无原名任务
     expect(wdList()).toEqual([`1:${STRIP}`, `2:${STRIP}`, `3:${STRIP}`, `4:${STRIP}`, `1:${ORIG}`]);
+    await rel(1, STRIP);
+    expect(wdEntries()).toHaveLength(5);
     expect(gateFor(2, ORIG)).toBeFalsy();
     expect(gateFor(3, ORIG)).toBeFalsy();
     await drainToSearch(u, ORIG);
   });
 
-  it("Q2 排队源（第3源）剥后首波命中 tier1 进详情，不等原名任务", async () => {
+  it("Q2 第3源剥后首波命中 tier1 进详情，不等原名任务", async () => {
     await seed([src(1), src(2), src(3), src(4)], { "luna-source-health": fastHealth([1, 2, 3, 4]) });
     rule = (u) => {
       if (u.includes("search_subjects")) return subjects(ORIG);
@@ -1131,7 +1152,7 @@ describe("§14 Q 排队交错并行（剥后不等同源原名落定）", () => 
     };
     const u = await renderHome(ORIG);
     await fireEvent.press(u.getByLabelText(ORIG));
-    await waitFor(() => expect(wdEntries()).toHaveLength(4), { timeout: 6000 });
+    await waitFor(() => expect(wdEntries()).toHaveLength(5), { timeout: 6000 });
     const gStrip = gateFor(3, STRIP);
     expect(gStrip).toBeTruthy(); // 第3源剥后首波已发出
     await act(async () => { resolveGate(gStrip!, res({ list: [vod(STRIP)] })); });
@@ -1159,12 +1180,9 @@ describe("§14 Q 排队交错并行（剥后不等同源原名落定）", () => 
     useFake();
     await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
     await act(async () => {});
-    expect(wdList()).toEqual(stripExp([1, 2, 3, 4])); // 并发 4，剥后优先
+    expect(wdList()).toEqual(stripExp([1, 2, 3, 4, 5, 6])); // 并发 6，剥后优先
     await advance(1000);
-    await resolvePending(); // t=1000 → 源5-8 剥后启动
-    expect(wdList()).toEqual(stripExp([1, 2, 3, 4, 5, 6, 7, 8]));
-    await advance(1000);
-    await resolvePending(); // t=2000 remain2000 → 原名（源1）启动
+    await resolvePending(); // t=1000 remain5000≥地板 → 源7/8 剥后+原名启动
     expect(wdList()).toEqual([...stripExp([1, 2, 3, 4, 5, 6, 7, 8]), `1:${ORIG}`]);
     await resolvePending();
     await act(async () => {});
@@ -1202,7 +1220,7 @@ describe("§14 F 健康终局合并（证据不全不落账/作废零落账）",
     expect(h2.unsupportedSearch).toBe(false);
   });
 
-  it("F2 原名 fail、剥后在途时迟到窗口8秒落态：fails 不递增（退步5）", async () => {
+  it("F2 原名 fail、剥后在途时轮窗6秒+重试耗尽落态：fails 不递增（退步5）", async () => {
     const hs = healthSeed([1, 2]);
     await seed([src(1), src(2)], { "luna-source-health": hs.seed });
     rule = (u) => {
@@ -1223,17 +1241,21 @@ describe("§14 F 健康终局合并（证据不全不落账/作废零落账）",
     await advance(1); // 4 秒无包含候选进迟到窗口，不落搜索（退步5）
     await act(async () => {});
     expect(u.queryByDisplayValue(ORIG)).toBeNull();
-    await advance(3999); // 7999ms 仍在迟到窗口
+    await advance(1999); // 5999ms 仍在迟到窗口（轮窗 6 秒）
     expect(u.queryByDisplayValue(ORIG)).toBeNull();
-    await advance(1); // 8 秒落态，源1 剥后仍在途、证据不全
+    await advance(1); // 6 秒轮终：剥后在途=可重试未知，整轮重试不落搜索
+    await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeNull();
+    await advance(2000); // 间隔后第 2 轮
+    await advance(6000); // 第 2 轮轮窗耗尽，下一轮越 20 秒总封顶落搜索
     await act(async () => {});
     expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
     await advance(600);
-    expect(await healthOf(api(1))).toEqual(hs.entry(1));
+    expect(await healthOf(api(1))).toEqual(hs.entry(1)); // 证据不全不落账
     expect((await healthOf(api(2))).fails).toBe(0);
   });
 
-  it("F3 unsupported 已落定、剥后在途时迟到窗口8秒落态：不标定（退步5）", async () => {
+  it("F3 unsupported 已落定、剥后在途时轮窗6秒+重试耗尽落态：不标定（退步5）", async () => {
     const hs = healthSeed([1, 2]);
     await seed([src(1), src(2)], { "luna-source-health": hs.seed });
     rule = (u) => {
@@ -1252,9 +1274,13 @@ describe("§14 F 健康终局合并（证据不全不落账/作废零落账）",
     await advance(4000); // 无包含进迟到窗口，不落搜索（退步5）
     await act(async () => {});
     expect(u.queryByDisplayValue(ORIG)).toBeNull();
-    await advance(3999);
+    await advance(1999);
     expect(u.queryByDisplayValue(ORIG)).toBeNull();
-    await advance(1); // 8 秒落态，剥后仍在途、证据不全
+    await advance(1); // 6 秒轮终：剥后在途=可重试未知，整轮重试不落搜索
+    await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeNull();
+    await advance(2000); // 间隔后第 2 轮
+    await advance(6000); // 第 2 轮耗尽落搜索（总封顶 20 秒）
     await act(async () => {});
     expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
     await advance(600);
@@ -1274,6 +1300,10 @@ describe("§14 F 健康终局合并（证据不全不落账/作废零落账）",
     const u = await renderHome(ORIG);
     useFake();
     await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
+    await act(async () => {});
+    // 部分成功+可重试失败整轮重试，健康账终局轮恰落一次
+    expect(u.queryByDisplayValue(ORIG)).toBeNull();
+    await advance(6000); // 3 次重试间隔
     await act(async () => {});
     expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
     await advance(600);
@@ -1298,6 +1328,9 @@ describe("§14 F 健康终局合并（证据不全不落账/作废零落账）",
     useFake();
     await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
     await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeNull(); // 整轮重试中
+    await advance(6000);
+    await act(async () => {});
     expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
     await advance(600);
     expect((await healthOf(api(1))).fails).toBe(2);
@@ -1318,9 +1351,12 @@ describe("§14 F 健康终局合并（证据不全不落账/作废零落账）",
     useFake();
     await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
     await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeNull(); // 整轮重试中
+    await advance(6000);
+    await act(async () => {});
     expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
     await advance(600);
-    expect(await healthOf(api(1))).toEqual(hs.entry(1));
+    expect(await healthOf(api(1))).toEqual(hs.entry(1)); // proxyFail 不落 fail 账
   });
 
   it("F6 roundOk=0 双 unsupported：照常标定；同轮双 fail 源不落账", async () => {
@@ -1384,11 +1420,14 @@ describe("§14 F 健康终局合并（证据不全不落账/作废零落账）",
 });
 
 // ================= §14.3/14.5 启动门边缘（E） =================
-describe("§14 E 启动门边缘与 listCap 边缘", () => {
+describe("§14 E 启动门边缘与 list 地板边缘", () => {
   const TITLE = "启动门边缘片";
-  const setup5 = async (listRule: (u: string, init?: any) => any) => {
-    await seed([src(1), src(2), src(3), src(4), src(5)], {
-      "luna-source-health": fastHealth([1, 2, 3, 4, 5]),
+  // 2026-12-30 新口径：并发 6、轮窗口 6 秒、list 地板 3500；
+  // 8 源使源7/8 排队，启动门边缘 remain=3500 恰启动、3499
+  // gateSkipped 进可重试未知（整轮重试真查，不永久丢弃）
+  const setup8 = async (listRule: (u: string, init?: any) => any) => {
+    await seed([1, 2, 3, 4, 5, 6, 7, 8].map((n) => src(n)), {
+      "luna-source-health": fastHealth([1, 2, 3, 4, 5, 6, 7, 8]),
     });
     rule = (u, init) => {
       if (u.includes("search_subjects")) return subjects(TITLE);
@@ -1399,107 +1438,101 @@ describe("§14 E 启动门边缘与 listCap 边缘", () => {
     useFake();
     await actFire(() => fireEvent.press(u.getByLabelText(TITLE)));
     await act(async () => {});
-    expect(wdEntries()).toHaveLength(4); // 并发 4，源5 排队
+    expect(wdEntries()).toHaveLength(6); // 并发 6，源7/8 排队
     return u;
   };
-  const relGate = async (n: number, wd: string) => {
+  const relGate = async (n: number, wd: string, body?: any) => {
     const g = gateFor(n, wd);
     expect(g).toBeTruthy();
-    await act(async () => { resolveGate(g!, res({ list: [related(wd)] })); });
+    await act(async () => { resolveGate(g!, body ?? res({ list: [related(wd)] })); });
+    await act(async () => {});
+  };
+  const relAllPending = async () => {
+    await act(async () => {
+      gates.filter((g) => !g.done).forEach((g) => resolveGate(g, res({ list: [related(TITLE)] })));
+    });
     await act(async () => {});
   };
 
-  it("E1a remain 恰 2000：排队任务启动", async () => {
-    const u = await setup5((u) => gate(u));
-    await advance(2000); // remain=2000
+  it("E1a remain 恰 3500：排队任务启动", async () => {
+    const u = await setup8((u) => gate(u));
+    await advance(2500); // 轮窗口 remain=3500=地板
     await relGate(1, TITLE);
-    expect(wdList()).toEqual([1, 2, 3, 4, 5].map((n) => `${n}:${TITLE}`));
+    expect(wdList()).toEqual([1, 2, 3, 4, 5, 6, 7].map((n) => `${n}:${TITLE}`));
     expect(u.queryByTestId("douban-open-loading")).toBeTruthy();
   });
 
-  it("E1b remain 1999：排队任务首阶段不启动回队列，迟到窗口真查后落搜索无部分态", async () => {
-    const u = await setup5((u) => gate(u));
-    await advance(2001); // remain=1999
+  it("E1b remain 3499：排队任务gateSkipped零请求，整轮重试真查后落搜索无部分态", async () => {
+    const u = await setup8((u) => gate(u));
+    await advance(2501); // remain=3499<地板
     await relGate(1, TITLE);
-    expect(wdEntries()).toHaveLength(4);
-    for (const n of [2, 3, 4]) await relGate(n, TITLE);
-    expect(wdEntries()).toHaveLength(4); // 首阶段源5零请求、不落终态
-    expect(u.queryByDisplayValue(TITLE)).toBeNull();
-    await advance(2300); // 过封顶进迟到窗口回队重拉
-    expect(wdEntries()).toHaveLength(5);
-    await relGate(5, TITLE);
+    expect(wdEntries()).toHaveLength(6); // 源7 不启动
+    await relAllPending();
+    expect(wdEntries()).toHaveLength(6); // 源7/8 本轮零请求、不落终态
+    expect(u.queryByDisplayValue(TITLE)).toBeNull(); // 等整轮重试
+    await advance(2000); // 间隔后重试轮首波 6 源重查
+    expect(wdEntries()).toHaveLength(12);
+    await relAllPending(); // remain 充足，源7/8 真查
+    expect(new Set(wdEntries().map((e) => wdSourceOf(e.u)))).toEqual(new Set([1, 2, 3, 4, 5, 6, 7, 8]));
+    await relAllPending();
     expect(u.queryByDisplayValue(TITLE)).toBeTruthy();
     expect(u.queryByText("部分源未查完，其余响应较慢")).toBeNull();
   });
 
-  it("E2a effective=2000 时 listCap 恰 1500（list 腿 1499 不 abort、1500 abort）", async () => {
-    await setup5((u, init) => (wdSourceOf(u) === 5 ? hangUntilAbort(init) : gate(u)));
-    await advance(2000);
-    await relGate(1, TITLE); // 源5 于 remain2000 启动，effective=2000
-    const entry = wdEntries().find((e) => wdSourceOf(e.u) === 5);
+  it("E2a 排队源remain恰3500启动：list 地板恰3500（3499 不 abort、3500 abort）", async () => {
+    await setup8((u, init) => (wdSourceOf(u) === 7 ? hangUntilAbort(init) : gate(u)));
+    await advance(2500);
+    await relGate(1, TITLE); // 源7 于 remain3500 启动
+    const entry = wdEntries().find((e) => wdSourceOf(e.u) === 7);
     expect(entry).toBeTruthy();
-    await advance(1499);
+    await advance(3499);
     expect(entry!.abortAt).toBeUndefined();
     await advance(1);
     expect(entry!.abortAt).toBeDefined();
-    expect(entry!.abortAt! - entry!.at).toBe(1500);
+    expect(entry!.abortAt! - entry!.at).toBe(3500);
   });
 
-  it("E2b effective=2000 回落墙钟1501≥1000（退步5迟到窗口不截断，单源3000预算余量）", async () => {
-    await setup5((u, init) => {
+  it("E2b 首波list占满近地板回落墙钟2501≥1000（单源6000预算余量）", async () => {
+    await setup8((u, init) => {
       if (u.includes("ac=videolist") && u.includes("wd=")) return hangUntilAbort(init);
       return gate(u);
     });
-    await advance(2000);
-    await relGate(1, TITLE); // 源5 effective=2000，listCap=1500
-    await advance(1499); // list 占 1499（1500 恰与 list 超时竞速，留 1ms 分辨）
-    const g5 = gateFor(5, TITLE);
-    expect(g5).toBeTruthy();
-    await act(async () => { resolveGate(g5!, res({ list: [] })); }); // 空 list 触发回落
-    await act(async () => {});
+    await advance(3499); // 源1 list 占 3499（地板 3500 留 1ms 分辨）
+    await relGate(1, TITLE, res({ list: [] })); // 空 list 触发回落
     const fallback = wdEntries().find((e) => e.u.includes("ac=videolist"));
     expect(fallback).toBeTruthy();
-    await advance(500);
+    await advance(501); // t=4000 进迟到窗口：回落不被阶段封顶截断
     expect(fallback!.abortAt).toBeUndefined();
-    await advance(1); // t=4000 进迟到窗口：回落不被封顶截断（退步5）
+    await advance(1999); // t=5999，单源 6000 预算未满
     expect(fallback!.abortAt).toBeUndefined();
-    await advance(999); // t=4999，单源 3000 预算（源5 t=2000 起）未满
+    await advance(1); // t=6000 预算满 abort，回落墙钟 2501ms
+    expect(fallback!.abortAt).toBeDefined();
+    expect(fallback!.abortAt! - fallback!.at).toBe(2501);
+    expect(fallback!.abortAt! - fallback!.at).toBeGreaterThanOrEqual(1000);
+  });
+
+  it("E2c 排队源list占满近地板回落墙钟1501≥1000（轮窗6秒不截断至地板内）", async () => {
+    await setup8((u, init) => {
+      if (u.includes("ac=videolist") && u.includes("wd=")) return hangUntilAbort(init);
+      return gate(u);
+    });
+    await advance(1000); // remain=5000
+    await relGate(1, TITLE); // 源7 启动
+    await advance(3499); // 源7 list 占 3499，t=4499
+    await relGate(7, TITLE, res({ list: [] })); // 空 list 触发回落
+    const fallback = wdEntries().find((e) => e.u.includes("ac=videolist"));
+    expect(fallback).toBeTruthy();
+    await advance(1500); // t=5999 回落仍在途
     expect(fallback!.abortAt).toBeUndefined();
-    await advance(1); // t=5000 预算满 abort，墙钟回落 1501ms
+    await advance(1); // t=6000 轮窗终 abort，回落墙钟 1501ms
     expect(fallback!.abortAt).toBeDefined();
     expect(fallback!.abortAt! - fallback!.at).toBe(1501);
     expect(fallback!.abortAt! - fallback!.at).toBeGreaterThanOrEqual(1000);
   });
 
-  it("E2c effective=2500 回落墙钟1501≥1000（退步5迟到窗口不截断）", async () => {
-    await setup5((u, init) => {
-      if (u.includes("ac=videolist") && u.includes("wd=")) return hangUntilAbort(init);
-      return gate(u);
-    });
-    await advance(1500); // remain=2500
-    await relGate(1, TITLE); // 源5 effective=2500，listCap=1500
-    await advance(1499);
-    const g5 = gateFor(5, TITLE);
-    expect(g5).toBeTruthy();
-    await act(async () => { resolveGate(g5!, res({ list: [] })); });
-    await act(async () => {});
-    const fallback = wdEntries().find((e) => e.u.includes("ac=videolist"));
-    expect(fallback).toBeTruthy();
-    await advance(999);
-    expect(fallback!.abortAt).toBeUndefined();
-    await advance(2); // t=4000 进迟到窗口：回落不被封顶截断（退步5）
-    expect(fallback!.abortAt).toBeUndefined();
-    await advance(499); // t=4499，单源 3000 预算（源5 t=1500 起）未满
-    expect(fallback!.abortAt).toBeUndefined();
-    await advance(1); // t=4500 预算满 abort，墙钟回落 1501ms
-    expect(fallback!.abortAt).toBeDefined();
-    expect(fallback!.abortAt! - fallback!.at).toBe(1501);
-    expect(fallback!.abortAt! - fallback!.at).toBeGreaterThanOrEqual(1000);
-  });
-
-  it("E3 小封顶注入 minEffective 等比缩小：封顶1000 不整轮零启动，remain恰500 排队启动", async () => {
-    await seed([src(1), src(2), src(3), src(4), src(5)], {
-      "luna-source-health": fastHealth([1, 2, 3, 4, 5]),
+  it("E3 小封顶注入地板等比缩小：封顶1000 不整轮零启动，remain恰875排队启动", async () => {
+    await seed([1, 2, 3, 4, 5, 6, 7, 8].map((n) => src(n)), {
+      "luna-source-health": fastHealth([1, 2, 3, 4, 5, 6, 7, 8]),
     });
     rule = (u) => {
       if (u.includes("search_subjects")) return subjects(TITLE);
@@ -1507,14 +1540,14 @@ describe("§14 E 启动门边缘与 listCap 边缘", () => {
       return cmsBase(false)(u);
     };
     const u = await renderHome(TITLE);
-    appHooks().__setDoubanDeadlineMsForTest(1000); // minEffective=min(2000,500)=500
+    appHooks().__setDoubanDeadlineMsForTest(1000); // scale=1/4：轮窗1500/地板875
     useFake();
     await actFire(() => fireEvent.press(u.getByLabelText(TITLE)));
     await act(async () => {});
-    expect(wdEntries()).toHaveLength(4); // 未整轮零启动
-    await advance(500); // remain=500=minEffective
+    expect(wdEntries()).toHaveLength(6); // 并发 6，未整轮零启动
+    await advance(625); // remain=875=等比地板
     await relGate(1, TITLE);
-    expect(wdList()).toEqual([1, 2, 3, 4, 5].map((n) => `${n}:${TITLE}`));
+    expect(wdList()).toEqual([1, 2, 3, 4, 5, 6, 7].map((n) => `${n}:${TITLE}`));
   });
 });
 
@@ -1647,7 +1680,7 @@ describe("⑤ 退步4 豆瓣重试分类器 isRetryableFetchError", () => {
   });
 });
 
-describe("⑤ 退步5 两阶段封顶：4秒包含落定/无包含迟到精确窗口至8秒", () => {
+describe("⑤ 退步5 两阶段封顶：4秒包含落定/无包含迟到精确窗口至轮窗6秒", () => {
   it("R5a 4秒有包含候选落包含，迟到精确不抢页", async () => {
     await seed([src(1), src(2)], { "luna-source-health": fastHealth([1, 2]) });
     rule = (u) => {
@@ -1705,7 +1738,7 @@ describe("⑤ 退步5 两阶段封顶：4秒包含落定/无包含迟到精确�
     expect(u.queryByText("立即播放")).toBeNull();
   });
 
-  it("R5c 8秒后迟到精确丢弃不抢页", async () => {
+  it("R5c 轮窗6秒+重试耗尽落搜索后迟到精确丢弃不抢页", async () => {
     await seed([src(1), src(2)], { "luna-source-health": fastHealth([1, 2]) });
     rule = (u) => {
       if (u.includes("search_subjects")) return subjects(ORIG);
@@ -1719,7 +1752,11 @@ describe("⑤ 退步5 两阶段封顶：4秒包含落定/无包含迟到精确�
     useFake();
     await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
     await act(async () => {});
-    await advance(8000);
+    await advance(6000); // 轮窗终：源2 在途=可重试未知，整轮重试
+    await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeNull();
+    await advance(2000); // 间隔后第 2 轮
+    await advance(6000); // 第 2 轮耗尽落搜索（总封顶 20 秒）
     await act(async () => {});
     expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
     await act(async () => {

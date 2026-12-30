@@ -369,11 +369,11 @@ describe("§5.3 豆瓣重试总预算 12s + Retry-After 等待", () => {
 });
 
 // ================= §4 gateSkipped/年份/健康账/unchecked =================
-describe("§4.1 gateSkipped 回队列重拉（迟到窗口真查）", () => {
-  it("源>4 首波慢：第二波+原名任务在迟到窗口被真正发出，不永久丢弃", async () => {
-    __setDoubanDeadlineMsForTest(2000);
-    const health = Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [api(n), { fails: 0, lastMs: n * 100, lastOkAt: Date.now() }]));
-    await seed([1, 2, 3, 4, 5, 6].map((n) => src(n, n === 1 ? { isDefault: true } : {})), { "luna-source-health": health });
+describe("§4.1 gateSkipped 进可重试未知（整轮重试真查）", () => {
+  it("源>6 首波慢：第二波+原名任务本轮gateSkipped零请求，重试轮被真正发出不永久丢弃", async () => {
+    __setDoubanDeadlineMsForTest(2000); // scale=1/2：轮窗3000/地板1750
+    const health = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [api(n), { fails: 0, lastMs: n * 100, lastOkAt: Date.now() }]));
+    await seed([1, 2, 3, 4, 5, 6, 7, 8].map((n) => src(n, n === 1 ? { isDefault: true } : {})), { "luna-source-health": health });
     rule = (u) => {
       if (u.includes("search_subjects")) return subjects("家族计划第二季", 2025);
       if (u.includes("wd=")) return gate(u);
@@ -385,17 +385,27 @@ describe("§4.1 gateSkipped 回队列重拉（迟到窗口真查）", () => {
     u.getByText("家族计划第二季");
     await fireEvent.press(u.getByLabelText("家族计划第二季"));
     await flush(30);
-    expect(wdEntries()).toHaveLength(4);
-    await advance(1500); // remain 500 < minEffective 1000：第二波此刻拉取会被启动门跳过
+    expect(wdEntries()).toHaveLength(6); // 并发 6 首波剥后
+    await advance(1500); // remain 1500 < 地板 1750：排队任务拉取被启动门跳过
     const firstWave = gates.filter((g) => !g.done);
     await act(async () => {
       firstWave.forEach((g) => resolveGate(g, res({ list: [vod(`无关${wdSourceOf(g.key)}`, { vod_actor: wdOf(g.key) })] })));
     });
     await flush();
-    await advance(1300); // 过 4s 等效封顶进迟到窗口（注入 2s+2s）
+    // 源7/8+原名本轮 gateSkipped 零请求；含可重试未知不下完整
+    // 结论，保持转圈等整轮重试（不落搜索、不永久丢弃）
+    expect(wdEntries()).toHaveLength(6);
+    expect(u.queryByDisplayValue("家族计划第二季")).toBeNull();
+    await advance(2000); // 间隔后重试轮首波重查
+    expect(wdEntries()).toHaveLength(12);
+    const secondWave = gates.filter((g) => !g.done);
+    await act(async () => {
+      secondWave.forEach((g) => resolveGate(g, res({ list: [vod(`无关${wdSourceOf(g.key)}`, { vod_actor: wdOf(g.key) })] })));
+    });
+    await flush();
     const wdList = wdEntries().map((e) => `${wdSourceOf(e.u)}:${wdOf(e.u)}`);
-    expect(wdList).toContain("5:家族计划");
-    expect(wdList).toContain("6:家族计划");
+    expect(wdList).toContain("7:家族计划");
+    expect(wdList).toContain("8:家族计划");
     expect(wdList).toContain("1:家族计划第二季"); // 原名任务不饿死
   });
 });
@@ -503,7 +513,9 @@ describe("§4.3 健康账三误记", () => {
     await fireEvent.press(u.getByLabelText("超时片"));
     await flush(30);
     expect(wdEntries().length).toBeGreaterThanOrEqual(2);
-    await advance(9000); // 单源超时+封顶落搜索
+    await advance(9000); // 两轮 list 地板 abort 后仍在重试，未落搜索
+    expect(u.queryByDisplayValue("超时片")).toBeNull();
+    await advance(5500); // 第 3 轮 14.5 秒耗尽落搜索（总封顶 20 秒）
     expect(u.queryByDisplayValue("超时片")).toBeTruthy();
     await advance(600); // 健康落盘防抖
     jest.useRealTimers();
@@ -543,7 +555,7 @@ describe("§4.3 健康账三误记", () => {
 });
 
 describe("§4.4 unchecked 口径一致（计数=集合长，续查只查集合）", () => {
-  it("不支持源计入 unchecked 集合：继续查找真正查它", async () => {
+  it("不支持源不计入续查集：落搜索无继续查找、不重查它", async () => {
     await seed([src(1, { isDefault: true }), src(2)], {
       "luna-source-health": {
         [api(1)]: { fails: 0, lastMs: 100, lastOkAt: Date.now() },
@@ -559,14 +571,12 @@ describe("§4.4 unchecked 口径一致（计数=集合长，续查只查集合�
     await waitFor(() => u.getByText("续查片"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("续查片"));
     await waitFor(() => u.getByDisplayValue("续查片"), { timeout: 6000 });
-    // partial 态继续查找入口在场
-    const cont = await waitFor(() => u.getByText(/继续查找/), { timeout: 6000 });
-    requested = [];
-    await fireEvent.press(cont);
-    await waitFor(
-      () => expect(wdEntries().some((e) => wdSourceOf(e.u) === 2)).toBe(true),
-      { timeout: 6000 },
-    );
+    // 2026-12-30 证据三值：不支持=确定性，不进续查集；已查源
+    // 包含候选在搜索结果上屏，无 partial/继续查找，不重查源2
+    expect(u.getAllByText("续查片外传").length).toBeGreaterThan(0);
+    expect(u.queryByText(/部分源未查完/)).toBeNull();
+    expect(u.queryByText(/继续查找/)).toBeNull();
+    expect(wdEntries().some((e) => wdSourceOf(e.u) === 2)).toBe(false);
   });
 
   it("deriveUnchecked 单一派生函数：混合态计数=集合长且归一去重", () => {
@@ -583,8 +593,10 @@ describe("§4.4 unchecked 口径一致（计数=集合长，续查只查集合�
     const skipped = [src(4), { ...src(4), api: "https://S4.example.com:443/api/" }];
     const out = derive(ordered, states, skipped);
     expect(out.unchecked).toBe(out.uncheckedSources.length);
-    // 未落定 pending 源 + skipped 去重 1 = 2；终局 gateSkipped 实证不计
-    expect(out.unchecked).toBe(2);
+    // gateSkipped 源 + pending 源 + skipped 去重 1 = 3；
+    // 2026-12-30 起 gateSkipped=可重试未知计入续查集
+    expect(out.unchecked).toBe(3);
+    expect(out.uncheckedSources.map((x: any) => x.id)).toEqual(["s2", "s3", "s4"]);
   });
 });
 

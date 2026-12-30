@@ -6,13 +6,115 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Animated, Image, Pressable, StyleSheet, Text, View, type ImageStyle, type StyleProp } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { getGeneralProxyBase, imageHeaders, proxyFetchUrl, type VideoItem } from "./data";
+import { logFeedback } from "./feedbackLog";
 import { useThemeTokens, type ThemeTokens } from "./theme";
+
+// 海报失败诊断（2026-12-30 DNS 抖动容错）：只记 host+route+error 类别，
+// 绝不记完整 URL/路径/query/token；同 host+route 60s 去重防刷屏。
+const posterLogAt = new Map<string, number>();
+function posterHostOf(uri: string): string {
+  try { return new URL(uri).host || "unknown-host"; } catch { return "unknown-host"; }
+}
+function posterErrorText(e: unknown): string {
+  const obj = (e && typeof e === "object") ? e as { nativeEvent?: { error?: unknown }; message?: unknown } : null;
+  const raw = obj?.nativeEvent?.error ?? obj?.message ?? e ?? "";
+  if (typeof raw === "string") return raw;
+  const msg = (raw && typeof raw === "object") ? (raw as { message?: unknown }).message : undefined;
+  return String(msg ?? raw);
+}
+function isHttpGonePosterError(msg: string): boolean {
+  return /(?:status(?:\s*code)?|http|code)\D{0,4}(?:404|410)\b/i.test(msg)
+    || /\b(?:404|410)\s+(?:not found|gone)\b/i.test(msg);
+}
+function isDeterministicPosterError(msg: string): boolean {
+  // 解码/格式错误恒确定性；404/410 见 onError：首轮给一轮延迟
+  // 重试（代理 404 可能是代理误路由/瞬时未命中），再败才确定性
+  return /decode|invalid image|unsupported[^.]{0,24}(?:image|format)|corrupt/i.test(msg);
+}
+// 海报日志类别词白名单（终审 Low）：纯字母 6-23 位默认按短 token
+// 剥离，仅下列错误类别词保留（小写比对）；其余纯英文串不进日志
+const POSTER_ERROR_CATEGORY_WORDS = new Set([
+  "aborted", "access", "address", "attempt", "attempting", "blocked",
+  "broken", "cancelled", "canceled", "certificate", "client", "closed",
+  "connection", "corrupt", "deadline", "decode", "denied", "details",
+  "disconnect", "disconnected", "download", "error", "errors", "exceeded",
+  "exception", "expired", "external", "failed", "failure", "fetching",
+  "forbidden", "format", "gateway", "handshake", "hostname", "image",
+  "interrupted", "internal", "internet", "invalid", "loading", "lookup",
+  "message", "network", "offline", "online", "permission", "proxy",
+  "reason", "refused", "request", "reset", "resolution", "resource",
+  "response", "retries", "secure", "security", "server", "socket",
+  "status", "stream", "terminated", "timeout", "trusted", "unauthorized",
+  "unavailable", "unknown", "unreachable", "unsupported", "upstream",
+  "verification",
+]);
+function sanitizePosterError(msg: string, host: string): string {
+  if (/unknownhost|unable to resolve host|dns|enotfound|eai_again|getaddrinfo/i.test(msg)) {
+    return `DNS UnknownHostException Unable to resolve host ${host}`;
+  }
+  const http = /(?:status(?:\s*code)?|http|code)\D{0,4}(\d{3})\b/i.exec(msg) || /\b(\d{3})\s+(?:not found|gone|forbidden|unauthorized)\b/i.exec(msg);
+  if (http) return `HTTP ${http[1]}`;
+  if (/decode|invalid image|unsupported|corrupt/i.test(msg)) return "decode error";
+  if (/timeout|timed out/i.test(msg)) return "timeout";
+  // 其余：剥 URL/路径/query/文件名/长串凭据，只留类别词
+  const cleaned = msg
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/\S*[/?#]\S*/g, " ")
+    .replace(/\S+\.(?:jpe?g|png|webp|gif|avif)\b/gi, " ")
+    // 二轮 Low+终审 Low：短 token 同样剥离——凭据键值对、字母
+    // 数字混合串（≥6，如 abc12345）、纯字母 6-23 位（类别词
+    // 白名单除外，如 network/failed 保留）、纯数字 ≥4 位短
+    // token（3 位状态码保留）与 ≥24 长串一律不进日志
+    .replace(/\b(?:token|secret|auth|password|passwd|bearer|session|cookie|sign|key)\b\s*[:=]?\s*\S+/gi, " ")
+    .replace(/\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{6,}\b/g, " ")
+    .replace(/\b[A-Za-z]{6,23}\b/g, (w) => (POSTER_ERROR_CATEGORY_WORDS.has(w.toLowerCase()) ? w : " "))
+    .replace(/\b\d{4,}\b/g, " ")
+    .replace(/\b[A-Za-z0-9_-]{24,}\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+  return cleaned || "network error";
+}
+function logPosterFailure(host: string, route: string, msg: string) {
+  const now = Date.now();
+  const key = `${host}|${route}`;
+  const last = posterLogAt.get(key);
+  if (last !== undefined && now - last < 60000) return;
+  // 日志表硬上限（整改 Low7）：先清过期，仍超限按插入序淘汰最旧，
+  // 全新鲜时也不无限增长；delete+set 刷新插入序使淘汰真按新旧
+  posterLogAt.delete(key);
+  posterLogAt.set(key, now);
+  if (posterLogAt.size > 200) {
+    posterLogAt.forEach((at, k) => { if (now - at >= 60000) posterLogAt.delete(k); });
+    while (posterLogAt.size > 200) {
+      const oldest = posterLogAt.keys().next().value;
+      if (oldest === undefined) break;
+      posterLogAt.delete(oldest);
+    }
+  }
+  logFeedback(`海报加载失败 host=${host} route=${route} error=${sanitizePosterError(msg, host)}`);
+}
+// 延迟重试错峰抖动（整改 Low7）：同批多海报双路失败时齐步重试
+// 会同刻打爆 DNS/代理；首个待重试不延迟（单海报 3s/8s 口径不变），
+// 其余按待重试序错峰 +200ms/个（上限 +1.4s），触发/清理即释放名额
+let posterRetryPending = 0;
+function posterRetryJitterMs(): number {
+  const slot = posterRetryPending;
+  posterRetryPending += 1;
+  return Math.min(slot, 7) * 200;
+}
+function posterRetryRelease(): void {
+  posterRetryPending = Math.max(0, posterRetryPending - 1);
+}
 
 // 共享海报图（各页共用，替代各文件自带的 doubanImageHeaders + Image）：
 // attempt0 原 uri + Referer（imageHeaders 唯一实现）；失败后 attempt1 已配通用代理时
 // 走代理转发，未配时同 uri 换 Referer（源站 origin ↔ 海报 origin，无可换时去 header）；
-// 再失败 attempt2 渲染 fallback。归一：// 补 https、http 升级 https，绝不降级 http；
-// uri 变化自动重置 attempt。
+// 双路失败先 fallback 占位，DNS/网络类延迟重试（3s 后一轮、再败 8s 后一轮，
+// 总尝试 ≤6 次即 3 轮双路）；404/410 首轮给一轮延迟重试、重试轮再败
+// 才确定性停，解码失败恒确定性不延迟重试；卸载/换 uri
+// 清理定时器旧重试不复活。归一：// 补 https、http 升级 https，绝不降级 http；
+// uri 变化自动重置 attempt/cycle。
 export function PosterImage({
   uri,
   sourceApi,
@@ -29,8 +131,35 @@ export function PosterImage({
   onFail?: () => void;
 }) {
   const normalized = (uri || "").trim().replace(/^\/\//, "https://").replace(/^http:\/\//i, "https://");
-  const [state, setState] = useState<{ uri: string; attempt: number }>({ uri: normalized, attempt: 0 });
-  const attempt = state.uri === normalized ? state.attempt : 0;
+  const [state, setState] = useState<{ uri: string; attempt: number; cycle: number; deterministic: boolean }>(
+    { uri: normalized, attempt: 0, cycle: 0, deterministic: false },
+  );
+  const cur = state.uri === normalized ? state : { uri: normalized, attempt: 0, cycle: 0, deterministic: false };
+  const attempt = cur.attempt;
+  // uri 变化真重置（整改 Low6）：派生 cur 只遮一帧，state 仍留旧
+  // uri 终态时 A-B-A 回到 A 会复活旧 deterministic/attempt；effect
+  // 把重置落进 state，回到 A 是新一轮尝试。
+  useEffect(() => {
+    setState((prev) => (prev.uri === normalized
+      ? prev
+      : { uri: normalized, attempt: 0, cycle: 0, deterministic: false }));
+  }, [normalized]);
+  // 双路失败延迟重试：cycle0 败后 3s、cycle1 败后 8s，cycle2 败后停
+  // （总 ≤6 次）；确定性失败不停留定时器。effect cleanup 覆盖卸载与
+  // uri 变化（normalized 入依赖），旧定时器不回写新 uri。
+  useEffect(() => {
+    if (!normalized || cur.attempt < 2 || cur.deterministic || cur.cycle >= 2) return;
+    const delay = (cur.cycle === 0 ? 3000 : 8000) + posterRetryJitterMs();
+    let released = false;
+    const release = () => { if (!released) { released = true; posterRetryRelease(); } };
+    const timer = setTimeout(() => {
+      release();
+      setState((prev) => (prev.uri === normalized && prev.attempt >= 2 && !prev.deterministic
+        ? { uri: normalized, attempt: 0, cycle: prev.cycle + 1, deterministic: false }
+        : prev));
+    }, delay);
+    return () => { clearTimeout(timer); release(); };
+  }, [normalized, cur.attempt, cur.cycle, cur.deterministic]);
   if (!normalized || attempt >= 2) return <>{fallback ?? null}</>;
   let sourceUri = normalized;
   let headers = imageHeaders(normalized, sourceApi);
@@ -57,15 +186,27 @@ export function PosterImage({
       headers = alternate ? { Referer: alternate } : undefined;
     }
   }
+  const route = attempt === 0 ? "direct" : getGeneralProxyBase() ? "proxy" : "direct-alt";
   return (
     <Image
-      key={attempt}
+      key={`${cur.cycle}-${attempt}`}
       source={{ uri: sourceUri, headers }}
       style={style}
       onLoad={onLoad}
-      onError={() => {
+      onError={(e: unknown) => {
+        const msg = posterErrorText(e);
+        logPosterFailure(posterHostOf(normalized), route, msg);
         if (attempt >= 1 && onFail) onFail();
-        setState({ uri: normalized, attempt: attempt + 1 });
+        setState({
+          uri: normalized,
+          attempt: attempt + 1,
+          cycle: cur.cycle,
+          // 第二路解码失败恒确定性不重试；404/410 首轮给一轮延迟
+          // 重试（整改 Low7：代理 404 可能是误路由/瞬时未命中），
+          // 重试轮再双路 404 才确定性停（至多一轮，P4 口径）
+          deterministic: attempt >= 1 && (isDeterministicPosterError(msg)
+            || (cur.cycle >= 1 && isHttpGonePosterError(msg))),
+        });
       }}
     />
   );

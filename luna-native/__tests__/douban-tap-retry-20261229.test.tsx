@@ -13,13 +13,10 @@
 //    重跑整轮，首轮+3 次重试共 4 轮（总等待约 6 秒，Lu 2026-12-29
 //    口径裁定）；任一轮精确命中直达详情；4 轮耗尽才落搜索且不再
 //    增发；全源确定性失败不重试直接落搜索。
-// ④ 审查追加总预算封顶：全源超时挂死时重试总预算 12 秒（含
-//    2 秒间隔），超预算不再重试、落搜索；单轮 list 腿 2 秒超时
-//    +间隔 2 秒时至多 3 轮（第 4 轮将越过 12 秒不得启动）。
-// ⑤ 审查追加多源挂死：≥13 源全超时挂死时并发排队使单轮远长于
-//    2 源的 2 秒（吃满两阶段封顶），重试预算只预留最小有效轮次
-//    会放行第二轮越过 12 秒（修前约 17 秒才落搜索）；验收认总
-//    等待封顶：自点卡起 12 秒内落搜索，落态后不再增发。
+// ④⑤ 2026-12-30 supersede：重试总预算 12→20 秒（含 2 秒间隔，
+//    下一轮须留完整 6 秒轮窗口）、list 地板 2→3.5 秒、并发 6；
+//    挂死轮启动 0/5.5/11 秒、第 3 轮 14.5 秒耗尽落搜索，
+//    落态后不再增发。⑦⑧ 已按新口径更新。
 // mock 手法参考 douban-four-20261225.test.tsx：deferred 不需要，
 // wd 规则按轮次抛错/命中，假时钟推进 2 秒间隔，无真实 sleep。
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
@@ -293,7 +290,7 @@ describe("④ 豆瓣点卡全源 DNS 抖动自动重试（间隔2s首轮+3次重
     expect(wdEntries()).toHaveLength(8); // 封顶不再增发
   });
 
-  it("⑦ 审查：全源超时挂死重试总预算12秒封顶（含间隔），超预算不再重试落搜索", async () => {
+  it("⑦ 审查：全源超时挂死重试总预算20秒封顶（含间隔），超预算不再重试落搜索", async () => {
     const title = "全源挂死预算片";
     await seed([src(1), src(2)], { "luna-source-health": fastHealth([1, 2]) });
     rule = (u, init) => {
@@ -305,34 +302,33 @@ describe("④ 豆瓣点卡全源 DNS 抖动自动重试（间隔2s首轮+3次重
     useFake();
     await act(async () => { fireEvent.press(u.getByLabelText(title)); });
     await act(async () => {});
-    // 单轮 list 腿 2 秒超时 + 重试间隔 2 秒：轮次启动于 0/4/8 秒，
-    // 第 3 轮 10 秒超时落定；剩余预算 2 秒只够间隔、第 4 轮必越
-    // 12 秒总预算，不得启动，须在 12 秒内落搜索（总等待有界）
+    // 单轮 list 地板 3.5 秒 abort + 重试间隔 2 秒：轮次启动于
+    // 0/5.5/11 秒，第 3 轮 14.5 秒落定；下一轮须留完整 6 秒
+    // 轮窗口（14.5+2+6>20 总封顶）不得启动，落搜索（有界）
     expect(wdEntries()).toHaveLength(2); // 第1轮启动（t=0）
     expect(u.queryByTestId("douban-open-loading")).toBeTruthy();
     expect(u.queryByDisplayValue(title)).toBeNull();
-    await advance(2000); // t=2 第1轮超时，进入重试间隔
+    await advance(3500); // t=3.5 第1轮地板 abort，进入重试间隔
     expect(wdEntries()).toHaveLength(2);
     expect(u.queryByDisplayValue(title)).toBeNull();
-    await advance(2000); // t=4 第2轮启动
+    await advance(2000); // t=5.5 第2轮启动
     expect(wdEntries()).toHaveLength(4);
     expect(u.queryByDisplayValue(title)).toBeNull();
-    await advance(2000); // t=6 第2轮超时，进入重试间隔
+    await advance(3500); // t=9 第2轮 abort，进入重试间隔
     expect(wdEntries()).toHaveLength(4);
-    await advance(2000); // t=8 第3轮启动
+    await advance(2000); // t=11 第3轮启动
     expect(wdEntries()).toHaveLength(6);
     expect(u.queryByDisplayValue(title)).toBeNull();
-    await advance(2000); // t=10 第3轮超时：超预算决策点
-    await advance(2000); // t=12 总预算封顶
-    // 轮次受限：恰 3 轮（6 次 wd），第 4 轮未启动；已落搜索
-    expect(wdEntries()).toHaveLength(6);
+    await advance(3500); // t=14.5 第3轮 abort：超预算决策点落搜索
+    await act(async () => {});
+    expect(wdEntries()).toHaveLength(6); // 恰 3 轮，第 4 轮未启动
     expect(u.queryByDisplayValue(title)).toBeTruthy();
     expect(u.queryByTestId("douban-open-loading")).toBeNull();
     await advance(10000);
     expect(wdEntries()).toHaveLength(6); // 超预算后不再增发
   });
 
-  it("⑧ 审查：13源全超时挂死总等待12秒封顶，12秒内落搜索且之后不增发", async () => {
+  it("⑧ 审查：13源全超时挂死总等待20秒封顶，20秒内落搜索且之后不增发", async () => {
     const title = "十三源挂死预算片";
     const ns = Array.from({ length: 13 }, (_, i) => i + 1);
     await seed(ns.map((n) => src(n)), { "luna-source-health": fastHealth(ns) });
@@ -351,14 +347,15 @@ describe("④ 豆瓣点卡全源 DNS 抖动自动重试（间隔2s首轮+3次重
     expect(wdEntries().length).toBeGreaterThan(wdBefore);
     expect(u.queryByTestId("douban-open-loading")).toBeTruthy();
     expect(u.queryByDisplayValue(title)).toBeNull();
-    // 并发 4 排队 + 单轮两阶段封顶（4+4 秒）：13 源单轮约 7.5 秒
-    // 才落定，远长于 2 源的 2 秒；重试预算若只预留间隔+最小有效
-    // 轮次（7.5+2+2≤12）会放行第二轮，总等待越过 12 秒（修前约
-    // 17 秒才落搜索）。验收只认总等待封顶，不锁轮次实现：自点卡
-    // 起 12 秒内必须落搜索、转圈消失。
+    // 并发 6 + list 地板 3.5 秒：首波 6 源 3.5 秒 abort，排队
+    // 7 源 remain<地板 gateSkipped 进可重试未知；轮启动
+    // 0/5.5/11 秒，第 3 轮 14.5 秒耗尽落搜索。验收认总封顶：
+    // 12 秒时仍在重试（旧 12 秒口径作废），20 秒内必须落搜索。
     for (let i = 0; i < 6; i++) await advance(2000); // 累计 t=12 秒
-    expect(Date.now() - t0).toBeLessThanOrEqual(12000);
-    expect(u.queryByDisplayValue(title)).toBeTruthy(); // 12 秒内已落搜索
+    expect(u.queryByDisplayValue(title)).toBeNull(); // 仍在第 3 轮
+    await advance(2500); // t=14.5 秒第 3 轮耗尽
+    expect(Date.now() - t0).toBeLessThanOrEqual(20000);
+    expect(u.queryByDisplayValue(title)).toBeTruthy(); // 20 秒内已落搜索
     expect(u.queryByTestId("douban-open-loading")).toBeNull();
     const landedWd = wdEntries().length;
     await advance(10000);

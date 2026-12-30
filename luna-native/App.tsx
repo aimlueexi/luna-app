@@ -43,6 +43,7 @@ import {
   fetchDouban,
   fetchJsonViaProxy,
   fetchLiveChannels,
+  fetchSlotState,
   fetchSourceLatest,
   freshCachedClasses,
   mergeCmsClassesCache,
@@ -51,7 +52,9 @@ import {
   type CmsClassesCacheEntry,
   formatHistTime,
   getDataSource,
+  isDnsFailureMessage,
   isRetryableFetchError,
+  isShapeBrokenList,
   isTestSource,
   orderSourcesForData,
   resolveWatchlistItems,
@@ -191,20 +194,49 @@ export const __setSearchDeadlineMsForTest = (ms: number | null) => { searchDeadl
 const SEARCH_PER_SOURCE_MS = 6000;
 const SEARCH_MIN_EFFECTIVE_MS = 4000;
 const SEARCH_CONCURRENCY = 6;
-// 豆瓣点卡单源固定预算（四问题批③）：每任务固定 3000 不按封顶剩余
-// 切分；effective=min(3000,remain)，remain<2000 不启动进 unchecked，
-// list 腿 listCap=clamp(effective-1000,1500,2000)：回落名义预算
-// （3000 账面扣排队）恒 ≥1000，墙钟保底 ≥1000 仅 effective≥2500
-// 成立，effective∈[2000,2500) 墙钟回落 ∈[500,1000) 为接受边缘
-const DOUBAN_PER_SOURCE_MS = 3000;
-const DOUBAN_MIN_EFFECTIVE_MS = 2000;
-// 豆瓣点卡自动重试（2026-12-29）：整轮可重试失败间隔 2 秒重跑、
-// 最多重试 3 次；审查整改总预算 12 秒含间隔真封顶——下一轮须在
-// 间隔后仍留得下最小有效轮次（DOUBAN_MIN_EFFECTIVE_MS）才启动，
-// 且每轮两阶段封顶按剩余预算截断（多源排队单轮可达 8 秒，只预留
-// 最小轮次会放行重试越过 12 秒），超预算不再重试、直接落搜索
+// 豆瓣点卡单源预算地板（2026-12-30 DNS 抖动容错）：并发 6，单源
+// 总预算 6000、list 腿地板 3500，均不被阶段剩余切分——启动门要求
+// 轮窗口剩余 ≥3500 才启动（不足 gateSkipped 进可重试未知/续查集），
+// 已启动任务 list 腿恒拿满 3500。轮窗口 6 秒：包含候选 4 秒落态、
+// 无包含仅精确迟到至 6 秒，精确命中立即进详情。
+const DOUBAN_PER_SOURCE_MS = 6000;
+const DOUBAN_LIST_FLOOR_MS = 3500;
+const DOUBAN_ROUND_WINDOW_MS = 6000;
+// 豆瓣点卡自动重试：证据三值化（success/确定性/可重试未知），含
+// 可重试未知（settled DNS/超时/5xx、deadline abort 在途、
+// gateSkipped）且无包含候选时，间隔 2 秒整轮重跑、最多重试 3 次；
+// 成功空/不支持/确定性不阻断也不单独触发。总封顶 20 秒，下一轮
+// 须留完整 6 秒轮窗口（now+间隔+6s≤点卡+20s）才启动。
 const DOUBAN_RETRY_INTERVAL_MS = 2000;
-const DOUBAN_RETRY_BUDGET_MS = 12000;
+const DOUBAN_RETRY_BUDGET_MS = 20000;
+// 源证据三值（豆瓣点卡/搜索继续查找共用）：success=成功应答（含空）；
+// deterministic=确定性失败/不支持搜索（不续查）；retryable=可重试
+// 未知（settled 瞬时失败/deadline 在途/gateSkipped/熔断跳过，续查）。
+type SourceEvidence = "success" | "deterministic" | "retryable";
+// 分类缓存 meta 代理口径（整改 Low4）：只存哈希不存原始代理 URL
+// （含 token，落盘即泄漏面）；空代理存空串。旧存量原始值水合时
+// 迁移为哈希并回写落盘（见分类缓存水合），迁移后与当前代理
+// 哈希一致即复用缓存（终审 Low 注释对齐实现）；比对只认哈希，
+// 原始 URL 本身不参与比对。
+// 二轮 Low 哈希加长：双路 32 位 FNV（正序/逆序异种子）拼
+// 64 位十六进制，旧短哈希不匹配自然失效重查、不再被接受。
+function proxyMetaValue(proxy: string): string {
+  const p = (proxy || "").trim();
+  if (!p) return "";
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < p.length; i++) {
+    h1 ^= p.charCodeAt(i);
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= p.charCodeAt(p.length - 1 - i);
+    h2 = Math.imul(h2, 0x811c9dc5) >>> 0;
+  }
+  return `h:${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+function proxyMetaMatches(stored: string | undefined, current: string): boolean {
+  if (stored === undefined) return false;
+  return stored === proxyMetaValue(current);
+}
 export const __setDoubanDeadlineMsForTest = (ms: number | null) => { doubanDeadlineMs = ms ?? 4000; };
 export const __setCategoryDeadlineMsForTest = (ms: number | null) => { categoryDeadlineMs = ms ?? 8000; };
 export const __setDetailDeadlineMsForTest = (ms: number | null) => { detailDeadlineMs = ms ?? 8000; };
@@ -427,12 +459,15 @@ function ContinueSkeletonCard({ width, styles }: { width: number; styles: Return
   );
 }
 
-// §4.4 unchecked 唯一派生：计数=集合长度，进度分母/继续查找共用。
-// 未落定（pending）源 + skipped（熔断/不支持）源按 api 归一去重；
-// 已 settled 或终局 gateSkipped 实证不计
+// §4.4 unchecked 唯一派生（2026-12-30 证据三值化）：续查集=可重试
+// 未知源（settled 瞬时失败/deadline 在途 pending/gateSkipped）+
+// skipped（熔断跳过）按 api 归一去重；success（含成功空）与
+// deterministic（404/形状/不支持搜索）不进续查集。srcStates 带
+// evidence 时以证据为准；无 evidence 时按 taskStates 派生
+// （pending/gateSkipped=未知，settled=已查）。
 export function deriveUnchecked(
   ordered: VideoSource[],
-  srcStates: Array<{ anySettled?: boolean; taskStates?: string[] }>,
+  srcStates: Array<{ anySettled?: boolean; taskStates?: string[]; evidence?: SourceEvidence }>,
   skipped: VideoSource[],
 ): { unchecked: number; uncheckedSources: VideoSource[] } {
   const seen = new Set<string>();
@@ -445,10 +480,13 @@ export function deriveUnchecked(
   };
   ordered.forEach((src, i) => {
     const st = srcStates[i];
-    const settled = !!st?.anySettled || (st?.taskStates || []).includes("settled");
-    const gateOnly = !settled && (st?.taskStates || []).length > 0 &&
-      (st?.taskStates || []).every((x) => x === "gateSkipped" || x === "settled");
-    if (!settled && !gateOnly) push(src);
+    if (st?.evidence) {
+      if (st.evidence === "retryable") push(src);
+      return;
+    }
+    const states = st?.taskStates || [];
+    if (states.some((x) => x === "pending" || x === "gateSkipped")) push(src);
+    else if (!st?.anySettled && !states.includes("settled")) push(src);
   });
   (skipped || []).forEach(push);
   return { unchecked: uncheckedSources.length, uncheckedSources };
@@ -622,10 +660,24 @@ function AppContent() {
   // 闭包内且迟到窗口会换新句柄，作废时经此登记真 clearTimeout，
   // 不存活到自然触发再落态
   const doubanMatchTimerCleanupRef = useRef<(() => void) | null>(null);
+  // 已完成轮次健康账刷账登记（整改 Low10）：整轮落定进重试等待时
+  // 登记该轮 finalizeHealth，等待期导航作废前先刷账，不丢已完成
+  // 轮次证据；终局轮自行落账（幂等），刷账重复调用无副作用。
+  // 二轮 M3+终审 Low：登记带代次——只在终局落账时清登记，新轮
+  // 启动不清（重试轮在途作废仍刷上一已完成轮次，不丢证据）；
+  // 旧轮刷账不得在终局后重复记账，作废只刷当前代次登记
+  const doubanHealthFlushRef = useRef<{ gen: number; flush: () => void } | null>(null);
   // 豆瓣匹配代次：用户其他导航（开详情/开搜索/切 tab）递增作废，迟到结果不得抢页面；
   // 作废真 abort 在途请求（退步5）并清封顶/迟到定时器，不只靠代次丢弃
   const doubanMatchGen = useRef(0);
   const invalidateDoubanMatch = useCallback(() => {
+    // Low10：作废前先落已完成轮次账（代次递增后 finalizeHealth
+    // 的 isCurrent 守卫会拒落）；在途未完成轮本身不落账，登记
+    // 指向上一已完成轮次时刷该轮（终审 Low）
+    if (doubanHealthFlushRef.current?.gen === doubanMatchGen.current) {
+      doubanHealthFlushRef.current.flush();
+    }
+    doubanHealthFlushRef.current = null;
     doubanMatchGen.current += 1;
     doubanMatchTimerCleanupRef.current?.();
     doubanMatchTimerCleanupRef.current = null;
@@ -796,10 +848,10 @@ function AppContent() {
     if (e.name === "QueueTimeoutError") return true;
     const msg = String(e.message || e);
     if (/network|failed to fetch|connection|econn|enotfound|etimedout/i.test(msg)) return true;
-    // DNS 解析失败与 data.ts isRetryableFetchError 同口径（审查
-    // M2）：本机 DNS 抖动不计源熔断；收紧同 L1，reading
-    // 'dnsError'/'unknownHost' 形状标识符不命中
-    if (!/\breading\s+'[^']*'/i.test(msg) && /\bunknownhost(?:exception)?\b|\bunable to resolve host\b|\bdns resolution failed\b|\bdns(?:[\s_-]+(?:resolution|lookup|resolve))?[\s_-]+(?:failed|failure|error)\b|\benotfound\b|\beai_again\b|\bgetaddrinfo\b|\bno address associated with hostname\b/i.test(msg)) return true;
+    // DNS 解析失败与 data.ts isRetryableFetchError 共用
+    // isDnsFailureMessage（审查 M2/终审 Low 合并）：本机 DNS
+    // 抖动不计源熔断
+    if (isDnsFailureMessage(msg)) return true;
     const m = msg.match(/HTTP\s*(\d+)/);
     return !!m && [502, 503, 504].includes(Number(m[1]));
   }, []);
@@ -858,8 +910,12 @@ function AppContent() {
     }
     return { ordered, skipped: [...unsupported, ...skippedCircuit], skippedCircuit, skippedUnsupported: unsupported };
   }, [sortByHealth]);
-  const preloadedSearchRef = useRef<{ query: string; settled: PromiseSettledResult<any[]>[]; at: number; poolKey: string; unchecked?: number; uncheckedSources?: VideoSource[] } | null>(null);
+  const preloadedSearchRef = useRef<{ query: string; settled: PromiseSettledResult<any[]>[]; settledApis?: string[]; evidence?: Record<string, SourceEvidence>; at: number; poolKey: string; unchecked?: number; uncheckedSources?: VideoSource[] } | null>(null);
   const searchSettledRef = useRef<PromiseSettledResult<any[]>[]>([]);
+  // 搜索证据三值 + settled 按 api 索引：继续查找只查可重试未知源，
+  // 续查新结果替换旧 rejected（不残留进下一轮续查集/全失败判定）
+  const searchEvidenceRef = useRef<Map<string, SourceEvidence>>(new Map());
+  const searchSettledIndexRef = useRef<Map<string, number>>(new Map());
   // 区头计数单调（2026-12-23 主线③）：同轮 seq 内已上屏计数只增不减
   const searchCountShownRef = useRef<{ seq: number; count: number }>({ seq: -1, count: 0 });
   const searchCtrlRef = useRef<AbortController | null>(null);
@@ -1021,7 +1077,7 @@ function AppContent() {
         seenApi.add(k);
         return true;
       });
-        const { ordered, skipped } = partitionSearchPool(pool);
+        const { ordered, skipped, skippedCircuit, skippedUnsupported } = partitionSearchPool(pool);
         if (ordered.length === 0) {
           setSearchQuery(item.title);
           setSearchAutoFocus(false);
@@ -1034,16 +1090,22 @@ function AppContent() {
         doubanOpeningRef.current = true;
         doubanOpeningKeyRef.current = openingKey;
         setDoubanOpening(true);
-        // 整轮可重跑（2026-12-29 网络抖动自动重试）：attempt 0=首轮，
-        // 全源可重试失败时 land 内等 2 秒以 attempt+1 重跑，最多重试
-        // 3 次（共 4 轮），等待期保持转圈不落搜索；重试总预算 12 秒
-        // 自点卡起算含间隔（审查整改），超预算 land 直接落搜索
+        // 整轮可重跑（2026-12-30 证据三值化）：attempt 0=首轮，含
+        // 可重试未知且无包含候选时 land 内等 2 秒以 attempt+1 重跑，
+        // 最多重试 3 次，等待期保持转圈不落搜索；总封顶 20 秒自
+        // 点卡起算含间隔，下一轮须留完整轮窗口才启动。
         const retryBudgetT0 = Date.now();
-        const runRound = (attempt: number) => {
+        // priorityKeys（整改 M2）：上一轮 gateSkipped 任务键
+        // （srcIdx|queryIdx），重试轮排队首优先真发，防尾部任务
+        // 每轮被头部占槽饿死、永远查不到
+        const runRound = (attempt: number, priorityKeys?: Set<string>) => {
+          // 终审 Low：新轮启动不清旧轮刷账登记——本轮在途作废时
+          // 仍刷上一已完成轮次；本轮终局落账（finalizeHealth）才
+          // 清登记，防终局后重复记账（等待期/在途作废才刷旧轮）
           // 任务队列（退步6）：剥后名查全源+原名只查默认源排尾，
-          // 无后缀退化单查。并发 4 不加压代理；精确/tier1 立即进
-          // 详情，包含候选 4 秒封顶取最优（srcIdx→查询序→lenDiff，
-          // 年份不一致排除），无包含进仅精确迟到窗口至 8 秒，
+          // 无后缀退化单查。并发 6；精确/tier1 立即进详情，包含
+          // 候选 4 秒落态取最优（srcIdx→查询序→lenDiff，年份不
+          // 一致排除），无包含进仅精确迟到窗口至轮窗口 6 秒，
           // 无命中落搜索复用。
           const strippedTitle = stripSeasonSuffix(item.title);
           const queries = strippedTitle !== item.title ? [item.title, strippedTitle] : [item.title];
@@ -1059,23 +1121,19 @@ function AppContent() {
           } else {
             ordered.forEach((src, srcIdx) => tasks.push({ src, srcIdx, query: item.title, queryIdx: 0 }));
           }
-          const concurrency = Math.min(4, tasks.length);
-          // 总预算真封顶：剩余预算截断两阶段封顶，stage1+stage2
-          // ≤剩余（首轮剩余 12 秒不截断 4+4；重试轮剩余不足 8 秒
-          // 先截迟到窗口、剩余 ≤4 秒只剩首阶段到期即落态），任一
-          // 轮挂死都在点卡起 12 秒内落态，不靠预留最小轮次估算
-          const budgetEndAt = retryBudgetT0 + DOUBAN_RETRY_BUDGET_MS;
-          const budgetRemainMs = Math.max(0, budgetEndAt - Date.now());
-          const stage1Ms = Math.min(doubanDeadlineMs, budgetRemainMs);
-          const stage2Ms = Math.min(doubanDeadlineMs, budgetRemainMs - stage1Ms);
-          // 启动门下限随首阶段封顶等比缩小（同搜索批手法）：生产
-          // 封顶 4000 时 remain<2000 不启动；测试注入小封顶或预算
-          // 截断末轮时不整轮零启动，末轮仍能真发请求抢命中
-          const minEffectiveMs = Math.min(DOUBAN_MIN_EFFECTIVE_MS, Math.max(1, Math.ceil(stage1Ms / 2)));
-          // 启动门 deadline：首阶段 stage1Ms；进仅精确迟到窗口时
-          // 同步延长 stage2Ms（M2），窗口内被释放 worker 拉起的
-          // 排队任务按延长后 remain 计、不被旧 deadline 全 gateSkipped
-          let deadline = Date.now() + stage1Ms;
+          const concurrency = Math.min(6, tasks.length);
+          // 轮窗口 6 秒不被总预算剩余切分：重试启动决策已保证
+          // 间隔后留完整窗口，轮内预算地板恒定。测试注入小封顶
+          // 时各值等比缩小（生产 doubanDeadlineMs=4000 为原值）。
+          const scale = Math.min(1, doubanDeadlineMs / 4000);
+          const stage1Ms = doubanDeadlineMs;
+          const roundWindowMs = Math.round(DOUBAN_ROUND_WINDOW_MS * scale);
+          const stage2Ms = Math.max(0, roundWindowMs - stage1Ms);
+          const listFloorMs = Math.max(1, Math.round(DOUBAN_LIST_FLOOR_MS * scale));
+          const perSourceMs = Math.max(listFloorMs, Math.round(DOUBAN_PER_SOURCE_MS * scale));
+          // 启动门：轮窗口剩余 < 地板不启动（gateSkipped=可重试
+          // 未知进续查集），已启动任务 list 腿恒拿满地板不切分
+          const deadline = Date.now() + roundWindowMs;
           const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
           doubanMatchCtrlRef.current = ctrl;
           // 每源证据（worker 只记证据不落账）：健康账终局合并唯一
@@ -1084,12 +1142,16 @@ function AppContent() {
           type SrcState = {
             anySuccess: boolean; successMs?: number;
             anyUnsupported: boolean; anyFail: boolean; anySettled: boolean;
+            anyRetryableFail: boolean;
+            // 二轮 Low：后处理异常未知标记——anySuccess 已置后
+            // 后处理抛错，证据仍 retryable，不被成功空掩盖
+            anyUnknownFail: boolean;
             anySlowMs?: number; anyStartedAt?: number;
             taskStates: Array<"pending" | "settled" | "gateSkipped">;
           };
           const srcStates: SrcState[] = ordered.map((src) => ({
             anySuccess: false, anyUnsupported: false, anyFail: false,
-            anySettled: false,
+            anySettled: false, anyRetryableFail: false, anyUnknownFail: false,
             // 非默认源无原名任务：该槽 gateSkipped 不算证据不全
             taskStates: queries.length > 1
               ? [src === defaultSrc ? "pending" as const : "settled" as const, "pending" as const]
@@ -1104,7 +1166,12 @@ function AppContent() {
           let lateExactOnly = false;
           // §4.1 任务队列：启动门跳过回队尾等迟到窗口延长 deadline
           // 后重拉，不落终态；迟到窗口内 remain 仍不足才终局
-          const queue: DoubanTask[] = [...tasks];
+          const queue: DoubanTask[] = priorityKeys && priorityKeys.size > 0
+            ? [
+                ...tasks.filter((tk) => priorityKeys.has(`${tk.srcIdx}|${tk.queryIdx}`)),
+                ...tasks.filter((tk) => !priorityKeys.has(`${tk.srcIdx}|${tk.queryIdx}`)),
+              ]
+            : [...tasks];
           let inFlight = 0;
           const workWaiters: Array<() => void> = [];
           const notifyWork = () => { workWaiters.splice(0).forEach((w) => w()); };
@@ -1140,6 +1207,9 @@ function AppContent() {
           const finalizeHealth = () => {
             if (healthFinalized || !isCurrent()) return;
             healthFinalized = true;
+            // 二轮 M3：终局落账即清本代次刷账登记（登记可能指向
+            // 旧轮），终局后作废/卸载不得再刷旧轮重复记账
+            if (doubanHealthFlushRef.current?.gen === gen) doubanHealthFlushRef.current = null;
             const roundOk = srcStates.filter((x) => x.anySuccess).length;
             ordered.forEach((src, i) => {
               const st = srcStates[i];
@@ -1167,9 +1237,25 @@ function AppContent() {
                       .map((x) => x.item),
                   }
                 : { status: "rejected" as const, reason: entry.reason });
-          // 独立落态（四问题批④）：封顶定时器与 worker 全部落定竞速，
-          // 先到者落态；封顶到即 abort 在途并按已收集快照落态，迟到
-          // 结果以 landed 标志丢弃、不回写已发布 settled/健康账
+          const buildSettledApis = (): string[] =>
+            [...settledBySrc.entries()].sort((a, b) => a[0] - b[0]).map(([i]) => ordered[i].api);
+          // 证据任务级派生（整改 M1）：任一查询任务未查未知
+          // （deadline 在途 pending/gateSkipped）且未精确命中
+          // （精确命中已在 worker 直达详情、不经 land）不得判
+          // success——剥后成功空掩盖原名未查会下假完整结论，未知
+          // 进整轮重试/续查集。settled 可重试失败是已查失败：
+          // 同源另一查询已成功应答时以成功为准（双查一成一败
+          // 终局只记 ok 口径不变），无成功才 retryable。
+          const evidenceOf = (st: SrcState): SourceEvidence => {
+            if (st.taskStates.some((x) => x === "pending" || x === "gateSkipped")) return "retryable";
+            if (st.anyUnknownFail) return "retryable";
+            if (st.anySuccess) return "success";
+            if (st.anyRetryableFail) return "retryable";
+            return "deterministic";
+          };
+          // 独立落态：封顶定时器与 worker 全部落定竞速，先到者
+          // 落态；封顶到即 abort 在途并按已收集快照落态，迟到结果
+          // 以 landed 标志丢弃、不回写已发布 settled/健康账
           const land = (byDeadline: boolean) => {
             if (landed || done) return;
             landed = true;
@@ -1177,27 +1263,43 @@ function AppContent() {
             clearDeadline();
             if (byDeadline) ctrl?.abort();
             if (!isCurrent()) return;
-            // 网络抖动自动重试（2026-12-29）：整轮无成功无命中且
-            // 失败含可重试类（DNS/超时等瞬时）时，等 2 秒重跑整轮，
-            // 最多重试 3 次；等待期不 finish 保持转圈不落搜索。
-            // 确定性失败（404 等）不含可重试类直接落搜索；耗尽后
-            // 落搜索复用最后一轮 settled。等待定时器登记到作废
-            // 清理槽，新点卡 supersede/导航作废/卸载时真 clearTimeout
-            // 取消等待中的重试，代次校验再兜一层。审查整改总预算：
-            // 已耗时+间隔+最小有效轮次超过 12 秒不再启动下一轮，
-            // 直接落搜索，不空等间隔（预算含间隔自点卡起算）
-            const failReasons = [...settledBySrc.values()].map((e) => e.reason).filter(Boolean);
+            // 证据三值自动重试：无包含候选且含可重试未知时等 2 秒
+            // 整轮重跑（成功空不阻断，确定性/不支持不单独触发），
+            // 最多重试 3 次；下一轮须留完整轮窗口且总封顶 20 秒。
+            // 等待期不 finish 保持转圈；等待定时器登记作废清理槽。
+            const evidences = srcStates.map(evidenceOf);
             if (
               attempt < 3 &&
               contains.length === 0 &&
-              !srcStates.some((s) => s.anySuccess) &&
-              failReasons.some((e) => isRetryableFetchError(e)) &&
-              Date.now() - retryBudgetT0 + DOUBAN_RETRY_INTERVAL_MS + DOUBAN_MIN_EFFECTIVE_MS <= DOUBAN_RETRY_BUDGET_MS
+              evidences.some((e) => e === "retryable") &&
+              Date.now() + DOUBAN_RETRY_INTERVAL_MS + roundWindowMs <= retryBudgetT0 + DOUBAN_RETRY_BUDGET_MS
             ) {
-              const retryTimer = setTimeout(() => { if (isCurrent()) runRound(attempt + 1); }, DOUBAN_RETRY_INTERVAL_MS);
+              // Low10：本轮已完成、进重试等待，登记刷账——等待期
+              // 导航作废也落本轮账，不丢已完成轮次证据
+              doubanHealthFlushRef.current = { gen, flush: finalizeHealth };
+              // M2：本轮 gateSkipped 任务重试轮优先真发
+              const priorityKeys = new Set<string>();
+              srcStates.forEach((st, srcIdx) => {
+                st.taskStates.forEach((ts, queryIdx) => {
+                  if (ts === "gateSkipped") priorityKeys.add(`${srcIdx}|${queryIdx}`);
+                });
+              });
+              const retryTimer = setTimeout(() => {
+                if (!isCurrent()) return;
+                // Low1：回调被系统延迟越过 20s 总封顶时复查预算，
+                // 不再增发新轮，改走终局落搜索（不悬转圈）
+                if (Date.now() + roundWindowMs > retryBudgetT0 + DOUBAN_RETRY_BUDGET_MS) {
+                  landTerminal(evidences);
+                  return;
+                }
+                runRound(attempt + 1, priorityKeys);
+              }, DOUBAN_RETRY_INTERVAL_MS);
               doubanMatchTimerCleanupRef.current = () => clearTimeout(retryTimer);
               return;
             }
+            landTerminal(evidences);
+          };
+          const landTerminal = (evidences: SourceEvidence[]) => {
             // 健康账仅终局轮落账（不重试/重试耗尽/包含命中经
             // land 落态）：重试轮不落，防 unsupported 等确定性
             // 证据随每轮重试重复记账。精确命中路径在 worker 内
@@ -1212,10 +1314,22 @@ function AppContent() {
               openCmsDetail(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""));
               return;
             }
-            const { unchecked, uncheckedSources } = deriveUnchecked(ordered, srcStates, skipped);
+            // 续查集：可重试未知 + 熔断跳过；排除成功空/不支持/
+            // 确定性。证据表随预载进搜索，继续查找同口径续查。
+            const { unchecked, uncheckedSources } = deriveUnchecked(
+              ordered,
+              srcStates.map((st, i) => ({ ...st, evidence: evidences[i] })),
+              skippedCircuit,
+            );
+            const evidence: Record<string, SourceEvidence> = {};
+            ordered.forEach((src, i) => { evidence[src.api] = evidences[i]; });
+            skippedCircuit.forEach((src) => { evidence[src.api] = "retryable"; });
+            skippedUnsupported.forEach((src) => { evidence[src.api] = "deterministic"; });
             preloadedSearchRef.current = {
               query: item.title,
               settled: buildSettled(),
+              settledApis: buildSettledApis(),
+              evidence,
               at: Date.now(),
               poolKey,
               unchecked,
@@ -1225,18 +1339,13 @@ function AppContent() {
             setSearchAutoFocus(false);
             setShowSearch(true);
           };
-          // 退步5 两阶段封顶：stage1 有包含候选落包含；无包含进仅
-          // 精确迟到窗口 stage2（迟到包含丢弃、迟到精确直达），
-          // 到期落搜索；预算截断至 stage2=0 时首阶段到期直接落态
-          // （包含直达详情/无包含落搜索或按预算判定重试）。
-          // M2：进窗口同步延长启动门 deadline，排队任务在窗口内
-          // 被释放的 worker 拉起时 remain 按延长后计能启动
+          // 两阶段：stage1（4 秒）有包含候选落包含；无包含进仅
+          // 精确迟到窗口至轮窗口 6 秒（迟到包含丢弃、迟到精确
+          // 直达），到期落态（重试判定/落搜索）。
           armDeadline(stage1Ms, () => {
             if (landed || done) return;
             if (contains.length > 0 || stage2Ms <= 0) { land(true); return; }
             lateExactOnly = true;
-            // 按预算绝对终点截断，stage1 定时器迟到不漂移总封顶
-            deadline = Math.min(Date.now() + stage2Ms, budgetEndAt);
             notifyWork();
             armDeadline(Math.max(0, deadline - Date.now()), () => land(true));
           });
@@ -1250,38 +1359,37 @@ function AppContent() {
               const task = queue.shift()!;
               const { src, srcIdx, query, queryIdx } = task;
               const state = srcStates[srcIdx];
-              let requeued = false;
               inFlight++;
               try {
               try {
                 // 全并行交错：同源原名/剥后名可并行在途，不等同源
                 // 任务落定；不支持搜索不跳过同源剩余任务
                 const remain = deadline - Date.now();
-                const effective = Math.min(DOUBAN_PER_SOURCE_MS, remain);
-                // 启动门：剩余不足保底不启动（不发注定超时的请求），
-                // 该源无任一任务落定时计 unchecked 落部分态可续查
-                if (effective < minEffectiveMs) {
-                  // §4.1 首阶段启动门跳过不落终态：回队尾等迟到
-                  // 窗口延长 deadline 后重拉；迟到窗口内 remain
-                  // 仍不足（8 秒总窗耗尽）才终局 gateSkipped
-                  if (!lateExactOnly) {
-                    requeued = true;
-                    queue.push(task);
-                    await waitForWork();
-                    continue;
-                  }
+                // 启动门：轮窗口剩余 < 地板不启动（不发注定被切碎
+                // 预算的请求），gateSkipped=可重试未知进续查集
+                if (remain < listFloorMs) {
                   state.taskStates[queryIdx] = "gateSkipped";
                   continue;
                 }
+                // M3 排队计入门控：全局槽满/已有等待者时不启动
+                // （排队等待会吃掉墙钟地板、轮窗口 abort 切碎预算），
+                // 回队首等槽释放后重新过门；窗口耗尽仍未启动由
+                // 上方地板门记 gateSkipped 未知，不假查
+                const slots = fetchSlotState();
+                if (slots.active >= slots.limit || slots.waiters > 0) {
+                  queue.unshift(task);
+                  await waitForWork();
+                  continue;
+                }
                 if (!state.anyStartedAt) state.anyStartedAt = Date.now();
-                const listCap = Math.min(2000, Math.max(1500, effective - 1000));
                 const t0 = Date.now();
                 let queueWaitMs = 0;
                 let d: any;
                 try {
-                  // 单源固定 3000 不切分，墙钟由封顶 abort 兜底；
+                  // 单源预算地板不被阶段剩余切分：总预算 perSourceMs、
+                  // list 腿恒 listFloorMs，墙钟由轮窗口 abort 兜底；
                   // 原名任务回落照常，剥后任务空 list 不回落防双倍
-                  d = await searchCmsByTitle(src.api, query, DOUBAN_PER_SOURCE_MS, ctrl?.signal, "interactive", queryIdx === 0, (ms) => { queueWaitMs += ms; }, { listCapMs: listCap, rememberedHedgeMs: 1500 });
+                  d = await searchCmsByTitle(src.api, query, perSourceMs, ctrl?.signal, "interactive", queryIdx === 0, (ms) => { queueWaitMs += ms; }, { listCapMs: listFloorMs, rememberedHedgeMs: 1500 });
                 } catch (e: any) {
                   if (landed || done || ctrl?.signal.aborted) return;
                   // 单源自身超时（外层未 abort）与普通失败同记证据；
@@ -1289,6 +1397,7 @@ function AppContent() {
                   state.anySettled = true;
                   state.taskStates[queryIdx] = "settled";
                   if (!isProxyNetworkError(e)) state.anyFail = true;
+                  if (isRetryableFetchError(e)) state.anyRetryableFail = true;
                   // §4.3 单源在途超时记 slow 实证（终局落 slow 账）
                   if (e && (e.__lunaTimeoutMs != null || e.name === "QueueTimeoutError")) {
                     state.anySlowMs = Math.max(state.anySlowMs || 0, Math.max(0, Date.now() - t0 - queueWaitMs));
@@ -1308,9 +1417,10 @@ function AppContent() {
                   }
                   continue;
                 }
-                // §4.3 形状错误（list 非数组）不记 success、不更新
-                // lastOkAt；合法空 list 仍记 ok
-                if (!Array.isArray(d?.list)) {
+                // §4.3 形状错误（list 非数组/回落未救出的形状标记）
+                // 不记 success、不更新 lastOkAt，记 deterministic；
+                // 合法空 list 仍记 ok
+                if (isShapeBrokenList(d) || d?.__lunaShapeError) {
                   state.anyFail = true;
                   if (isCurrent() && !settledBySrc.has(srcIdx)) {
                     settledBySrc.set(srcIdx, { items: [], keys: new Set(), reason: new Error("响应形状错误") });
@@ -1389,10 +1499,14 @@ function AppContent() {
                 }
               } catch (e: any) {
                 // L5：后处理等非 fetch 异常只落本任务证据、worker
-                // 继续拉下一任务，不得整轮提前落态抢在途源之前
+                // 继续拉下一任务，不得整轮提前落态抢在途源之前。
+                // Low3：外层 catch 证据记 retryable 未知（后处理异常
+                // 不证明源无此片），进重试/续查，不冒充确定性结论
                 if (landed || done || ctrl?.signal.aborted) return;
                 state.anySettled = true;
                 state.taskStates[queryIdx] = "settled";
+                state.anyRetryableFail = true;
+                state.anyUnknownFail = true;
                 if (!isProxyNetworkError(e)) state.anyFail = true;
                 if (isCurrent() && !settledBySrc.has(srcIdx)) {
                   settledBySrc.set(srcIdx, { items: [], keys: new Set(), reason: e });
@@ -1401,14 +1515,12 @@ function AppContent() {
               }
               } finally {
                 inFlight--;
-                // 回队等待者不唤醒同伴（防 pull/requeue 乒乓死循环），
-                // 只等迟到窗口 notify 或 250ms 轮询
-                if (!requeued) notifyWork();
+                notifyWork();
               }
             }
           };
           // N1+L5：全部 worker 落定即落态，迟到窗口内亦然——无
-          // 精确命中立即落搜索复用结果，不等满 8 秒封顶定时器；
+          // 精确命中立即落态，不等满轮窗口封顶定时器；
           // 迟到包含已在收集段丢弃（lateExactOnly 不入 contains），
           // 落搜索不进详情。allSettled 等全部落定：单个 worker
           // 异常不得先 reject 就提前落态抢在途源。精确命中已
@@ -2278,7 +2390,22 @@ function AppContent() {
       if (keys.has(K_CATEGORY_CACHE)) {
         try {
           const cp = v(K_CATEGORY_CACHE) ? JSON.parse(v(K_CATEGORY_CACHE)) : null;
-          if (cp && typeof cp === "object" && !Array.isArray(cp)) categoryCacheRef.current = { ...cp, ...categoryCacheRef.current };
+          if (cp && typeof cp === "object" && !Array.isArray(cp)) {
+            // Low4 存量迁移：meta.proxy 原始 URL（含 token）改存哈希，
+            // 迁移后立即回写落盘，不让原始值继续躺在存储里
+            let migrated = false;
+            for (const entry of Object.values(cp as Record<string, { meta?: { proxy?: unknown } }>)) {
+              const raw = entry?.meta?.proxy;
+              if (typeof raw === "string" && raw && !raw.startsWith("h:")) {
+                entry.meta = { ...entry.meta, proxy: proxyMetaValue(raw) };
+                migrated = true;
+              }
+            }
+            categoryCacheRef.current = { ...cp, ...categoryCacheRef.current };
+            if (migrated && persistGuard(K_CATEGORY_CACHE)) {
+              void safeSet(K_CATEGORY_CACHE, JSON.stringify(categoryCacheRef.current));
+            }
+          }
         } catch { /* 坏缓存忽略 */ }
       }
       if (keys.has(K_DISCLAIMER)) setDisclaimerAccepted(v(K_DISCLAIMER) === "1");
@@ -2960,8 +3087,33 @@ function AppContent() {
   const [categoryFetching, setCategoryFetching] = useState(false);
   const categoryReqKeyRef = useRef("");
   const categoryCacheRef = useRef<Record<string, any>>({});
-  // 父签聚合虚拟分页状态（内存，键 api|t:父id；切签/换源键不符即失效）
-  const aggregateStateRef = useRef<{ key: string; state: AggregateState } | null>(null);
+  // ref 门控（2026-12-30）：首屏未完成禁分页、切签同步重置，不靠
+  // state 闭包时序；代次丢弃旧分页/迟到首屏结果
+  const categoryFetchingRef = useRef(false);
+  const categoryPageRef = useRef(1);
+  const categoryPageCountRef = useRef(1);
+  const categoryGenRef = useRef(0);
+  const categoryLoadingMoreGenRef = useRef(0);
+  // 二轮 Low：分页门控唯一 token 序——同代次分页封顶落态后新
+  // 分页启动，旧分页 finally 只清自己 token，不清新分页门控
+  const categoryLoadingMoreSeqRef = useRef(0);
+  // lastGood 身份键（整改 H1）：key（选中签）+api（源）+meta
+  // （成人过滤/隐藏成人源/代理哈希）三者全符才可保留，成人过滤
+  // 口径变化或换源后旧内容不得跨口径/跨源泄漏保留
+  type CategoryLastGood = {
+    key: string; api: string;
+    meta: { adultFilter: boolean; hideAdultSource: boolean; proxy: string };
+    items: VideoItem[]; pageCount: number;
+  };
+  const categoryLastGoodRef = useRef<CategoryLastGood | null>(null);
+  useEffect(() => { categoryPageRef.current = categoryPage; }, [categoryPage]);
+  useEffect(() => { categoryPageCountRef.current = categoryPageCount; }, [categoryPageCount]);
+  useEffect(() => { categoryFetchingRef.current = categoryFetching; }, [categoryFetching]);
+  // 父签聚合虚拟分页状态（内存，键 api|t:父id；切签/换源键不符
+  // 即失效）。二轮 M2：游标带展示页码 shownPage——缓存重进回
+  // 首屏而游标已推进时页码不对齐，压 pageCount=1 禁分页，
+  // 不得跳条/重复；新聚合胜出重置 shownPage=1
+  const aggregateStateRef = useRef<{ key: string; state: AggregateState; shownPage: number } | null>(null);
   // 第4轮 Low2：分类会话代次——离页/每轮竞速递增（进入分类首轮竞速即递增），
   // 全部竞速赢家补表捕获代次，过期补表只缓存落盘不做副作用（见 applyClasses）
   const categorySessionGenRef = useRef(0);
@@ -2987,16 +3139,40 @@ function AppContent() {
   // 与当前一致、30 分钟内、净化后列表非空才算新鲜；无 meta 旧缓存无法
   // 证明写入时过滤口径，成人过滤/隐藏成人源开时不信任（不先显、失败不
   // 保留）；失败提示抑制与缓存上屏共用，meta 不符不得抑制无代理提示
-  const isFreshCategoryCache = (entry: any): boolean => {
+  type CategoryCacheEntry = {
+    list?: unknown; pagecount?: number; savedAt?: number;
+    meta?: { adultFilter?: boolean; hideAdultSource?: boolean; proxy?: string };
+  };
+  const categoryCacheMetaOk = (entry: CategoryCacheEntry | null | undefined): boolean => {
     if (!entry || typeof entry !== "object") return false;
-    const metaOk = entry.meta === undefined
+    return entry.meta === undefined
       ? !(adultFilter || hideAdultSource)
       : (entry.meta?.adultFilter === adultFilter
         && entry.meta?.hideAdultSource === hideAdultSource
-        && entry.meta?.proxy === networkProxy.general);
-    const age = typeof entry.savedAt === "number" ? Date.now() - entry.savedAt : NaN;
-    return metaOk && sanitizeCmsList(entry.list).length > 0
+        && proxyMetaMatches(entry.meta?.proxy, networkProxy.general));
+  };
+  const categoryCacheAge = (entry: CategoryCacheEntry | null | undefined): number =>
+    typeof entry?.savedAt === "number" ? Date.now() - entry.savedAt : NaN;
+  const isFreshCategoryCache = (entry: CategoryCacheEntry | null | undefined): boolean => {
+    const age = categoryCacheAge(entry);
+    return categoryCacheMetaOk(entry) && sanitizeCmsList(entry?.list).length > 0
       && Number.isFinite(age) && age >= 0 && age <= 30 * 60 * 1000;
+  };
+  // last-good 保留口径（Low9 口径对齐：保留无年龄上限，变更单
+  // 后续改）：meta 隔离 + 非空即可先显/失败保留（含任意过期
+  // 缓存，DNS 抖动不整页失败），只有 confirmed 空才清；无 meta 且
+  // 成人过滤开仍不信任（L-B 不回退）。新鲜口径（30 分钟/聚合
+  // 5 分钟）只决定零请求先显，不决定保留资格。
+  const isRetainedCategoryCache = (entry: CategoryCacheEntry | null | undefined): boolean => {
+    const age = categoryCacheAge(entry);
+    return categoryCacheMetaOk(entry) && sanitizeCmsList(entry?.list).length > 0
+      && Number.isFinite(age) && age >= 0;
+  };
+  // 父签聚合缓存 5 分钟新鲜：期内先显且零请求，meta 变化不复用
+  const isFreshAggregateCache = (entry: CategoryCacheEntry | null | undefined): boolean => {
+    const age = categoryCacheAge(entry);
+    return categoryCacheMetaOk(entry) && sanitizeCmsList(entry?.list).length > 0
+      && Number.isFinite(age) && age >= 0 && age <= 5 * 60 * 1000;
   };
   // 分类缓存统一写入：40 条上限按 savedAt 淘汰最旧（竞速/全部/兜底共用，防无限增长）
   const writeCategoryCache = useCallback((key: string, list: any[], pagecount: number, meta: any) => {
@@ -3007,6 +3183,12 @@ function AppContent() {
         .slice(0, entries.length - 40)
         .forEach(([k]) => delete categoryCacheRef.current[k]);
     }
+    guardedSafeSet(K_CATEGORY_CACHE, JSON.stringify(categoryCacheRef.current));
+  }, [guardedSafeSet]);
+  // confirmed 空清缓存：旧内容不得在下次进入时冒充现存内容
+  const evictCategoryCache = useCallback((key: string) => {
+    if (!(key in categoryCacheRef.current)) return;
+    delete categoryCacheRef.current[key];
     guardedSafeSet(K_CATEGORY_CACHE, JSON.stringify(categoryCacheRef.current));
   }, [guardedSafeSet]);
   const categoryLoadingMoreRef = useRef(false);
@@ -3069,6 +3251,21 @@ function AppContent() {
     const same = oldName ? visible.find((c: any) => String(c.type_name || "").trim() === oldName) : null;
     setSelectedCategory(same ? `t:${String(same.type_id)}` : "全部");
   }, [adultFilter, hideAdultSource]);
+  // 切签同步重置（ref 门控）：同 tick 内禁分页、页码归 1、代次递增
+  // 丢弃旧分页迟到追加，不等 effect/state 闭包更新
+  const selectCategory = useCallback((key: string) => {
+    if (selectedCategoryRef.current === key) return;
+    selectedCategoryRef.current = key;
+    categoryGenRef.current += 1;
+    categoryFetchingRef.current = true;
+    // 旧分页在途门控不清：首屏完成后也不得与旧分页并行串发，
+    // 旧分页落定（finally/独立落态）才释放 loadingMore
+    categoryPageRef.current = 1;
+    categoryPageCountRef.current = 1;
+    setCategoryPage(1);
+    setCategoryPageCount(1);
+    setSelectedCategory(key);
+  }, []);
   const fetchCategoryPage = useCallback(
     async (src: VideoSource, cat: string, pg: number, timeoutMs: number = TIMEOUT_LIST, signal?: any, onQueueWait?: (ms: number) => void): Promise<any> => {
       const base = `${src.api.replace(/\/+$/, "")}/`;
@@ -3111,16 +3308,32 @@ function AppContent() {
       setClassesFetchState("ok");
       return;
     }
+    // 补表与内容不并行抢槽：全部内容首屏未落定时补表延后，
+    // 内容 fetching 落定后 effect 以 categoryFetching 变化重跑再补；
+    // 具体签无本源表时内容不发请求，补表立即进行
+    if (selectedCategory === "全部") {
+      const contentReqKey = `${src.api}|${selectedCategory}|${categoryRetryNonce}|${adultFilter ? 1 : 0}${hideAdultSource ? 1 : 0}|${networkProxy.general}`;
+      if (categoryFetchingRef.current || categoryReqKeyRef.current !== contentReqKey) return;
+    }
     const key = `${src.api}|${categoryRetryNonce}`;
     if (classesAttemptRef.current === key) return;
     classesAttemptRef.current = key;
     classesAttemptGenRef.current = -1;
     let cancelled = false;
-    // deadline signal：整轮补取与分类内容统一 categoryDeadlineMs 封顶
-    // （默认 8 秒）真 abort 在途请求，超时落失败态+重试；离页/换签 cleanup
-    // 同样 abort，不再靠 cancelled 标记让请求占槽跑完
+    let landed = false;
+    // 独立落态定时器：整轮补取 categoryDeadlineMs（默认 8 秒）到点
+    // abort 并落失败态，不依赖 fetch 响应 abort；迟到结果以
+    // landed/cancelled 丢弃。离页/换签 cleanup 同样 abort。
     const classesCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const classesDeadlineTimer = classesCtrl ? setTimeout(() => classesCtrl.abort(), categoryDeadlineMs) : null;
+    const classesDeadlineTimer = setTimeout(() => {
+      if (cancelled || landed) return;
+      landed = true;
+      classesCtrl?.abort();
+      if (classesAttemptRef.current === key && classesAttemptGenRef.current === -1) {
+        classesAttemptRef.current = "";
+        setClassesFetchState("fail");
+      }
+    }, categoryDeadlineMs);
     setClassesFetchState("loading");
     // 方案A④：分类表 ac=list 失败同样换源，首个取到表的源成为分类数据源；
     // 整轮补取总时限 categoryDeadlineMs（单源仍 ≤TIMEOUT_LIST），慢源串行不无限拖
@@ -3131,7 +3344,7 @@ function AppContent() {
         if (remain <= 0) break;
         try {
           const d = await fetchJsonViaProxy(`${cand.api.replace(/\/+$/, "")}/?ac=list`, "", "", Math.min(TIMEOUT_LIST, remain), classesCtrl?.signal);
-          if (cancelled) return;
+          if (cancelled || landed) return;
           const cls = sanitizeCmsClasses(d?.class);
           if (cls.length === 0) continue;
           setCmsClasses(cls);
@@ -3144,18 +3357,19 @@ function AppContent() {
             setActiveDataSourceId(cand.id);
             showToast(tf("catSrcSwitched", { v0: cand.name }));
           }
-          if (classesDeadlineTimer) clearTimeout(classesDeadlineTimer);
+          landed = true;
+          clearTimeout(classesDeadlineTimer);
           return;
         } catch {
-          if (cancelled) return;
+          if (cancelled || landed) return;
         }
       }
-      if (classesDeadlineTimer) clearTimeout(classesDeadlineTimer);
-      if (!cancelled) setClassesFetchState("fail");
+      clearTimeout(classesDeadlineTimer);
+      if (!cancelled && !landed) { landed = true; setClassesFetchState("fail"); }
     })();
     return () => {
       cancelled = true;
-      if (classesDeadlineTimer) clearTimeout(classesDeadlineTimer);
+      clearTimeout(classesDeadlineTimer);
       classesCtrl?.abort();
       // 补取被 deps 变化/离页取消后必须清 attempt 键：否则同 key 重进 effect
       // 被守卫挡住、classesFetchState 永久停在 loading。成功后 cleanup 同样
@@ -3163,7 +3377,7 @@ function AppContent() {
       // Low2：只清补取自己占的键（gen=-1），补表已占同名键时不动补表的键
       if (classesAttemptRef.current === key && classesAttemptGenRef.current === -1) classesAttemptRef.current = "";
     };
-  }, [tab, cmsClasses, cmsClassesApi, categoryRetryNonce, categorySource, categoryPool, persistCmsClasses, showToast, tf, remapSelectedCategory]);
+  }, [tab, cmsClasses, cmsClassesApi, categoryRetryNonce, categorySource, categoryPool, persistCmsClasses, showToast, tf, remapSelectedCategory, selectedCategory, categoryFetching, adultFilter, hideAdultSource, networkProxy.general]);
 
   useEffect(() => {
     if (tab !== "category") {
@@ -3173,18 +3387,24 @@ function AppContent() {
       // 终审 Low-2：ownerOnly 单源标记离页清，防残留到重进时误锁单源
       // （或 src 已变永不匹配而长期残留）
       categoryOwnerOnlyApiRef.current = null;
+      categoryFetchingRef.current = false;
+      setCategoryFetching(false);
       setCategoryItems([]);
       setCategoryState("idle");
       return;
     }
     const src = categorySource();
     if (!src) {
+      categoryFetchingRef.current = false;
+      setCategoryFetching(false);
       setCategoryItems([]);
       setCategoryState("idle");
       return;
     }
     const effectiveClasses = cmsClassesApi === src.api ? visibleCmsClasses(cmsClasses, adultFilter, hideAdultSource) : [];
     if (selectedCategory !== "全部" && !effectiveClasses.some((c: any) => `t:${String(c.type_id)}` === selectedCategory)) {
+      categoryFetchingRef.current = false;
+      setCategoryFetching(false);
       setCategoryItems([]);
       // 本源分类表非空但源站无此分类：空态；无本源表：补取中显加载、补取失败显重试
       if (effectiveClasses.length > 0) setCategoryState("ok");
@@ -3206,26 +3426,96 @@ function AppContent() {
     logFeedback(`操作 分类 进入加载开始: ${selectedCategory === "全部" ? "全部" : String(effectiveClasses.find((c: any) => `t:${String(c.type_id)}` === selectedCategory)?.type_name || selectedCategory)} 第1页 源=${src.name}`);
     let cancelled = false;
     let settledReq = false;
+    let landed = false;
+    let contentWon = false;
+    categoryGenRef.current += 1;
+    // H1 lastGood 身份快照：本轮 meta 口径，写入/保留判定共用
+    const lastGoodMeta = { adultFilter, hideAdultSource, proxy: proxyMetaValue(networkProxy.general) };
     const cacheKey = `${src.api}|${selectedCategory}`;
     const cached = categoryCacheRef.current[cacheKey];
-    // 缓存隔离+新鲜度统一 isFreshCategoryCache（L5 meta 口径）：口径变化
-    // 不复用旧缓存，防关过滤时缓存的成人内容在开过滤后泄漏
-    // 父签聚合不读旧内容缓存（旧父签 1-2 条缓存串扰），也不写聚合缓存
-    const hasFreshCache = isFreshCategoryCache(cached)
-      && !(selectedCategory !== "全部" && childrenOf(effectiveClasses as any, selectedCategory.slice(2)).length > 0);
-    if (hasFreshCache) {
-      setCategoryItems(sanitizeCmsList(cached.list).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || "")));
-      setCategoryPageCount(cached.pagecount || 1);
+    const isParentCategory = selectedCategory !== "全部"
+      && childrenOf(effectiveClasses as any, selectedCategory.slice(2)).length > 0;
+    // 父签聚合缓存 5 分钟新鲜先显且零请求；meta 变化不复用，
+    // 过期聚合缓存走 retained 先显+后台刷新
+    if (isParentCategory && isFreshAggregateCache(cached)) {
+      const items = sanitizeCmsList(cached.list).map((v) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
+      // 无聚合游标（重启后缓存命中）禁分页，防普通 t:父签 pg2 串页；
+      // 同会话切走回来游标仍在且展示页码对齐首屏（shownPage=1）
+      // 才保留聚合分页，游标已推进（shownPage>1）不对齐压 1
+      const aggPageCount = aggregateStateRef.current?.key === cacheKey
+        && aggregateStateRef.current.shownPage === 1 ? (cached.pagecount || 1) : 1;
+      categoryLastGoodRef.current = { key: selectedCategory, api: src.api, meta: lastGoodMeta, items, pageCount: aggPageCount };
+      setCategoryItems(items);
+      setCategoryPage(1);
+      categoryPageRef.current = 1;
+      setCategoryPageCount(aggPageCount);
+      categoryPageCountRef.current = aggPageCount;
+      setCategoryState("ok");
+      categoryFetchingRef.current = false;
+      setCategoryFetching(false);
+      return;
+    }
+    // 缓存隔离 meta 口径：口径变化不复用旧缓存，防关过滤时缓存的
+    // 成人内容在开过滤后泄漏。retained（含过期）先显+后台刷新，
+    // 失败保留 last-good，只有 confirmed 空才清。
+    const hasRetainedCache = isRetainedCategoryCache(cached);
+    // H1：lastGood 须 key+api+meta 全符才保留（成人过滤/换源不保留）
+    const lg = categoryLastGoodRef.current;
+    const lastGood = lg && lg.key === selectedCategory && lg.api === src.api
+      && lg.meta?.adultFilter === adultFilter
+      && lg.meta?.hideAdultSource === hideAdultSource
+      && proxyMetaMatches(lg.meta?.proxy, networkProxy.general)
+      ? lg : null;
+    const retainedItems = hasRetainedCache
+      ? sanitizeCmsList(cached.list).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""))
+      : (lastGood?.items || []);
+    // M4+二轮 M2：父签 retained 无聚合游标或游标展示页码与
+    // 回首屏不对齐（shownPage≠1）时 pageCount 压 1，防普通
+    // t:父签 pg2 串页/聚合跳条；对齐才保留分页（后台刷新胜出
+    // 会重置游标与页码）
+    const retainedPageCount = isParentCategory
+      && (aggregateStateRef.current?.key !== cacheKey || aggregateStateRef.current.shownPage !== 1)
+      ? 1
+      : (hasRetainedCache ? (cached.pagecount || 1) : (lastGood?.pageCount || 1));
+    const hasRetained = retainedItems.length > 0;
+    if (hasRetained) {
+      categoryLastGoodRef.current = { key: selectedCategory, api: src.api, meta: lastGoodMeta, items: retainedItems, pageCount: retainedPageCount };
+      setCategoryItems(retainedItems);
+      setCategoryPageCount(retainedPageCount);
+      categoryPageCountRef.current = retainedPageCount;
       setCategoryState("ok");
     } else setCategoryState("loading");
     setCategoryPage(1);
-    if (!hasFreshCache) setCategoryPageCount(1);
+    categoryPageRef.current = 1;
+    if (!hasRetained) { setCategoryPageCount(1); categoryPageCountRef.current = 1; }
+    categoryFetchingRef.current = true;
     setCategoryFetching(true);
-    // 分类封顶统一 categoryDeadlineMs（默认 8 秒，含「全部」）：deadline
-    // signal 截断所有腿，超时落失败态+重试，禁止 20 秒串行无限加载
+    // 独立落态定时器 8 秒：到点 abort 并落态（失败保留 last-good，
+    // 无保留落失败态），不依赖 fetch 响应 abort；代次/请求键不符
+    // 或已胜出只释放 fetching 门控，迟到结果以 cancelled 丢弃。
     const deadline = Date.now() + categoryDeadlineMs;
-    let raceCtrl: AbortController | null = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const deadlineTimer = raceCtrl ? setTimeout(() => raceCtrl?.abort(), categoryDeadlineMs) : null;
+    const raceCtrl: AbortController | null = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const deadlineTimer = setTimeout(() => {
+      if (cancelled || landed) return;
+      if (categorySessionGenRef.current !== raceGen || tabRef.current !== "category") return;
+      landed = true;
+      settledReq = true;
+      cancelled = true;
+      raceCtrl?.abort();
+      categoryFetchingRef.current = false;
+      setCategoryFetching(false);
+      if (contentWon) return;
+      if (hasRetained) {
+        setCategoryItems(retainedItems);
+        setCategoryPageCount(retainedPageCount);
+        categoryPageCountRef.current = retainedPageCount;
+        setCategoryState("ok");
+      } else {
+        setCategoryItems([]);
+        setCategoryState("fail");
+        maybeCategoryNoProxyToast(reqKey, false);
+      }
+    }, categoryDeadlineMs);
     // M5：当前源若已被池排除（如有常规源时的测试源），不得凭 src 身份
     // 绕过池排除强行进竞速候选；src 在池内才置首，其余按健康序
     const pickRaceCandidates = (pool: VideoSource[]): VideoSource[] => {
@@ -3313,6 +3603,9 @@ function AppContent() {
               if (won || cancelled) return;
               list = pageErr ? [] : sanitizeCmsList(d?.list);
               if (list.length > 0) break;
+              // M5：形状错误记失败不记 confirmed 空（不清缓存、
+              // 不落假空态），其余候选继续竞速
+              if (!pageErr && isShapeBrokenList(d)) { sawRaceFail = true; return; }
               // Low1：空仅在封顶前落定且未 abort 时 confirmed；封顶后/abort
               // 落定的空是 unknown（响应与封顶竞速，未能确认真空）
               const emptyConfirmed = resolvedAt < raceDeadline && !ctrl?.signal.aborted;
@@ -3367,14 +3660,18 @@ function AppContent() {
               typeId = String(same.type_id);
             }
             won = true;
+            contentWon = true;
             ctrl?.abort();
             const winKey = `${cand.api}|t:${typeId}`;
-            writeCategoryCache(winKey, list, categoryPageCountOf(d, list, 1), { adultFilter, hideAdultSource, proxy: networkProxy.general });
+            writeCategoryCache(winKey, list, categoryPageCountOf(d, list, 1), { adultFilter, hideAdultSource, proxy: proxyMetaValue(networkProxy.general) });
             recordHealthOk(cand.api, videolistMs);
             categoryReqKeyRef.current = `${cand.api}|t:${typeId}|${categoryRetryNonce}|${adultFilter ? 1 : 0}${hideAdultSource ? 1 : 0}|${networkProxy.general}`;
             if (cand.id !== src.id) categoryFallbackApiRef.current = cand.api;
-            setCategoryItems(list.map((v: any) => mapCmsVod(v, cand.name, cand.api, cand.detailUrl || "")));
+            const winItems = list.map((v: any) => mapCmsVod(v, cand.name, cand.api, cand.detailUrl || ""));
+            categoryLastGoodRef.current = { key: `t:${typeId}`, api: cand.api, meta: lastGoodMeta, items: winItems, pageCount: categoryPageCountOf(d, list, 1) };
+            setCategoryItems(winItems);
             setCategoryPageCount(categoryPageCountOf(d, list, 1));
+            categoryPageCountRef.current = categoryPageCountOf(d, list, 1);
             setCategoryState("ok");
             if (cls.length > 0) {
               setCmsClasses(cls);
@@ -3400,7 +3697,8 @@ function AppContent() {
         };
         // ---- 父签聚合（P4，D3）：有可见子签的父签聚合子签合并去重；
         // 候选竞速并发 2+递补（上限 4），单候选内子签并发 4，可用页
-        // （合并≥20 或全部落定>0）即胜出不等慢子签；聚合页不写内容缓存
+        // （合并≥20 或全部落定>0）即胜出不等慢子签；聚合页写
+        // K_CATEGORY_CACHE（5 分钟新鲜先显，meta 隔离）
         const parentChildren = childrenOf(effectiveClasses as any, selectedCategory.slice(2));
         // M3：无子签候选（平铺表父签仅直挂 1-2 条）不得抢胜有子签
         // 候选的聚合结果——其结果只作回落暂存，不置 won、不 abort
@@ -3413,14 +3711,19 @@ function AppContent() {
         const applyAggregateWin = (w: AggregateWin) => {
           const { cand, cls, clsFromCache, parentId, pageItems, state, failedChildren, attemptT0 } = w;
           won = true;
+          contentWon = true;
           ctrl?.abort();
+          writeCategoryCache(`${cand.api}|t:${parentId}`, pageItems, aggregateHasMore(state) ? 2 : 1, { adultFilter, hideAdultSource, proxy: proxyMetaValue(networkProxy.general) });
           recordHealthOk(cand.api, Math.max(0, Date.now() - attemptT0));
-          aggregateStateRef.current = { key: `${cand.api}|t:${parentId}`, state };
+          aggregateStateRef.current = { key: `${cand.api}|t:${parentId}`, state, shownPage: 1 };
           categoryReqKeyRef.current = `${cand.api}|t:${parentId}|${categoryRetryNonce}|${adultFilter ? 1 : 0}${hideAdultSource ? 1 : 0}|${networkProxy.general}`;
           if (cand.id !== src.id) categoryFallbackApiRef.current = cand.api;
           logFeedback(`操作 分类 父签聚合完成: ${curName} 合并${pageItems.length}条 部分失败${failedChildren}个子签 源=${cand.name}`);
-          setCategoryItems(pageItems.map((v: any) => mapCmsVod(v, cand.name, cand.api, cand.detailUrl || "")));
+          const aggItems = pageItems.map((v: any) => mapCmsVod(v, cand.name, cand.api, cand.detailUrl || ""));
+          categoryLastGoodRef.current = { key: `t:${parentId}`, api: cand.api, meta: lastGoodMeta, items: aggItems, pageCount: aggregateHasMore(state) ? 2 : 1 };
+          setCategoryItems(aggItems);
           setCategoryPageCount(aggregateHasMore(state) ? 2 : 1);
+          categoryPageCountRef.current = aggregateHasMore(state) ? 2 : 1;
           setCategoryState("ok");
           if (cls.length > 0) {
             setCmsClasses(cls);
@@ -3497,12 +3800,15 @@ function AppContent() {
               };
               const check = () => {
                 if (decided) return;
-                if (uniqueCount() >= AGGREGATE_PAGE_SIZE || settledTasks >= tasks.length) {
+                // 内层 Promise 补 resolve：胜出/取消/落态后 worker
+                // 早退也必须 resolve，聚合竞速不得悬挂占 fetching
+                if (won || cancelled || uniqueCount() >= AGGREGATE_PAGE_SIZE || settledTasks >= tasks.length) {
                   decided = true;
                   resolveAll();
                 }
               };
               const worker = async () => {
+               try {
                 while (cursorIdx < tasks.length && !decided && !won && !cancelled) {
                   const task = tasks[cursorIdx++];
                   const remain = raceDeadline - Date.now();
@@ -3515,6 +3821,9 @@ function AppContent() {
                   try {
                     const d = await fetchCategoryPage(cand, `t:${task.typeId}`, 1, Math.min(TIMEOUT_LIST, remain), ctrl?.signal);
                     if (decided || won || cancelled) return;
+                    // M5：子签形状错误记失败子签（游标不推进），
+                    // 不冒充 confirmed 空聚合
+                    if (isShapeBrokenList(d)) throw new Error("响应形状错误");
                     const list = sanitizeCmsList(d?.list);
                     if (task.cursor) {
                       task.cursor.buffer = list;
@@ -3532,7 +3841,9 @@ function AppContent() {
                   settledTasks += 1;
                   check();
                 }
+               } finally {
                 check();
+               }
               };
               const n = Math.min(AGGREGATE_CHILD_CONCURRENCY, tasks.length);
               for (let i = 0; i < n; i++) void worker();
@@ -3595,18 +3906,24 @@ function AppContent() {
               if (cancelled) break;
               const list = sanitizeCmsList(d?.list);
               if (list.length === 0) {
+                // M5：形状错误记失败，不 confirmed 空不清缓存
+                if (isShapeBrokenList(d)) { sawRaceFail = true; continue; }
                 // Low1：回落「全部」空封顶后/abort 落定记 unknown，
                 // 不以无同名计数冒充 confirmed 空
                 if (fallbackResolvedAt >= raceDeadline || ctrl?.signal.aborted) markUnknown();
                 continue;
               }
               won = true;
+              contentWon = true;
               recordHealthOk(cand.api, Math.max(0, Date.now() - fallbackT0 - fallbackQueueWaitMs));
-              writeCategoryCache(`${cand.api}|全部`, list, categoryPageCountOf(d, list, 1), { adultFilter, hideAdultSource, proxy: networkProxy.general });
+              writeCategoryCache(`${cand.api}|全部`, list, categoryPageCountOf(d, list, 1), { adultFilter, hideAdultSource, proxy: proxyMetaValue(networkProxy.general) });
               categoryReqKeyRef.current = `${cand.api}|全部|${categoryRetryNonce}|${adultFilter ? 1 : 0}${hideAdultSource ? 1 : 0}|${networkProxy.general}`;
               categoryFallbackApiRef.current = cand.api;
-              setCategoryItems(list.map((v: any) => mapCmsVod(v, cand.name, cand.api, cand.detailUrl || "")));
+              const fbItems = list.map((v: any) => mapCmsVod(v, cand.name, cand.api, cand.detailUrl || ""));
+              categoryLastGoodRef.current = { key: "全部", api: cand.api, meta: lastGoodMeta, items: fbItems, pageCount: categoryPageCountOf(d, list, 1) };
+              setCategoryItems(fbItems);
               setCategoryPageCount(categoryPageCountOf(d, list, 1));
+              categoryPageCountRef.current = categoryPageCountOf(d, list, 1);
               setCategoryState("ok");
               if (cls.length > 0) {
                 setCmsClasses(cls);
@@ -3625,14 +3942,25 @@ function AppContent() {
             }
           }
         }
-        if (timer) clearTimeout(timer);
-        if (!won && !cancelled && !hasFreshCache) {
-          setCategoryItems([]);
-          // 假空态防护：有任一源失败/超时/unknown 即失败态；竞速池全部
-          // confirmed 空/无同名才空态（Low1 聚合 unknown>0 落失败态）
-          const finalState = sawRaceEmpty && !sawRaceFail && unknownCount === 0 && noSameName.length + emptyCount >= candidates.length ? "ok" : "fail";
-          setCategoryState(finalState);
-          if (finalState === "fail") maybeCategoryNoProxyToast(reqKey, hasFreshCache);
+        clearTimeout(timer);
+        if (!won && !cancelled) {
+          // 假空态防护：有任一源失败/超时/unknown 即失败；竞速池
+          // 全部 confirmed 空/无同名才 confirmed 空（清缓存/旧内容），
+          // 失败保留 last-good（含过期缓存）不整页失败
+          const confirmedEmpty = sawRaceEmpty && !sawRaceFail && unknownCount === 0 && noSameName.length + emptyCount >= candidates.length;
+          if (confirmedEmpty) {
+            setCategoryItems([]);
+            evictCategoryCache(cacheKey);
+            if (categoryLastGoodRef.current?.key === selectedCategory) categoryLastGoodRef.current = null;
+            setCategoryState("ok");
+          } else if (hasRetained) {
+            setCategoryItems(retainedItems);
+            setCategoryState("ok");
+          } else {
+            setCategoryItems([]);
+            setCategoryState("fail");
+            maybeCategoryNoProxyToast(reqKey, false);
+          }
         }
         return;
       }
@@ -3661,19 +3989,25 @@ function AppContent() {
           if (allWon || cancelled) return;
           const list = sanitizeCmsList(d?.list);
           if (list.length === 0) {
+            // M5：形状错误记失败，不 confirmed 空不清缓存
+            if (isShapeBrokenList(d)) { allSawFail = true; return; }
             if (resolvedAt < deadline && !raceCtrl?.signal.aborted) { allSawEmpty = true; allEmptyCount += 1; }
             else markAllUnknown();
             return;
           }
           allWon = true;
+          contentWon = true;
           raceCtrl?.abort();
-          writeCategoryCache(`${cand.api}|全部`, list, categoryPageCountOf(d, list, 1), { adultFilter, hideAdultSource, proxy: networkProxy.general });
+          writeCategoryCache(`${cand.api}|全部`, list, categoryPageCountOf(d, list, 1), { adultFilter, hideAdultSource, proxy: proxyMetaValue(networkProxy.general) });
           recordHealthOk(cand.api, Math.max(0, Date.now() - attemptT0 - queueWaitMs));
           const winReqKey = `${cand.api}|全部|${categoryRetryNonce}|${adultFilter ? 1 : 0}${hideAdultSource ? 1 : 0}|${networkProxy.general}`;
           categoryReqKeyRef.current = winReqKey;
           if (cand.id !== src.id) categoryFallbackApiRef.current = cand.api;
-          setCategoryItems(list.map((v: any) => mapCmsVod(v, cand.name, cand.api, cand.detailUrl || "")));
+          const allItems = list.map((v: any) => mapCmsVod(v, cand.name, cand.api, cand.detailUrl || ""));
+          categoryLastGoodRef.current = { key: "全部", api: cand.api, meta: lastGoodMeta, items: allItems, pageCount: categoryPageCountOf(d, list, 1) };
+          setCategoryItems(allItems);
           setCategoryPageCount(categoryPageCountOf(d, list, 1));
+          categoryPageCountRef.current = categoryPageCountOf(d, list, 1);
           setCategoryState("ok");
           if (cand.id !== src.id) {
             setActiveDataSourceId(cand.id);
@@ -3728,7 +4062,21 @@ function AppContent() {
             };
             void (async () => {
               const classesCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-              const classesTimer = classesCtrl ? setTimeout(() => classesCtrl.abort(), categoryDeadlineMs) : null;
+              let classesLanded = false;
+              // 补表独立落态：到点 abort+落失败/清占键，忽略 abort
+              // 的迟到表以 classesLanded 丢弃不回写
+              const classesTimer = setTimeout(() => {
+                if (classesLanded) return;
+                classesLanded = true;
+                classesCtrl?.abort();
+                if (isCurrentSession()) {
+                  if (classesAttemptRef.current === classesAttemptKey && classesAttemptGenRef.current === raceGen) {
+                    classesAttemptRef.current = "";
+                    classesAttemptGenRef.current = -1;
+                  }
+                  setClassesFetchState("fail");
+                } else abandonClassesAttempt();
+              }, categoryDeadlineMs);
               const classesDeadline = Date.now() + categoryDeadlineMs;
               try {
                 // 终审 Low-1：补表串行纯健康序，慢默认不得凭默认优先插队
@@ -3743,6 +4091,7 @@ function AppContent() {
                     // 补表走新鲜 ac=list 验证源存活（缓存表跳表只用于具体签
                     // 候选竞速）；赢家新表入多源缓存
                     const ld = await fetchJsonViaProxy(`${owner.api.replace(/\/+$/, "")}/?ac=list`, "", "", Math.min(TIMEOUT_LIST, remain), classesCtrl?.signal, "background");
+                    if (classesLanded) return;
                     const cls = sanitizeCmsClasses(ld?.class);
                     if (cls.length === 0) {
                       if (!isCurrentSession()) { abandonClassesAttempt(); return; }
@@ -3750,6 +4099,7 @@ function AppContent() {
                     }
                     // 当前会话：全副作用（同会话 M-A ownerOnly 保留）；
                     // 过期：applyClasses 内只 persistCmsClasses 落盘
+                    classesLanded = true;
                     const wasCurrent = isCurrentSession();
                     applyClasses(owner, cls);
                     // L-G：补表成功后清除自己占的 attempt 键，不留占位
@@ -3765,6 +4115,8 @@ function AppContent() {
                     // 本源补表失败：串行下一源（deadline 内）
                   }
                 }
+                if (classesLanded) return;
+                classesLanded = true;
                 if (isCurrentSession()) {
                   if (classesAttemptRef.current === classesAttemptKey && classesAttemptGenRef.current === raceGen) {
                     classesAttemptRef.current = "";
@@ -3773,7 +4125,7 @@ function AppContent() {
                   setClassesFetchState("fail");
                 } else abandonClassesAttempt();
               } finally {
-                if (classesTimer) clearTimeout(classesTimer);
+                clearTimeout(classesTimer);
               }
             })();
           }
@@ -3784,40 +4136,91 @@ function AppContent() {
         }
       };
       await Promise.all(allCandidates.map((cand) => allAttempt(cand)));
-      if (deadlineTimer) clearTimeout(deadlineTimer);
-      if (!allWon && !cancelled && !hasFreshCache) {
-        setCategoryItems([]);
-        const finalState = allSawEmpty && !allSawFail && allUnknownCount === 0 && allEmptyCount >= allCandidates.length ? "ok" : "fail";
-        setCategoryState(finalState);
-        if (finalState === "fail") maybeCategoryNoProxyToast(reqKey, hasFreshCache);
+      clearTimeout(deadlineTimer);
+      if (!allWon && !cancelled) {
+        const confirmedEmpty = allSawEmpty && !allSawFail && allUnknownCount === 0 && allEmptyCount >= allCandidates.length;
+        if (confirmedEmpty) {
+          setCategoryItems([]);
+          evictCategoryCache(cacheKey);
+          if (categoryLastGoodRef.current?.key === selectedCategory) categoryLastGoodRef.current = null;
+          setCategoryState("ok");
+        } else if (hasRetained) {
+          setCategoryItems(retainedItems);
+          setCategoryState("ok");
+        } else {
+          setCategoryItems([]);
+          setCategoryState("fail");
+          maybeCategoryNoProxyToast(reqKey, false);
+        }
       }
-    })().finally(() => { settledReq = true; if (deadlineTimer) clearTimeout(deadlineTimer); if (!cancelled) setCategoryFetching(false); });
+    })().finally(() => {
+      settledReq = true;
+      clearTimeout(deadlineTimer);
+      // 代次守卫：迟到 finally 不清新一轮首屏 fetching 门控
+      if (!cancelled && categorySessionGenRef.current === raceGen) {
+        categoryFetchingRef.current = false;
+        setCategoryFetching(false);
+      }
+    });
     return () => {
       cancelled = true;
+      clearTimeout(deadlineTimer);
       raceCtrl?.abort();
       // 未落定就被 deps 变化取消：清键允许下一轮重发，避免守卫误杀首发
       if (!settledReq && categoryReqKeyRef.current === reqKey) categoryReqKeyRef.current = "";
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- isFreshCategoryCache 是普通函数每渲染新引用、tf 与 maybeCategoryNoProxyToast 随语言换引用，补入会每渲染/切语言重跑分类竞速并取消在途请求；触发键（tab/选中签/源池/过滤/分类表/重试/代理）已全在依赖，稳定 helper 已补入，Toast 文案取触发时刻语言快照
-  }, [tab, selectedCategory, videoSources, adultFilter, hideAdultSource, cmsClasses, cmsClassesApi, categoryRetryNonce, activeDataSourceId, classesFetchState, networkProxy.general, categoryPool, categorySource, fetchCategoryPage, persistCmsClasses, recordHealthOk, remapSelectedCategory, showToast, sortByHealth, writeCategoryCache]);
+  }, [tab, selectedCategory, videoSources, adultFilter, hideAdultSource, cmsClasses, cmsClassesApi, categoryRetryNonce, activeDataSourceId, classesFetchState, networkProxy.general, categoryPool, categorySource, fetchCategoryPage, persistCmsClasses, recordHealthOk, remapSelectedCategory, showToast, sortByHealth, writeCategoryCache, evictCategoryCache]);
   // 分类分页加载：取下一页追加（按 id 去重，避免源站翻页重复）
   const loadMoreCategory = useCallback((trigger = "触底") => {
     const src = categorySource();
-    if (!src || categoryLoadingMore || categoryLoadingMoreRef.current || categoryFetching || categoryPage >= categoryPageCount) return;
-    const nextPage = categoryPage + 1;
+    // ref 门控：首屏未完成（fetching ref）禁分页，切签同步重置后
+    // 旧页码/旧代次不得串发；不靠 state 闭包时序
+    if (!src || categoryLoadingMoreRef.current || categoryFetchingRef.current
+      || categoryPageRef.current >= categoryPageCountRef.current) return;
+    const selected = selectedCategoryRef.current;
+    const nextPage = categoryPageRef.current + 1;
+    const gen = categoryGenRef.current;
+    // 二轮 M2 分页前对齐校验：聚合游标展示页码与当前页不对齐
+    // （缓存重进回首屏、游标已推进）压 pageCount=当前页禁分页，
+    // 不跳条不重复；新聚合胜出重置后恢复
+    const aggEntry = aggregateStateRef.current;
+    if (aggEntry && aggEntry.key === `${src.api}|${selected}` && aggEntry.shownPage !== categoryPageRef.current) {
+      setCategoryPageCount(categoryPageRef.current);
+      categoryPageCountRef.current = categoryPageRef.current;
+      return;
+    }
     logFeedback(`操作 分类 ${trigger}分页加载更多触发: 第${nextPage}页`);
     const baseKey = categoryReqKeyRef.current;
     categoryLoadingMoreRef.current = true;
+    const moreToken = ++categoryLoadingMoreSeqRef.current;
+    categoryLoadingMoreGenRef.current = moreToken;
     setCategoryLoadingMore(true);
-    // 分页同样受 categoryDeadlineMs 封顶（默认 8 秒）：deadline signal 真
-    // abort 在途请求，不再用 TIMEOUT_LIST 10 秒裸等
+    // 分页独立落态 8 秒：到点 abort+清 loading+提示，不依赖 fetch
+    // 响应 abort；迟到追加以 landed/代次丢弃
     const moreCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const moreDeadlineTimer = moreCtrl ? setTimeout(() => moreCtrl.abort(), categoryDeadlineMs) : null;
+    let moreLanded = false;
+    const moreDeadlineTimer = setTimeout(() => {
+      if (moreLanded) return;
+      moreLanded = true;
+      moreCtrl?.abort();
+      if (categoryLoadingMoreGenRef.current === moreToken) {
+        categoryLoadingMoreRef.current = false;
+        setCategoryLoadingMore(false);
+      }
+      // Low5：离页/切签/换源后分页落态不误报 Toast（代次+请求键
+      // +仍在分类页三者全符才提示）
+      if (categoryGenRef.current === gen && categoryReqKeyRef.current === baseKey && tabRef.current === "category") {
+        logFeedback(`操作 分类 分页加载失败: 第${nextPage}页`);
+        showToast(t("loadFailedRetryLater"));
+      }
+    }, categoryDeadlineMs);
+    const isStaleMore = () => moreLanded || categoryGenRef.current !== gen || categoryReqKeyRef.current !== baseKey;
     // 父签聚合虚拟分页（P4）：先取各子签 buffer 轮转补页，buffer 全空
     // 才并发取未耗尽子签下一页（失败子签游标不推进，下次分页重试）；
     // 无重复无跳条，全部耗尽停。键不符（切签/换源）走普通分页。
     const agg = aggregateStateRef.current;
-    if (agg && agg.key === `${src.api}|${selectedCategory}`) {
+    if (agg && agg.key === `${src.api}|${selected}`) {
       void (async () => {
         try {
           const state = agg.state;
@@ -3833,6 +4236,9 @@ function AppContent() {
                 if (remain <= 0) return;
                 try {
                   const d = await fetchCategoryPage(src, `t:${cursor.typeId}`, cursor.nextPg, Math.min(TIMEOUT_LIST, remain), moreCtrl?.signal);
+                  if (isStaleMore()) return;
+                  // M5：分页形状错误记失败，游标不推进不串页
+                  if (isShapeBrokenList(d)) throw new Error("响应形状错误");
                   const list = sanitizeCmsList(d?.list);
                   cursor.buffer.push(...list);
                   cursor.exhausted = categoryPageCountOf(d, list, cursor.nextPg) <= cursor.nextPg;
@@ -3844,29 +4250,39 @@ function AppContent() {
             };
             await Promise.all(Array.from({ length: Math.min(AGGREGATE_CHILD_CONCURRENCY, pending.length) }, () => worker()));
           }
-          if (categoryReqKeyRef.current !== baseKey) return;
+          if (isStaleMore()) return;
           const taken = takeAggregatePage(state, AGGREGATE_PAGE_SIZE);
           if (taken.length === 0) {
-            if (!aggregateHasMore(state)) setCategoryPageCount(categoryPage);
-            else if (categoryReqKeyRef.current === baseKey) { logFeedback(`操作 分类 分页加载失败: 第${nextPage}页`); showToast(t("loadFailedRetryLater")); }
+            if (!aggregateHasMore(state)) { setCategoryPageCount(nextPage - 1); categoryPageCountRef.current = nextPage - 1; }
+            else if (tabRef.current === "category") { logFeedback(`操作 分类 分页加载失败: 第${nextPage}页`); showToast(t("loadFailedRetryLater")); }
             return;
           }
           const mapped = taken.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
+          agg.shownPage = nextPage;
           setCategoryItems((prev) => [...prev, ...mapped]);
           logFeedback(`操作 分类 父签聚合分页完成: 第${nextPage}页 ${taken.length}条`);
           setCategoryPage(nextPage);
+          categoryPageRef.current = nextPage;
           setCategoryPageCount(aggregateHasMore(state) ? nextPage + 1 : nextPage);
+          categoryPageCountRef.current = aggregateHasMore(state) ? nextPage + 1 : nextPage;
         } finally {
-          if (moreDeadlineTimer) clearTimeout(moreDeadlineTimer);
-          categoryLoadingMoreRef.current = false;
-          setCategoryLoadingMore(false);
+          clearTimeout(moreDeadlineTimer);
+          if (categoryLoadingMoreGenRef.current === moreToken) {
+            categoryLoadingMoreRef.current = false;
+            setCategoryLoadingMore(false);
+          }
         }
       })();
       return;
     }
-    fetchCategoryPage(src, selectedCategory, nextPage, Math.min(TIMEOUT_LIST, categoryDeadlineMs), moreCtrl?.signal)
+    fetchCategoryPage(src, selected, nextPage, Math.min(TIMEOUT_LIST, categoryDeadlineMs), moreCtrl?.signal)
       .then((d) => {
-        if (categoryReqKeyRef.current !== baseKey) return;
+        if (isStaleMore()) return;
+        // M5：分页形状错误记失败不推进页码（不冒充空页收尾）
+        if (isShapeBrokenList(d)) {
+          if (tabRef.current === "category") { logFeedback(`操作 分类 分页加载失败: 第${nextPage}页`); showToast(t("loadFailedRetryLater")); }
+          return;
+        }
         const list = sanitizeCmsList(d?.list);
         const mapped = list.map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
         setCategoryItems((prev) => {
@@ -3875,18 +4291,22 @@ function AppContent() {
         });
         logFeedback(`操作 分类 分页加载完成: 第${nextPage}页 ${list.length}条`);
         setCategoryPage(nextPage);
+        categoryPageRef.current = nextPage;
         setCategoryPageCount(categoryPageCountOf(d, list, nextPage));
+        categoryPageCountRef.current = categoryPageCountOf(d, list, nextPage);
       })
       .catch(() => {
-        // 已切签/换源的迟到失败不弹提示，避免误报当前页
-        if (categoryReqKeyRef.current === baseKey) { logFeedback(`操作 分类 分页加载失败: 第${nextPage}页`); showToast(t("loadFailedRetryLater")); }
+        // 已切签/换源/离页/独立落态的迟到失败不弹提示（Low5）
+        if (!isStaleMore() && tabRef.current === "category") { logFeedback(`操作 分类 分页加载失败: 第${nextPage}页`); showToast(t("loadFailedRetryLater")); }
       })
       .finally(() => {
-        if (moreDeadlineTimer) clearTimeout(moreDeadlineTimer);
-        categoryLoadingMoreRef.current = false;
-        setCategoryLoadingMore(false);
+        clearTimeout(moreDeadlineTimer);
+        if (categoryLoadingMoreGenRef.current === moreToken) {
+          categoryLoadingMoreRef.current = false;
+          setCategoryLoadingMore(false);
+        }
       });
-  }, [categorySource, categoryLoadingMore, categoryFetching, categoryPage, categoryPageCount, fetchCategoryPage, selectedCategory, showToast, t]);
+  }, [categorySource, fetchCategoryPage, showToast, t]);
 
   // ---- 搜索（批次 2） ----
   const [showSearch, setShowSearch] = useState(false);
@@ -4231,12 +4651,22 @@ function AppContent() {
     const preloaded = preloadedSearchRef.current;
     if (preloaded && preloaded.query.trim() === q && Date.now() - preloaded.at <= 30000 && preloaded.poolKey === poolKey) {
       preloadedSearchRef.current = null;
-      const uncheckedCount = preloaded.unchecked || 0;
+      // 证据三值随预载：续查集=可重试未知（含 settled 瞬时失败/
+      // gateSkipped/熔断），排除成功空/不支持/确定性；全可重试
+      // 失败落 partial 不落不可用死胡同
+      const evidenceMap = new Map<string, SourceEvidence>(Object.entries(preloaded.evidence || {}));
+      const continueSources = preloaded.evidence
+        ? pool.filter((x) => evidenceMap.get(x.api) === "retryable")
+        : (preloaded.uncheckedSources || []);
+      const uncheckedCount = continueSources.length;
       const allFailed = uncheckedCount === 0 && preloaded.settled.length > 0 &&
         preloaded.settled.every((r) => r.status === "rejected");
       searchSettledRef.current = preloaded.settled;
+      searchEvidenceRef.current = evidenceMap;
+      searchSettledIndexRef.current = new Map((preloaded.settledApis || []).map((api, i) => [api, i]));
+      setSearchCheckedOk([...evidenceMap.values()].some((e) => e === "success"));
       setSearchProgress({ done: pool.length, total: pool.length, skippedCircuit: 0 });
-      searchUncheckedRef.current = preloaded.uncheckedSources || [];
+      searchUncheckedRef.current = continueSources;
       if (uncheckedCount > 0) setSearchPartial(true);
       else if (allFailed) {
         setSearchAllFailed(true);
@@ -4253,7 +4683,7 @@ function AppContent() {
       return;
     }
     if (preloaded && preloaded.query.trim() === q) preloadedSearchRef.current = null;
-    // 继续查找只查跳过/未查源；无存量时不重查全池（防豆瓣回落整池重跑）
+    // 继续查找只查续查集（可重试未知源）；无存量时不重查全池
     const basePool = continueOnly ? searchUncheckedRef.current : pool;
     if (continueOnly && basePool.length === 0) {
       setSearchPartial(false);
@@ -4288,7 +4718,21 @@ function AppContent() {
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     searchCtrlRef.current = ctrl;
     const settled: PromiseSettledResult<any[]>[] = continueOnly ? [...searchSettledRef.current] : [];
-    const publish = () => { searchSettledRef.current = settled; publishSearchSettled(settled, q, seq); };
+    // 证据三值：续查沿用旧轮证据，新轮重置；settled 按 api 索引，
+    // 续查新结果替换旧 rejected，不残留进下一轮判定
+    const evidenceMap = continueOnly ? new Map(searchEvidenceRef.current) : new Map<string, SourceEvidence>();
+    const settledIndex = continueOnly ? new Map(searchSettledIndexRef.current) : new Map<string, number>();
+    const putSettled = (api: string, r: (typeof settled)[number]) => {
+      const i = settledIndex.get(api);
+      if (i !== undefined && i < settled.length) settled[i] = r;
+      else { settledIndex.set(api, settled.length); settled.push(r); }
+    };
+    const publish = () => {
+      searchSettledRef.current = settled;
+      searchEvidenceRef.current = evidenceMap;
+      searchSettledIndexRef.current = settledIndex;
+      publishSearchSettled(settled, q, seq);
+    };
     const checkedApis = new Set<string>();
     const startedAtByApi = new Map<string, number>();
     const pendingFails: string[] = [];
@@ -4313,9 +4757,17 @@ function AppContent() {
       }
       slowRecords.forEach((ms, api) => recordHealthSlow(api, ms));
       if (seq !== searchSeqRef.current) return;
-      const unchecked = ordered.filter((x) => !checkedApis.has(x.api));
-      searchUncheckedRef.current = [...unchecked, ...skippedCircuit];
-      const partial = unchecked.length > 0 || skippedCircuit.length > 0;
+      // 证据补全：deadline 在途/gate 未启动=可重试未知，熔断跳过
+      // =可重试未知，不支持跳过=确定性；续查集只含可重试未知，
+      // 排除成功空/不支持/确定性。全源可重试失败落 partial。
+      ordered.forEach((x) => { if (!checkedApis.has(x.api)) evidenceMap.set(x.api, "retryable"); });
+      skippedCircuit.forEach((x) => evidenceMap.set(x.api, "retryable"));
+      skippedUnsupported.forEach((x) => evidenceMap.set(x.api, "deterministic"));
+      const continueSources = pool.filter((x) => evidenceMap.get(x.api) === "retryable" || !evidenceMap.has(x.api));
+      searchUncheckedRef.current = continueSources;
+      searchEvidenceRef.current = evidenceMap;
+      searchSettledIndexRef.current = settledIndex;
+      const partial = continueSources.length > 0;
       // 全源被跳过（ordered=0，如全不支持搜索）：一源未查不得冒充
       // 「没有找到」，落源不可用态+重新搜索（审查 M1）；continue 轮
       // settled 含旧轮时，有旧成功结果不算全失败
@@ -4368,6 +4820,14 @@ function AppContent() {
       const worker = async () => {
         while (cursor < ordered.length) {
           if (landed || seq !== searchSeqRef.current) return;
+          // M3 排队计入门控：全局槽满/已有等待者时不启动（排队
+          // 吃墙钟地板），等槽释放后按剩余窗口重新过启动门；
+          // effective 跌破下限仍未启动的源留 unchecked 未知
+          const slots = fetchSlotState();
+          if (slots.active >= slots.limit || slots.waiters > 0) {
+            await new Promise<void>((resolve) => { setTimeout(resolve, 50); });
+            continue;
+          }
           const remain = deadline - Date.now();
           const effective = Math.min(SEARCH_PER_SOURCE_MS, remain);
           if (effective < minEffectiveMs) return;
@@ -4385,14 +4845,24 @@ function AppContent() {
             if (landed || seq !== searchSeqRef.current) return; // 迟到丢弃，不回写不改进度
             if (String(d?.msg || "").includes("不支持搜索")) {
               recordHealthFail(src.api, true);
-              settled.push({ status: "fulfilled", value: [] });
+              evidenceMap.set(src.api, "deterministic");
+              putSettled(src.api, { status: "fulfilled", value: [] });
+              setSearchCheckedOk(true);
+            } else if (isShapeBrokenList(d) || d?.__lunaShapeError) {
+              // M5：形状错误记 deterministic（不进续查、不冒充
+              // 成功空/没找到、不计成功应答）；健康失败账随
+              // pendingFails 在有他源成功时落（全形状不批量熔断）
+              pendingFails.push(src.api);
+              evidenceMap.set(src.api, "deterministic");
+              putSettled(src.api, { status: "rejected", reason: new Error("响应形状错误") });
             } else {
               recordHealthOk(src.api, Math.max(0, Date.now() - t0 - queueWaitMs));
               roundOk += 1;
+              evidenceMap.set(src.api, "success");
               const items = sanitizeCmsList(d?.list).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
-              settled.push({ status: "fulfilled", value: items });
+              putSettled(src.api, { status: "fulfilled", value: items });
+              setSearchCheckedOk(true);
             }
-            setSearchCheckedOk(true);
             checkedApis.add(src.api);
           } catch (e: any) {
             if (landed || seq !== searchSeqRef.current) return; // 迟到/作废丢弃
@@ -4402,8 +4872,11 @@ function AppContent() {
             const timedOut = e?.__lunaTimeoutMs !== undefined || e?.name === "AbortError";
             if (timedOut) slowRecords.set(src.api, Math.max(slowRecords.get(src.api) || 0, Math.max(0, Date.now() - t0 - queueWaitMs)));
             if (!isProxyNetworkError(e)) pendingFails.push(src.api);
+            // settled 可重试失败（DNS/超时/503）进续查集，确定性
+            // 失败（404/形状）不进；旧 rejected 由 putSettled 替换
+            evidenceMap.set(src.api, isRetryableFetchError(e) ? "retryable" : "deterministic");
             checkedApis.add(src.api);
-            settled.push({ status: "rejected", reason: e });
+            putSettled(src.api, { status: "rejected", reason: e });
           }
           if (!landed && seq === searchSeqRef.current) {
             setSearchProgress((pr) => ({ ...pr, done: pr.done + 1 }));
@@ -4857,7 +5330,7 @@ function AppContent() {
         t={t}
         categoryList={categoryList}
         selectedCategory={selectedCategory}
-        setSelectedCategory={setSelectedCategory}
+        setSelectedCategory={selectCategory}
         items={categoryItems}
         state={categoryState}
         classesLoading={classesFetchState === "loading" && !(cmsClasses.length > 0 && cmsClassesApi === categorySource()?.api)}

@@ -268,21 +268,22 @@ describe("方案A：提交去重", () => {
     u.getByText("去重片");
   });
 
-  it("B6 全失败落失败态，提交同词重试开新轮", async () => {
+  it("B6 全可重试失败落partial，继续查找开新轮只查续查集", async () => {
     await seed([src(1, { isDefault: true }), src(2)]);
     rule = (u) => (u.includes("wd=") ? res({}, 500) : defaultRule(u));
     const u = await render(<App />);
     const input = await openPanel(u);
     await fireEvent.changeText(input, "失败片");
-    await waitFor(() => u.getByText("视频源暂时不可用"), { timeout: 4000 });
-    u.getByText("重新搜索");
+    await waitFor(() => u.getByText(/部分源未查完/), { timeout: 4000 });
+    u.getByText("继续查找");
+    expect(u.queryByText("视频源暂时不可用")).toBeNull(); // 不落死胡同
     expect(u.queryByText("没有找到匹配结果")).toBeNull();
     expect(wdCountFrom(1)).toBe(1);
     expect(wdCountFrom(2)).toBe(1);
-    await fireEvent(input, "submitEditing"); // 全失败提交=重试（D3）
+    await fireEvent.press(u.getByText("继续查找")); // 续查集=两可重试失败源
     await waitFor(() => expect(wdCountFrom(1)).toBe(2), { timeout: 4000 });
     await waitFor(() => expect(wdCountFrom(2)).toBe(2), { timeout: 4000 });
-    await waitFor(() => u.getByText("视频源暂时不可用"), { timeout: 4000 });
+    await waitFor(() => u.getByText(/部分源未查完/), { timeout: 4000 });
   });
 
   it("B7 继续查找只查 unchecked+熔断源，已查源不重查", async () => {

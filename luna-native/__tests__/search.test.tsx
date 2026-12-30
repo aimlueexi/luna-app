@@ -110,14 +110,15 @@ describe("搜索页（批次 2）", () => {
     await waitFor(() => expect(queryByText("搜索历史")).toBeNull());
   });
 
-  it("全部源失败显「视频源暂时不可用」+ 重新搜索", async () => {
+  it("全部源可重试失败显partial+继续查找，不落不可用死胡同", async () => {
     searchMode = "fail";
-    const { getByLabelText, getByText } = await render(<App />);
+    const { getByLabelText, getByText, queryByText } = await render(<App />);
     await fireEvent.press(getByLabelText("搜索"));
     const input = getByLabelText("搜索片名、演员或热播剧...");
     await fireEvent.changeText(input, "片");
-    await waitFor(() => getByText("视频源暂时不可用"), { timeout: 4000 });
-    getByText("重新搜索");
+    await waitFor(() => getByText(/部分源未查完/), { timeout: 4000 });
+    getByText("继续查找");
+    expect(queryByText("视频源暂时不可用")).toBeNull();
   });
 
   it("无结果显「没有找到匹配结果」+ 换个关键词", async () => {

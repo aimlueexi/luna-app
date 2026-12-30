@@ -348,8 +348,8 @@ describe("Low2 英文区头/副行单空格与单复数", () => {
   });
 });
 
-describe("Low3 仅本地+源站全失败须提示+重试", () => {
-  it("本地上屏+不可用提示+重新搜索；重试成功源站上屏提示消失", async () => {
+describe("Low3 仅本地+源站全可重试失败须partial提示+续查", () => {
+  it("本地上屏+partial提示+继续查找；续查成功源站上屏提示消失", async () => {
     await seed({ history: [histLocal("local-1", "长征本地片")] });
     let fail = true;
     rule = (u) => {
@@ -362,13 +362,15 @@ describe("Low3 仅本地+源站全失败须提示+重试", () => {
     await waitFor(() => u.getByText("1 个结果"), { timeout: 6000 });
     u.getByText("长征本地片");
     u.getByText("本地 · 2016");
-    // 持久提示+重试入口（修前只有 Toast，页内无提示无按钮）
-    expect(u.queryByText(/视频源暂时不可用/)).not.toBeNull();
-    expect(u.queryByText("重新搜索")).not.toBeNull();
+    // 持久 partial 提示+续查入口（全可重试失败不落不可用死胡同）
+    expect(u.queryByText(/部分源未查完/)).not.toBeNull();
+    expect(u.queryByText("继续查找")).not.toBeNull();
+    expect(u.queryByText(/视频源暂时不可用/)).toBeNull();
     fail = false;
-    await fireEvent.press(u.getByText("重新搜索"));
+    await fireEvent.press(u.getByText("继续查找"));
     await waitFor(() => u.getByText("长征大会师"), { timeout: 6000 });
     await waitFor(() => u.getByText("2 个结果 · 1 个源"), { timeout: 6000 });
+    expect(u.queryByText(/部分源未查完/)).toBeNull();
     expect(u.queryByText(/视频源暂时不可用/)).toBeNull();
     u.getByText("长征本地片");
   });

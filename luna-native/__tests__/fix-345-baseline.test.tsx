@@ -144,7 +144,7 @@ describe("问题3：播放时触摸不被视频面/缓冲层吞掉", () => {
 });
 
 describe("问题4：豆瓣点按并发/loading/放宽匹配/回落复用", () => {
-  it("4.1 并发上限 4 + loading 指示 + 先到先得不等慢源", async () => {
+  it("4.1 并发上限 6 + loading 指示 + 先到先得不等慢源", async () => {
     await setSources([0, 1, 2, 3, 4, 5, 6, 7].map((i) => src(i)));
     const pending: Array<ReturnType<typeof deferred>> = [];
     let wdStarted = 0;
@@ -157,9 +157,10 @@ describe("问题4：豆瓣点按并发/loading/放宽匹配/回落复用", () =>
     const u = await render(<App />);
     await waitFor(() => u.getByText("豆瓣热片一"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("豆瓣热片一"));
-    // 并发 4：8 源时立刻发出 4 个（跑满 4 锁下限、不超 4 防压代理），且有 loading 指示
-    await waitFor(() => expect(wdStarted).toBe(4), { timeout: 3000 });
-    expect(wdStarted).toBeLessThanOrEqual(4);
+    // 并发 6（2026-12-30 DNS 容错）：8 源时立刻发出 6 个
+    // （跑满 6 锁下限、不超 6），且有 loading 指示
+    await waitFor(() => expect(wdStarted).toBe(6), { timeout: 3000 });
+    expect(wdStarted).toBeLessThanOrEqual(6);
     u.getByTestId("douban-open-loading");
     // 第 2 个源先命中即直达详情，其余源永不返回也不阻塞
     await act(async () => { pending[1].resolve(jsonRes({ list: [vod(777, "豆瓣热片一")] })); });
@@ -186,7 +187,7 @@ describe("问题4：豆瓣点按并发/loading/放宽匹配/回落复用", () =>
     expect(u.queryByText("两京十五日外传")).toBeNull();
   });
 
-  it("4.3 单源超时 8 秒 abort + 回落复用结果、超时源不重查", async () => {
+  it("4.3 挂死源list地板abort+整轮重试耗尽回落复用结果、落搜索后不重查", async () => {
     await setSources([src(0), src(1)]);
     const wdCount: Record<string, number> = {};
     fetchRule = (u, init) => {
@@ -210,13 +211,16 @@ describe("问题4：豆瓣点按并发/loading/放宽匹配/回落复用", () =>
     await waitFor(() => u.getByText("豆瓣热片一"), { timeout: 6000 });
     const t0 = Date.now();
     await fireEvent.press(u.getByLabelText("豆瓣热片一"));
-    // 8 秒超时后回落搜索页（超时分级基线变更）
-    await waitFor(() => u.getByDisplayValue("豆瓣热片一"), { timeout: 12000 });
-    expect(Date.now() - t0).toBeLessThan(12000);
-    // 回落复用已查结果：相关片直接展示，且每源 wd 只请求一次
+    // 挂死源 list 地板 3.5 秒 abort=可重试未知，部分成功也整轮
+    // 重试：轮启动 0/5.5/11 秒，第 3 轮 14.5 秒耗尽（下一轮越
+    // 20 秒总封顶）回落搜索页；真实时钟等待上限放宽
+    await waitFor(() => u.getByDisplayValue("豆瓣热片一"), { timeout: 20000 });
+    expect(Date.now() - t0).toBeLessThan(20000);
+    // 回落复用已查结果：相关片直接展示，落搜索后不再重查
+    // （每源恰重试轮数 3 次，预载复用零增发）
     await waitFor(() => u.getByText("相关片"), { timeout: 3000 });
-    expect(wdCount["cms-0"]).toBe(1);
-    expect(wdCount["cms-1"]).toBe(1);
+    expect(wdCount["cms-0"]).toBe(3);
+    expect(wdCount["cms-1"]).toBe(3);
     expect(u.queryByTestId("douban-open-loading")).toBeNull();
   });
 

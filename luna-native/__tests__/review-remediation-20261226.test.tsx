@@ -12,10 +12,9 @@
 //   有效期）的 ok 结果不作数——选源跳过、全陈旧返回 null、
 //   Player 门控无新鲜候选时维持原阈值切（不被陈旧慢候选延期）；
 //   新鲜探活照常作数（防修复把探活全忽略）。
-// M2 迟到窗口启动门：4 秒无包含进仅精确迟到窗口至 8 秒时，
-//   worker 启动门 deadline 须同步延长至 8 秒，排队任务在窗口内
-//   被释放的 worker 拉起能启动（remain 按 8 秒计、≥保底），
-//   迟到精确直达详情；不得按旧 4 秒 deadline 全 gateSkipped。
+// M2 启动门（2026-12-30 supersede）：轮窗口 6 秒、list 地板
+//   3500，迟到窗口内 remain<地板排队任务 gateSkipped 进可重试
+//   未知，整轮重试真查后精确直达详情，不永久丢弃。
 // L2 作废清理迟到定时器：迟到窗口内作废（切 tab）须 clearTimeout
 //   迟到窗口定时器句柄，不得存活到自然触发再 spawn/落态；
 //   行为面作废后不落搜索不进详情（代次守卫防回退）。
@@ -424,16 +423,16 @@ describe("M3 陈旧探活 probedAt 超龄不作数", () => {
 });
 
 // ================= M2 迟到窗口启动门 =================
-describe("M2 迟到窗口启动门 deadline 延长至 8 秒排队任务能启动", () => {
-  it("M2a 首波挂死至迟到窗口，释放一 worker 后排队源5启动并迟到精确直达详情", async () => {
-    await seed([src(1), src(2), src(3), src(4), src(5)], {
-      "luna-source-health": fastHealth([1, 2, 3, 4, 5]),
+describe("M2 启动门 gateSkipped 进重试轮（轮窗6秒/地板3500）", () => {
+  it("M2a 首波挂死至迟到窗口释放worker排队源gateSkipped，重试轮启动精确直达详情", async () => {
+    await seed([1, 2, 3, 4, 5, 6, 7, 8].map((n) => src(n)), {
+      "luna-source-health": fastHealth([1, 2, 3, 4, 5, 6, 7, 8]),
     });
     rule = (u) => {
       if (u.includes("search_subjects")) return subjects(ORIG);
       if (u.includes("wd=")) {
-        // 源5为排队任务（并发4首波=源1-4剥后），启动即回精确
-        if (wdSourceOf(u) === 5) return res({ list: [vod(ORIG)] });
+        // 源7为排队任务（并发6首波=源1-6剥后），启动即回精确
+        if (wdSourceOf(u) === 7) return res({ list: [vod(ORIG)] });
         return gate(u); // 首波挂死保持在途，无包含进迟到窗口
       }
       return cmsBase(false)(u);
@@ -442,20 +441,33 @@ describe("M2 迟到窗口启动门 deadline 延长至 8 秒排队任务能启动
     useFake();
     await actFire(() => fireEvent.press(u.getByLabelText(ORIG)));
     await act(async () => {});
-    // 前置：首波恰源1-4剥后在途，源5排队未启动
-    expect(wdList().sort()).toEqual([`1:${STRIP}`, `2:${STRIP}`, `3:${STRIP}`, `4:${STRIP}`].sort());
-    await advance(4000); // 无包含进仅精确迟到窗口（至 8 秒）
+    // 前置：首波恰源1-6剥后在途，源7/8+原名排队未启动
+    expect(wdList().sort()).toEqual([1, 2, 3, 4, 5, 6].map((n) => `${n}:${STRIP}`).sort());
+    await advance(4000); // 无包含进仅精确迟到窗口（轮窗至 6 秒）
     await act(async () => {});
     expect(u.queryByDisplayValue(ORIG)).toBeNull(); // 未落搜索，窗口成立
-    await advance(500); // t=4.5s，旧 deadline 已过、8 秒窗口内
+    await advance(500); // t=4.5s remain1500<地板3500
     const g1 = gateFor(1, STRIP);
     expect(g1).toBeTruthy();
     await act(async () => { resolveGate(g1!, res({ list: [related(STRIP)] })); });
     await act(async () => {});
-    // 释放的 worker 拉起排队任务：启动门按延长后 deadline 计
-    // remain=3.5s≥保底，源5须真正发出请求
-    expect(wdList()).toContain(`5:${STRIP}`);
-    // 迟到精确直达详情，不等 8 秒落搜索
+    // 释放的 worker 拉排队任务被启动门跳过：本轮源7零请求，
+    // gateSkipped=可重试未知，不下完整结论
+    expect(wdList()).not.toContain(`7:${STRIP}`);
+    expect(u.queryByText("立即播放")).toBeNull();
+    // 放行其余首波后整轮重试，源7在重试轮被真正发出
+    await act(async () => {
+      gates.filter((g) => !g.done).forEach((g) => resolveGate(g, res({ list: [related(STRIP)] })));
+    });
+    await act(async () => {});
+    expect(u.queryByDisplayValue(ORIG)).toBeNull(); // 等重试间隔
+    await advance(2000); // 重试轮首波重查
+    const g1b = gateFor(1, STRIP);
+    expect(g1b).toBeTruthy();
+    await act(async () => { resolveGate(g1b!, res({ list: [related(STRIP)] })); });
+    await act(async () => {});
+    expect(wdList()).toContain(`7:${STRIP}`);
+    // 重试轮精确直达详情，不落搜索
     expect(u.queryByText("立即播放")).toBeTruthy();
     expect(u.queryByDisplayValue(ORIG)).toBeNull();
   });
@@ -480,10 +492,10 @@ describe("L2 作废清理迟到定时器", () => {
     await act(async () => {});
     await advance(3999);
     const mark = createdTimers.length;
-    await advance(1); // t=4s 进迟到窗口，迟到定时器（4000ms）在此创建
+    await advance(1); // t=4s 进迟到窗口，迟到定时器（轮窗剩余2000ms）在此创建
     await act(async () => {});
     expect(u.queryByDisplayValue(ORIG)).toBeNull(); // 窗口成立未落搜索
-    const lateHandles = createdTimers.slice(mark).filter((r) => r.delay === 4000).map((r) => r.handle);
+    const lateHandles = createdTimers.slice(mark).filter((r) => r.delay === 2000).map((r) => r.handle);
     expect(lateHandles.length).toBeGreaterThan(0); // 迟到定时器已创建（前置成立）
     await actFire(() => fireEvent.press(u.getByLabelText("分类"))); // 作废本轮
     await act(async () => {});

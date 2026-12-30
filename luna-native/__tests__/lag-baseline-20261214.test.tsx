@@ -237,7 +237,9 @@ describe("卡顿批：健康降权/封顶abort/部分状态", () => {
     const u = await render(<App />);
     await waitFor(() => u.getByText("豆瓣封顶片"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("豆瓣封顶片"));
-    await waitFor(() => u.getByDisplayValue("豆瓣封顶片"), { timeout: 5000 });
+    // 小封顶注入等比缩小轮窗/地板，但重试间隔 2 秒与总封顶 20 秒
+    // 不缩放：挂死可重试未知整轮重试 4 轮耗尽才落搜索
+    await waitFor(() => u.getByDisplayValue("豆瓣封顶片"), { timeout: 15000 });
     expect(u.queryByTestId("douban-open-loading")).toBeNull();
     expect(aborted.some((x) => x.includes("wd="))).toBe(true);
   });

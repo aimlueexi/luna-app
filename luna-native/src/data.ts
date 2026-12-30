@@ -31,6 +31,24 @@ function logNetworkFailure(url: string, err: any): void {
   logFeedback(`网络 fetch 失败 ${host} ${url} ${err?.message ?? err ?? ""}`.trim());
 }
 
+// DNS 解析失败判定（终审 Low 合并唯一实现）：isRetryableFetchError
+// 与 App.tsx isProxyNetworkError 共用，防两处正则口径漂移。真机
+// UnknownHost 长消息形态 TypeError('fetch failed: java.net.UnknownHost
+// Exception: Unable to resolve host "x"') 须命中；收紧防形状误判
+// （审查 L1）：dns 与 failed/failure/error 间须有分隔符（reading
+// 'dnsError' 驼峰标识符不命中），且 reading '...' 读属性形状消息
+// 整体排除（reading 'unknownHost'/'host' 不误判）。
+export function isDnsFailureMessage(msg: string): boolean {
+  return !/\breading\s+'[^']*'/i.test(msg)
+    && /\bunknownhost(?:exception)?\b|\bunable to resolve host\b|\bdns resolution failed\b|\bdns(?:[\s_-]+(?:resolution|lookup|resolve))?[\s_-]+(?:failed|failure|error)\b|\benotfound\b|\beai_again\b|\bgetaddrinfo\b|\bno address associated with hostname\b/i.test(msg);
+}
+// CMS 响应形状错误（整改 M5+二轮 M1，终审 Low 合并唯一实现）：
+// list 非数组（含顶层 null/字符串/数组等非对象）不是成功空，
+// 搜索/豆瓣记 deterministic、分类不 confirmed 空不清缓存、聚合
+// 不推进游标、分页不冒充空页。App.tsx 与本文件共用。
+export function isShapeBrokenList(d: unknown): boolean {
+  return !(d && typeof d === "object" && Array.isArray((d as { list?: unknown }).list));
+}
 // 退步4 豆瓣自动重试分类：仅超时/网络抖动/408/429/5xx 可重试；
 // 4xx 真故障、解析/形状错误、外部 abort 不重试直接落失败。
 // C1 防环：存量自引用聚合（聚合体本身也在 legs 里）不得无限递归
@@ -67,15 +85,10 @@ export function isRetryableFetchError(err: any): boolean {
       const st = Number(http[1]);
       return st === 408 || st === 429 || (st >= 500 && st <= 599) ? "T" : "D";
     }
-    // DNS 解析失败为瞬时抖动可重试（2026-12-29 真机 UnknownHost
-    // 长消息形态 TypeError('fetch failed: java.net.UnknownHost
-    // Exception: Unable to resolve host "x"')）；须在下方 TypeError
-    // 精确消息判定之前。收紧防形状误判（审查 L1）：dns 与
-    // failed/failure/error 间须有分隔符（reading 'dnsError' 驼峰
-    // 标识符不命中），且 reading '...' 读属性形状消息整体排除
-    // （reading 'unknownHost'/'host' 不误判）；App.tsx
-    // isProxyNetworkError 同口径（审查 M2）
-    if (!/\breading\s+'[^']*'/i.test(msg) && /\bunknownhost(?:exception)?\b|\bunable to resolve host\b|\bdns resolution failed\b|\bdns(?:[\s_-]+(?:resolution|lookup|resolve))?[\s_-]+(?:failed|failure|error)\b|\benotfound\b|\beai_again\b|\bgetaddrinfo\b|\bno address associated with hostname\b/i.test(msg)) return "T";
+    // DNS 解析失败为瞬时抖动可重试；须在下方 TypeError 精确消息
+    // 判定之前。判定口径见 isDnsFailureMessage（与 App.tsx
+    // isProxyNetworkError 共用，审查 M2）
+    if (isDnsFailureMessage(msg)) return "T";
     // S4 TypeError 细分：仅已知网络型消息可重试（RN/Hermes
     // "Network request failed"、浏览器 "Failed to fetch"/"Load
     // failed"、Node undici "fetch failed"、Firefox
@@ -416,6 +429,12 @@ const FETCH_AGING_MS = 2000;
 // QueueTimeoutError 让调用方落失败态，槽位不被僵尸等待者占用。
 // 排队上限与网络超时独立（排队不计网络预算，见 F4）。
 const FETCH_QUEUE_TIMEOUT_MS = 10000;
+// 槽位快照（整改 M3）：启动门据此判预计排队——槽满/有等待者时
+// 不启动注定被排队吃掉墙钟地板的请求，等槽释放后重新过门，
+// 窗口耗尽仍未启动记可重试未知（gateSkipped/unchecked）。
+export function fetchSlotState(): { active: number; waiters: number; limit: number } {
+  return { active: fetchActive, waiters: fetchWaiters.length, limit: FETCH_CONCURRENCY_LIMIT };
+}
 async function acquireFetchSlot(signal: any, priority: FetchPriority = "interactive"): Promise<number> {
   if (signal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
   // 无等待者时直接占槽；有等待者时交互请求也不插队占空槽（防后台饿死反转），
@@ -883,24 +902,43 @@ export async function searchCmsByTitle(api: string, title: string, timeoutMs: nu
   // 请求）；假阴性/缺字段回落不受限，任一源都补。msg 已明确不支持
   // 搜索（整改轮1 M3）不回落 videolist 再问一遍同一结论，只发 1 请求
   const unsupportedSearch = String(d?.msg || "").includes("不支持搜索");
+  // 形状错误（整改 M5）：list 非数组不是成功空。回落 videolist
+  // 能救出真结果才算成功；回落仍空/失败时带 __lunaShapeError
+  // 标记返回，上层记 deterministic 证据，不冒充成功空/没找到。
+  const shapeBroken = !unsupportedSearch && isShapeBrokenList(d);
+  // 二轮 M1：形状错误所有出口统一打标记（含顶层 null/字符串/数组
+  // 非对象与无回落资格/预算耗尽/回落失败），上层一律记
+  // deterministic，不洗成成功空；回落救出真结果才不带标记
+  const markShape = (x: unknown): unknown => {
+    // 本腿或回落腿任一形状错误（list 非数组/顶层非对象）都打
+    // 标记；明确不支持搜索（msg）不算形状错误、原样返回
+    const obj = x && typeof x === "object" && !Array.isArray(x)
+      ? x as { list?: unknown; msg?: unknown } : null;
+    const broken = shapeBroken || isShapeBrokenList(x);
+    if (!broken || String(obj?.msg || "").includes("不支持搜索")) return x;
+    return obj ? { ...obj, __lunaShapeError: true } : { list: [], __lunaShapeError: true };
+  };
   const needsFallback = !unsupportedSearch && ((list.length === 0 && allowFallback) || (list.length > 0 && ((relevant.length === 0 && !wdIgnored) || missingFields)));
-  if (!needsFallback) return d;
+  if (!needsFallback) return markShape(d);
   // 回落预算不被排队吃（复审 M6）：墙钟扣除 list 段排队等待，
   // 只按实际网络耗时扣预算；reserveMs 为后续详情段预留（H1）
   const reserveMs = typeof opts?.reserveMs === "number" && opts.reserveMs > 0 ? opts.reserveMs : 0;
   const remain = timeoutMs - reserveMs - Math.max(0, Date.now() - t0 - queueWaitMs);
-  if (remain <= 0) return d;
+  if (remain <= 0) return markShape(d);
   let d2: any;
   try {
     d2 = await fetchJsonViaProxy(`${base}?ac=videolist&wd=${wd}`, "", "", remain, signal, priority, (ms) => onSlotAcquired?.(ms), fetchOpts);
   } catch (e) {
     if (signal?.aborted) throw e;
-    return d; // 回落失败保留 list 结果，不把已有结果变失败
+    return markShape(d); // 回落失败保留 list 结果（形状错误带标记），不把已有结果变失败
   }
   const list2 = sanitizeCmsList(d2?.list);
   if (list2.length === 0) {
-    // videolist 也无结果时保留 list 响应（含不支持搜索 msg 供健康记账）
-    return String(d?.msg || "").includes("不支持搜索") ? d : (list.length > 0 ? d : d2);
+    // videolist 也无结果时保留 list 响应（含不支持搜索 msg 供健康记账）；
+    // list 腿形状错误且回落未救出结果：标记形状错误供上层记
+    // deterministic（回落空不能把形状错误洗成成功空）
+    const out = String(d?.msg || "").includes("不支持搜索") ? d : (list.length > 0 ? d : d2);
+    return markShape(out);
   }
   if (list.length === 0 || relevant.length === 0) return d2;
   // 合并补字段：videolist 条目按 vod_id 优先、片名次之匹配 list 条目，

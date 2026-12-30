@@ -68,7 +68,7 @@ describe("异常场景：fetch 直接抛错", () => {
     await waitFor(() => getByText("加载失败，点击重试"), { timeout: 6000 });
   });
 
-  it("1.3 搜索取数抛错：所有源失败显示“视频源暂时不可用”+重新搜索，不卡死", async () => {
+  it("1.3 搜索取数抛错：全源可重试失败落partial+继续查找，不卡死", async () => {
     fetchRule = (u) => {
       if (u.includes("wd=")) throw new TypeError("Network request failed");
       return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
@@ -77,8 +77,9 @@ describe("异常场景：fetch 直接抛错", () => {
     await fireEvent.press(getByLabelText("搜索"));
     const input = getByLabelText("搜索片名、演员或热播剧...");
     await fireEvent.changeText(input, "任意");
-    await waitFor(() => getByText("视频源暂时不可用"), { timeout: 8000 });
-    getByText("重新搜索");
+    await waitFor(() => getByText(/部分源未查完/), { timeout: 8000 });
+    getByText("继续查找");
+    expect(queryByText("视频源暂时不可用")).toBeNull(); // 不落死胡同
     expect(queryByText("没有找到匹配结果")).toBeNull();
   });
 

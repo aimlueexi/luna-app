@@ -331,7 +331,9 @@ describe("B方案：豆瓣封顶/五态互斥/0结果三区分", () => {
     const u = await render(<App />);
     await waitFor(() => u.getByText("豆瓣熔断片"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("豆瓣熔断片"));
-    await waitFor(() => u.getByDisplayValue("豆瓣熔断片"), { timeout: 5000 });
+    // 小封顶注入等比缩小轮窗/地板，重试间隔 2 秒不缩放：
+    // 挂死可重试未知整轮重试耗尽才落搜索
+    await waitFor(() => u.getByDisplayValue("豆瓣熔断片"), { timeout: 15000 });
     expect(u.queryByTestId("douban-open-loading")).toBeNull();
     expect(aborted.some((x) => x.includes("wd="))).toBe(true);
   });

@@ -239,7 +239,7 @@ describe("②状态互斥：加载/空/失败/无源不同显", () => {
     expect(u.getByText("换个关键词")).toBeTruthy();
   });
 
-  it("B4 搜索全源失败：给重新搜索，不推去配置", async () => {
+  it("B4 搜索全源可重试失败：落partial给继续查找，不推去配置", async () => {
     fetchRule = (u) => {
       if (u.includes("wd=")) throw new TypeError("Network request failed");
       if (u.includes("ac=list") || u.includes("ac=videolist")) return jsonRes({ list: [vod(901, "首页片")], class: [] });
@@ -249,7 +249,9 @@ describe("②状态互斥：加载/空/失败/无源不同显", () => {
     await waitFor(() => u.getByText("首页片"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("搜索"));
     await fireEvent.changeText(u.getByLabelText(/搜索片名/), "长征");
-    await waitFor(() => u.getByText("重新搜索"), { timeout: 3000 });
+    await waitFor(() => u.getByText("继续查找"), { timeout: 3000 });
+    expect(u.queryByText(/部分源未查完/)).toBeTruthy();
+    expect(u.queryByText("视频源暂时不可用")).toBeNull(); // 不落死胡同
     expect(u.queryByText("去配置视频源")).toBeNull();
   });
 });
