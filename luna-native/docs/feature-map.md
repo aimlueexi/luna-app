@@ -1,4 +1,4 @@
-# Luna TV 功能地图（路线级，2026-12-24 建，基线 71cf6c4；2026-12-27 归类清零：101 个用例文件全归类）
+# Luna TV 功能地图（路线级，2026-12-24 建，基线 71cf6c4；2026-12-30 归类清零：105 个用例文件全归类）
 
 用法：每批改动前查受影响路线，改完跑相关路线检查点+全量回归；交付附路线通过表（改善/退步/未验证按路线列）。
 跑法：A=jest 用例（自动） B=浏览器预览截图（AI 真点） C=真机录屏（Lu 抽查）
@@ -8,7 +8,7 @@
 ## R1 首页：打开就看到能播的内容
 | # | 检查点 | 跑法 | 证据 |
 |---|---|---|---|
-| 1.1 | 冷启首页渲染、底栏四页可达 | A | app.test.tsx, bottom-nav-baseline.test.tsx, continue-skeleton-s6-20261226.test.tsx |
+| 1.1 | 冷启首页渲染、底栏四页可达、骨架固定高不跳动 | A | app.test.tsx, bottom-nav-baseline.test.tsx, continue-skeleton-s6-20261226.test.tsx, skeleton-fixed-20261229.test.tsx |
 | 1.2 | 最新上映最快源上屏、默认兜底 | A | lag-baseline-20261214.test.tsx, five-problems-app-20261221.test.tsx |
 | 1.3 | 豆瓣热门区渲染、关开关整区消失、失败可重试 | A | five-problems-remediation1-douban-20261221.test.tsx, five-problems-remediation2-douban-20261221.test.tsx, douban-four-20261225.test.tsx |
 | 1.4 | 首页完整一屏外观与基线一致 | B | 预览截图 vs ui-baseline（图库待填） |
@@ -26,7 +26,7 @@
 ## R3 搜索：搜得到、落得下
 | # | 检查点 | 跑法 | 证据 |
 |---|---|---|---|
-| 3.1 | 多源并发渐进显示、封顶落态不卡死 | A | search.test.tsx, search-budget-20261222.test.tsx, search-relevance-20261212.test.tsx, feature-map-gaps-20261224.test.ts（子函数边界补充） |
+| 3.1 | 多源并发渐进显示、封顶落态不卡死、空态过半先出 | A | search.test.tsx, search-budget-20261222.test.tsx, search-relevance-20261212.test.tsx, search-empty-early-20261229.test.tsx, feature-map-gaps-20261224.test.ts（子函数边界补充） |
 | 3.2 | 同词去重、不支持搜索源跳过 | A | search-budget-remediation1-20261222.test.tsx, search-budget-remediation2-20261222.test.tsx |
 | 3.3 | 单行区头、海报标题刷新不丢 | A | search-head-20261223.test.tsx, dedupe-badge-poster-20261214.test.tsx, search-review-m1-low-20261223.test.tsx, feature-map-gaps-20261224.test.ts（子函数边界补充） |
 | 3.4 | 收键盘不退搜索 | A | mainline-issues-app-20261223.test.tsx |
@@ -36,7 +36,7 @@
 | # | 检查点 | 跑法 | 证据 |
 |---|---|---|---|
 | 4.1 | 详情渲染、选集、线路 | A | detail.test.tsx, low2-episode-index-20261223.test.ts, final-review-drawer-toast-20261223.test.tsx, final-review-newlow-20261223.test.tsx, feature-map-gaps-20261224.test.ts（子函数边界补充） |
-| 4.2 | 豆瓣点卡匹配进详情、无命中落搜索 | A | five-problems-remediation1-douban-20261221.test.tsx, five-problems-remediation2-douban-20261221.test.tsx, feature-map-gaps-20261224.test.ts（子函数边界补充） |
+| 4.2 | 豆瓣点卡匹配进详情、无命中落搜索、首败重试含 DNS 解析失败 | A | five-problems-remediation1-douban-20261221.test.tsx, five-problems-remediation2-douban-20261221.test.tsx, douban-tap-retry-20261229.test.tsx, feature-map-gaps-20261224.test.ts（子函数边界补充） |
 | 4.3 | 空集/异常详情不崩 | A | final-review-empty-episode-20261223.test.tsx, exception.test.tsx |
 | 4.4 | 详情页外观 | B | 预览截图 |
 
