@@ -7,6 +7,9 @@
 # 10 页到达后默认跑对抗模式（CHAOS=1）：固定种子随机点按/滑动/返回/长按乱操作找崩，
 # 事件序列落 chaos-events.log 可复现，崩溃日志+截图收集后 FAIL；Test Runner 只收原始结果不判定。
 # 模拟器内只有 Fixture 种子源、无真实配置，随机点按不会截到 token。CHAOS=0 可关。
+# 实操录屏（RECORD=1 默认）：冷启动起全程录屏（10 页到达+对抗），screenrecord 单段上限
+# 170 秒自动续段 record-001.mp4、record-002.mp4… 落 $OUT 随 artifact 上传，早上扫视频验收；
+# 失败退出也停录拉回（失败视频最有价值）；RECORD=1 却无有效 mp4 判 FAIL，没录屏不准合。RECORD=0 可关。
 set -eo pipefail
 
 ADB="${ADB:-adb}"
@@ -194,6 +197,96 @@ shot() { # shot <文件名>：截图失败直接 FAIL，不吞错
   log "screenshot ok: $name ($(wc -c < "$f") bytes)"
 }
 
+# --- 实操录屏：冷启动到对抗结束全程，分段续录，退出（含 FAIL）停录拉回 $OUT 随 artifact ---
+RECORD="${RECORD:-1}"
+RECORD_SEGMENT="${RECORD_SEGMENT:-170}"   # screenrecord 单段上限约 180 秒，170 续段留余量
+RECORD_BITRATE="${RECORD_BITRATE:-2500000}"
+RECORD_PID=""
+RECORD_STARTED=0
+RECORD_STOP="$OUT/.record-stop"
+RECORD_DONE="$OUT/.record-done"
+
+record_loop() { # 后台续段录制；段满/改分辨率提前结束都立即续下一段，拉取后台跑不挡续录
+  local i=1 fails=0 started dur dev name
+  while [ ! -f "$RECORD_STOP" ] && [ "$i" -le 20 ]; do
+    name="$(printf 'record-%03d.mp4' "$i")"
+    dev="/sdcard/luna-$name"
+    started=$SECONDS
+    # 先删设备旧段：否则本轮录制失败时 pull 会拉回上轮残留 mp4 冒充本轮录屏
+    "$ADB" shell rm -f "$dev" >/dev/null 2>&1 || true
+    "$ADB" shell screenrecord --time-limit "$RECORD_SEGMENT" --bit-rate "$RECORD_BITRATE" "$dev" >>"$LOG" 2>&1 || true
+    dur=$((SECONDS - started))
+    if [ -f "$RECORD_STOP" ]; then
+      "$ADB" pull "$dev" "$OUT/$name" >>"$LOG" 2>&1 || true
+      break
+    fi
+    ( "$ADB" pull "$dev" "$OUT/$name" >>"$LOG" 2>&1 || true ) &
+    if [ "$dur" -lt 3 ]; then
+      fails=$((fails + 1))
+      if [ "$fails" -ge 3 ]; then
+        log "WARN: screenrecord failed repeatedly, giving up recording"
+        break
+      fi
+      sleep 1
+    else
+      fails=0
+    fi
+    i=$((i + 1))
+  done
+  wait || true
+  : > "$RECORD_DONE"
+}
+
+record_start() {
+  [ "$RECORD" = "1" ] || { log "record skipped (RECORD=0)"; return 0; }
+  rm -f "$RECORD_STOP" "$RECORD_DONE" "$OUT"/record-*.mp4
+  RECORD_STARTED=1
+  record_loop &
+  RECORD_PID=$!
+  log "record start: segment=${RECORD_SEGMENT}s bitrate=$RECORD_BITRATE -> $OUT/record-NNN.mp4"
+}
+
+record_stop() { # 停录并拉回全部段；有有效 mp4 返回 0。未开录（装包前失败）不判录屏失败
+  [ "$RECORD" = "1" ] || return 0
+  [ "$RECORD_STARTED" = "1" ] || return 0
+  : > "$RECORD_STOP"
+  # SIGINT 让 screenrecord 正常收尾写 mp4 索引；直接 kill 会损坏文件
+  "$ADB" shell pkill -INT screenrecord >/dev/null 2>&1 || "$ADB" shell killall -INT screenrecord >/dev/null 2>&1 || true
+  local waited=0
+  while [ ! -f "$RECORD_DONE" ] && [ "$waited" -lt 30 ]; do sleep 1; waited=$((waited + 1)); done
+  if [ ! -f "$RECORD_DONE" ]; then
+    log "WARN: record loop did not stop in 30s, killing it and pulling segments directly"
+    [ -n "$RECORD_PID" ] && kill "$RECORD_PID" 2>/dev/null || true
+    "$ADB" shell pkill -INT screenrecord >/dev/null 2>&1 || true
+    sleep 2
+    local dev
+    for dev in $("$ADB" shell ls /sdcard/luna-record-*.mp4 2>/dev/null | tr -d '\r'); do
+      "$ADB" pull "$dev" "$OUT/$(basename "$dev" | sed 's/^luna-//')" >>"$LOG" 2>&1 || true
+    done
+  fi
+  [ -n "$RECORD_PID" ] && { wait "$RECORD_PID" 2>/dev/null || true; }
+  RECORD_PID=""
+  local count=0 bytes=0 f sz
+  for f in "$OUT"/record-*.mp4; do
+    [ -s "$f" ] || continue
+    sz="$(wc -c < "$f")"
+    if [ "$sz" -gt 1024 ]; then count=$((count + 1)); bytes=$((bytes + sz)); fi
+  done
+  log "record result: segments=$count bytes=$bytes dir=$OUT"
+  [ "$count" -gt 0 ]
+}
+
+on_exit() { # 任何退出（含 FAIL）都停录拉回；录屏缺失把成功升级为 FAIL，没录屏不准合
+  local rc=$?
+  trap - EXIT
+  if ! record_stop; then
+    log "FAIL: no valid recording produced (RECORD=1 but no mp4 segment)"
+    [ "$rc" -eq 0 ] && rc=1
+  fi
+  exit "$rc"
+}
+trap on_exit EXIT
+
 # --- 注入无 token Fixture源：adb root 写 AsyncStorage 数据库 RKStorage ---
 # release 包 run-as 不可用；GitHub 模拟器 google_apis 镜像可 adb root。失败只 WARN 降级空态。
 seed_sources() {
@@ -281,6 +374,7 @@ app_in_foreground() {
 }
 
 log "cold start $PKG"
+record_start
 launch_app || { dump_failure; die "launch failed (see $LOG)"; }
 
 # 等 App 到前台；中途掉线先等设备恢复并重拉一次，仍不行才判失败
