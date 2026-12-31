@@ -199,7 +199,9 @@ tap_tab() { # tap_tab <名称> <x比例>
 $(screen_size)
 EOF_TAB
   [ -n "${w:-}" ] && [ -n "${h:-}" ] || die "cannot get screen size for tab tap: $name"
-  xy="$(python3 -c "print(int($w*$fx), int($h*0.96))")"
+  # y 比例按 #51 截图实测：1080x2400 tab 图标+文字 y 2140-2241，中心 2190/2400=0.9125；
+  # 旧值 0.96=2304 落系统导航区（2320+），点按无效停首页（#51 第二页失败真因）
+  xy="$(python3 -c "print(int($w*$fx), int($h*0.9125))")"
   log "tap tab by coords: $name -> $xy"
   # shellcheck disable=SC2086
   tap_xy $xy
