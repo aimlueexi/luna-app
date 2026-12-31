@@ -232,7 +232,7 @@ const openFailure = async (utils: any, continueLabel = "继续播", switchLabel 
   expect(utils.getAllByLabelText(retryLabel)).toHaveLength(1);
   expect(utils.getAllByLabelText(backLabel)).toHaveLength(1);
   utils.getByTestId("playback-failure-icon");
-  utils.getByTestId("playback-failure-retry-gradient");
+  utils.getByTestId("playback-failure-retry");
 };
 
 // ---- B1/B2 样式断言 helper（取实际渲染样式，不绑 token 名/类名） ----
@@ -354,9 +354,10 @@ const buttonContrast = (utils: any, label: string): { ratio: number; fg: string;
   };
   walkShade(utils.getByTestId("player-skeleton"));
   expect(has78).toBe(false);
+  // 第二批纯深色失败：底色=视频区 playerBg（黑），无海报压暗模型
   const base = shade
     ? compositeOver(shade, "#FFFFFF")
-    : flatStyle(utils.getByTestId("player-skeleton").props?.style).backgroundColor;
+    : flatStyle(utils.getByTestId("player-skeleton-video").props?.style).backgroundColor;
   const ownBg = flatStyle(node.props?.style).backgroundColor;
   const bg = ownBg ? compositeOver(ownBg, base) : base;
   expect(typeof fg).toBe("string");
@@ -366,13 +367,13 @@ const buttonContrast = (utils: any, label: string): { ratio: number; fg: string;
 };
 
 describe("播放骨架屏（2026-12-18）", () => {
-  it("点击继续播立即显骨架（海报+转圈+片名），不等取址完成", async () => {
+  it("点击继续播立即显骨架（纯深色+转圈+片名），不等取址完成", async () => {
     const utils = await renderHome();
     await fireEvent.press(utils.getByLabelText("继续播"));
     // 取址门控未放行：此刻已在播放器骨架界面即证明不等取址（强于 1 秒时限）
     expect(aDetailCalls).toBeGreaterThan(0);
     utils.getByTestId("player-skeleton");
-    utils.getByTestId("player-skeleton-poster");
+    expect(utils.queryByTestId("player-skeleton-poster")).toBeNull();
     utils.getByTestId("player-skeleton-spinner");
     expect(utils.getAllByText("骨架测试剧").length).toBeGreaterThan(0);
     // 还没起播：真播放器未挂载、无 replace
@@ -408,9 +409,9 @@ describe("播放骨架屏（2026-12-18）", () => {
     expect(utils.getAllByLabelText("重试")).toHaveLength(1);
     expect(utils.queryByLabelText("切换最快源")).toBeNull();
     expect(utils.getAllByLabelText("返回")).toHaveLength(1);
-    utils.getByText("无法获取播放地址");
+    utils.getByText("播放失败");
     utils.getByTestId("playback-failure-icon");
-    utils.getByTestId("playback-failure-retry-gradient");
+    utils.getByTestId("playback-failure-retry");
     expect(utils.queryByText(/当前源无法播放|源站响应超时|所有源均未找到|没有其他可用源/)).toBeNull();
     expect(utils.queryByTestId("player-skeleton-controls")).toBeNull();
     for (const label of ["播放", "字幕", "画质", "倍速", "选集", "资源", "全屏", "锁定", "音量", "画中画"]) {
@@ -470,7 +471,8 @@ describe("播放骨架屏（2026-12-18）", () => {
     const utils = await renderHome();
     await waitFor(() => utils.getByLabelText("普通片"), { timeout: 6000 });
     await fireEvent.press(utils.getByLabelText("普通片"));
-    await waitFor(() => utils.getByText(/选集 · 共 3 集/), { timeout: 6000 });
+    await waitFor(() => utils.getByText(/更新至第 3 集/), { timeout: 6000 }); // 集数只在元信息
+    expect(utils.queryByText(/选集 · 共/)).toBeNull();
     utils.getByText(/播放第1集/);
     expect(utils.queryByTestId("player-skeleton")).toBeNull();
     expect(utils.queryByTestId("player-video-view")).toBeNull();
@@ -651,28 +653,31 @@ describe("播放骨架屏（2026-12-18）", () => {
 
   // ---- UI 验收阻断 B1/B2（失败页 A 口径，2026-12-23） ----
 
-  it("B1 英文失败页 A 不溢出：无切换长文案钮，Retry 单钮 220 有界、Back 顶栏单返回", async () => {
+  it("B1 英文失败不溢出：无旧长文案切换钮，Retry/Switch source 双钮有界、Back 顶栏返回", async () => {
     aMode = "fail";
     switchMode = "fail";
     await AsyncStorage.setItem("luna-language", "en");
     const utils = await renderHome("Continue");
     await openFailure(utils, "Continue", "Switch to fastest source", "Retry", "Back");
-    // 英文文案完整渲染；长文案切换钮不存在（不靠截断躲溢出）
+    // 英文文案完整渲染；旧长文案切换钮不存在，双钮短文案
     utils.getByText("Retry");
+    utils.getByText("Current source unavailable");
     expect(utils.queryByText("Switch to fastest source")).toBeNull();
     expect(utils.queryByLabelText("Switch to fastest source")).toBeNull();
     expect(utils.getAllByLabelText("Retry")).toHaveLength(1);
+    expect(utils.getAllByLabelText("Switch source")).toHaveLength(1);
     expect(utils.getAllByLabelText("Back")).toHaveLength(1);
 
     const { node: retry, ancestors } = skeletonButton(utils, "Retry");
     const retryS = flatStyle(retry.props?.style);
-    // 单钮定宽 220 + maxWidth 100% 有界：360 小屏内容宽 328 内不溢出
-    expect(retryS.width).toBe(220);
-    expect(retryS.maxWidth).toBe("100%");
-    expect(retryS.width).toBeLessThanOrEqual(360 - 32);
+    const switchS = flatStyle(skeletonButton(utils, "Switch source").node.props?.style);
+    // 双钮各 min128 横排：360 小屏内容宽 328 内不溢出
+    expect(retryS.minWidth).toBe(128);
+    expect(switchS.minWidth).toBe(128);
+    expect(retryS.minWidth + 10 + switchS.minWidth).toBeLessThanOrEqual(360 - 32);
     expect(retryS.minHeight).toBe(48);
     // 失败内容容器有界（width 100% + maxWidth 420）且竖排居中
-    const wrap = ancestors[ancestors.length - 1];
+    const wrap = ancestors.find((n: any) => flatStyle(n?.props?.style).maxWidth === 420) || ancestors[ancestors.length - 1];
     const wrapS = flatStyle(wrap?.props?.style);
     expect(wrapS.width).toBe("100%");
     expect(wrapS.maxWidth).toBe(420);
@@ -688,7 +693,7 @@ describe("播放骨架屏（2026-12-18）", () => {
     await AsyncStorage.setItem("luna-theme-mode", "dark");
     const utils = await renderHome();
     await openFailure(utils);
-    const results = ["重试", "返回"].map((label) => ({
+    const results = ["重试", "切换资源", "返回"].map((label) => ({
       label,
       ...buttonContrast(utils, label),
     }));
@@ -706,7 +711,7 @@ describe("播放骨架屏（2026-12-18）", () => {
     await AsyncStorage.setItem("luna-theme-mode", "light");
     const utils = await renderHome();
     await openFailure(utils);
-    const results = ["重试", "返回"].map((label) => ({
+    const results = ["重试", "切换资源", "返回"].map((label) => ({
       label,
       ...buttonContrast(utils, label),
     }));

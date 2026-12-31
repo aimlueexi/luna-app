@@ -283,8 +283,9 @@ const openPlayer = async (utils: any) => {
   lockAsync.mockClear();
 };
 
-// 下方内容区标记：简介 + 选集区标题（仅下方有，顶栏/抽屉无此文案）
-const belowMarkers = ["横屏简介标记文本", "选集 · 共 3 集"];
+// 下方内容区标记：简介文本（第二批集数只在元信息一处，选集区头只写「选集」
+ // 且与底栏同文案，不作下方标记；下方容器 testID 一并守）
+const belowMarkers = ["横屏简介标记文本"];
 const isHiddenOrAbsent = (utils: any, text: string) => {
   const node = utils.queryByText(text);
   if (!node) return true;
@@ -298,9 +299,11 @@ const isHiddenOrAbsent = (utils: any, text: string) => {
 };
 const expectBelowVisible = (utils: any) => {
   belowMarkers.forEach((m) => expect(isHiddenOrAbsent(utils, m)).toBe(false));
+  expect(utils.queryByTestId("player-below-scroll")).toBeTruthy();
 };
 const expectBelowHidden = (utils: any) => {
   belowMarkers.forEach((m) => expect(isHiddenOrAbsent(utils, m)).toBe(true));
+  expect(utils.queryByTestId("player-below-scroll")).toBeNull();
 };
 // RNTL v14 无 UNSAFE_getAllByProps：从 container 递归收集 props.name 匹配的图标节点
 const iconCount = (utils: any, name: string): number => {
@@ -478,10 +481,11 @@ describe("播放器横屏方案A（页内横屏）", () => {
     await fireEvent.press(fullscreenBtn(utils));
     await waitFor(() => expectBelowHidden(utils), WAIT);
     await fireEvent.press(utils.getByLabelText("选集"));
-    await waitFor(() => utils.getByText("选集"), WAIT);
+    // 横屏下方区卸载：「选集」文案=底栏钮+抽屉标题共 2 处
+    await waitFor(() => expect(utils.getAllByText("选集")).toHaveLength(2), WAIT);
     expect(await pressBack()).toBe(true);
-    // 抽屉已关（标题消失）、仍横屏（下方仍隐藏、未 lock 竖屏）
-    await waitFor(() => expect(utils.queryByText("选集")).toBeNull(), WAIT);
+    // 抽屉已关（只剩底栏一处）、仍横屏（下方仍隐藏、未 lock 竖屏）
+    await waitFor(() => expect(utils.getAllByText("选集")).toHaveLength(1), WAIT);
     expectBelowHidden(utils);
     expect(lockCalls()).toEqual([5]);
     expect(await pressBack()).toBe(true);
@@ -621,21 +625,25 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     await fireEvent.press(fullscreenBtn(utils));
     await waitFor(() => expectBelowHidden(utils), WAIT);
     expect(cumulativeInset(utils.getByLabelText("返回"), "left")).toBeGreaterThanOrEqual(44);
-    expect(cumulativeInset(utils.getByLabelText("音量"), "right")).toBeGreaterThanOrEqual(34);
-    expect(cumulativeInset(within(utils.getByTestId("player-bottom-bar")).getByLabelText("上一集"), "left")).toBeGreaterThanOrEqual(44);
+    // 第二批删音量/上下集假控件：顶栏右端以「更多」守、底栏左端以「选集」守
+    expect(utils.queryByLabelText("音量")).toBeNull();
+    expect(cumulativeInset(utils.getByLabelText("更多"), "right")).toBeGreaterThanOrEqual(34);
+    expect(cumulativeInset(within(utils.getByTestId("player-bottom-bar")).getByLabelText("选集"), "left")).toBeGreaterThanOrEqual(44);
     expect(cumulativeInset(fullscreenBtn(utils), "right")).toBeGreaterThanOrEqual(34);
   }, 40000);
 
-  it("横屏隐藏状态栏，退横屏恢复显示", async () => {
+  it("状态栏：竖屏控件态隐、横屏恒隐、退横屏控件态仍隐（原型屏7）", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
-    expect(statusBarHidden()).toBe(false);
+    expect(statusBarHidden()).toBe(true); // 竖屏控件显时无状态栏
     await fireEvent.press(fullscreenBtn(utils));
     await waitFor(() => expectBelowHidden(utils), WAIT);
     await waitFor(() => expect(statusBarHidden()).toBe(true), WAIT);
     await fireEvent.press(fullscreenBtn(utils));
     await waitFor(() => expectBelowVisible(utils), WAIT);
-    await waitFor(() => expect(statusBarHidden()).toBe(false), WAIT);
+    // 退横屏后控件仍显，状态栏仍隐；控件隐恢复由
+    // experience-batch2 statusBarHidden 纯函数三态守卫
+    await waitFor(() => expect(statusBarHidden()).toBe(true), WAIT);
   }, 40000);
 
   it("横屏开抽屉 Modal supportedOrientations 含 portrait + landscape（不被拽回竖屏）", async () => {
@@ -644,7 +652,7 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     await fireEvent.press(fullscreenBtn(utils));
     await waitFor(() => expectBelowHidden(utils), WAIT);
     await fireEvent.press(utils.getByLabelText("选集"));
-    await waitFor(() => utils.getByText("选集"), WAIT);
+    await waitFor(() => expect(utils.getAllByText("选集")).toHaveLength(2), WAIT);
     const props = visibleModalProps(utils);
     expect(props).not.toBeNull();
     const orientations: string[] = props.supportedOrientations || [];
@@ -680,8 +688,8 @@ describe("播放器横屏补漏（第二轮：换源返回/退横屏失败/安�
     await fireEvent.press(fullscreenBtn(utils));
     await waitFor(() => expectBelowHidden(utils), WAIT);
     await fireEvent.press(utils.getByLabelText("选集"));
-    await waitFor(() => utils.getByText("选集"), WAIT);
-    const title = utils.getByText("选集");
+    await waitFor(() => expect(utils.getAllByText("选集")).toHaveLength(2), WAIT);
+    const title = findInVisibleModal(utils, (n) => n.props?.children === "选集");
     // 关闭钮与遮罩同 label「关闭」，靠 x 图标区分；集数钮下方内容区也有同名，限定 Modal 内
     const closeBtn = findInVisibleModal(
       utils,

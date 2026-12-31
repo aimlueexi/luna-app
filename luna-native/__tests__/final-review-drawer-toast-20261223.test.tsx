@@ -131,7 +131,7 @@ describe("终审 Low 选集抽屉内空位集提示就地可见（不被 Modal �
     expect(setSelectedEpisode).not.toHaveBeenCalled();
     expect(onEpisodePlayed).not.toHaveBeenCalled();
     // 抽屉保持打开（新 Low①口径不变）
-    expect(utils.queryByText("选集")).not.toBeNull();
+    expect(utils.getAllByText("选集").length).toBeGreaterThanOrEqual(3); // 底栏+下方区头+抽屉标题
     expect(utils.getAllByLabelText("第2集")).toHaveLength(2);
     // 提示就地出现在抽屉内（修前只有 Modal 下的 toast，树内无此文案）
     expect(utils.queryByText(NO_PLAY)).not.toBeNull();
@@ -165,11 +165,11 @@ describe("终审 Low 选集抽屉内空位集提示就地可见（不被 Modal �
     await fireEvent.press(utils.getAllByLabelText("第3集").at(-1)!);
     expect(setSelectedEpisode).toHaveBeenCalledWith(3);
     expect(onEpisodePlayed).toHaveBeenCalledWith(3);
-    expect(utils.queryByText("选集")).toBeNull();
+    expect(utils.getAllByText("选集")).toHaveLength(2); // 抽屉已关，只剩底栏+下方区头
     expect(utils.queryByText(NO_PLAY)).toBeNull();
     // 重开抽屉：无上次空位提示残留
     await fireEvent.press(utils.getByLabelText("选集"));
-    expect(utils.queryByText("选集")).not.toBeNull();
+    expect(utils.getAllByText("选集").length).toBeGreaterThanOrEqual(3); // 底栏+下方区头+抽屉标题
     expect(utils.queryByText(NO_PLAY)).toBeNull();
   });
 
@@ -179,10 +179,10 @@ describe("终审 Low 选集抽屉内空位集提示就地可见（不被 Modal �
     expect(utils.queryByText(NO_PLAY)).not.toBeNull();
     // 抽屉关闭钮（遮罩 + 关闭钮同 label，取最后一个为关闭钮）
     await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
-    expect(utils.queryByText("选集")).toBeNull();
+    expect(utils.getAllByText("选集")).toHaveLength(2); // 抽屉已关，只剩底栏+下方区头
     expect(utils.queryByText(NO_PLAY)).toBeNull();
     await fireEvent.press(utils.getByLabelText("选集"));
-    expect(utils.queryByText("选集")).not.toBeNull();
+    expect(utils.getAllByText("选集").length).toBeGreaterThanOrEqual(3); // 底栏+下方区头+抽屉标题
     expect(utils.queryByText(NO_PLAY)).toBeNull();
   });
 
@@ -201,7 +201,7 @@ describe("终审 Low 选集抽屉内空位集提示就地可见（不被 Modal �
     const { utils, setSelectedEpisode, showToast } = await renderPlayer();
     await openDrawerAndPick(utils, 3);
     expect(setSelectedEpisode).toHaveBeenCalledWith(3);
-    expect(utils.queryByText("选集")).toBeNull();
+    expect(utils.getAllByText("选集")).toHaveLength(2); // 抽屉已关，只剩底栏+下方区头
     expect(utils.queryByText(NO_PLAY)).toBeNull();
     expect(showToast).not.toHaveBeenCalledWith(NO_PLAY);
   });

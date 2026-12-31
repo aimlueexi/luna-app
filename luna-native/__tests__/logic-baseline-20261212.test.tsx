@@ -151,8 +151,14 @@ const homeRule = (latest: any[], classes: any[] = [{ type_id: 1, type_name: "电
   return jsonRes({ subjects: [] });
 };
 
+const spinnersOf = (u: any) => {
+  const out: any[] = [];
+  const walk = (n: any) => { if (!n || typeof n !== "object") return; out.push(n); (n.children || []).forEach(walk); };
+  walk(u.container);
+  return out.filter((n) => (typeof n.type === "string" ? n.type : n.type?.name) === "ActivityIndicator");
+};
 describe("①派生过滤：列表展示=源数据，不擅自剔除", () => {
-  it("A1 在看影片与 hits 前 5 仍出现在最新上映（问题24）", async () => {
+  it("A1 跨区去重：在看影片只在继续区，hits 前 5 仍在最新上映（第二批反问题24）", async () => {
     await AsyncStorage.setItem("luna-watch-history", JSON.stringify([histItem()]));
     const latest = [901, 902, 903, 904, 905, 906, 907].map((id, i) =>
       vod(id, `片${id}`, { vod_hits: 70 - i * 10 }),
@@ -162,8 +168,8 @@ describe("①派生过滤：列表展示=源数据，不擅自剔除", () => {
     await waitFor(() => u.getByText("片907"), { timeout: 6000 });
     // hits 前 5（902-906）不得被旧榜单去重剔除
     for (const id of [902, 903, 904, 905, 906]) expect(u.getByText(`片${id}`)).toBeTruthy();
-    // 在看的 901：继续观看卡 + 最新上映卡各一份
-    expect(u.getAllByText("片901").length).toBeGreaterThanOrEqual(2);
+    // 在看的 901 跨区去重：只在继续观看出现一次，最新区剔除
+    expect(u.getAllByText("片901")).toHaveLength(1);
   });
 
   it("A2 搜索历史规范化去重：mama/Mama/空格变体只一条", async () => {
@@ -182,7 +188,7 @@ describe("①派生过滤：列表展示=源数据，不擅自剔除", () => {
 });
 
 describe("②状态互斥：加载/空/失败/无源不同显", () => {
-  it("B1 分类表补取中：只显加载，不显空态与去配置", async () => {
+  it("B1 分类表补取中：只显骨架，不显空态与去配置", async () => {
     let listCalls = 0;
     const gate = deferred<any>();
     fetchRule = (u) => {
@@ -198,7 +204,8 @@ describe("②状态互斥：加载/空/失败/无源不同显", () => {
     const u = await render(<App />);
     await waitFor(() => u.getByText("首页片"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("分类"));
-    await waitFor(() => u.getByText("加载中…"), { timeout: 3000 });
+    await waitFor(() => u.getByTestId("category-skeleton", { includeHiddenElements: true }), { timeout: 3000 });
+    expect(u.queryByText(/加载中/)).toBeNull();
     expect(u.queryByText("该分类下暂无内容")).toBeNull();
     expect(u.queryByText("去配置视频源")).toBeNull();
     await act(async () => { gate.resolve(jsonRes({ list: [], class: [{ type_id: 1, type_name: "电影" }] })); });
@@ -231,7 +238,8 @@ describe("②状态互斥：加载/空/失败/无源不同显", () => {
     await waitFor(() => u.getByText("首页片"), { timeout: 6000 });
     await fireEvent.press(u.getByLabelText("搜索"));
     await fireEvent.changeText(u.getByLabelText(/搜索片名/), "长征");
-    await waitFor(() => u.getByText(/加载中/), { timeout: 3000 });
+    await waitFor(() => expect(spinnersOf(u).length).toBeGreaterThan(0), { timeout: 3000 });
+    expect(u.queryByText(/加载中/)).toBeNull();
     expect(u.queryByText(/0 个结果/)).toBeNull();
     await act(async () => { gate.resolve(jsonRes({ list: [] })); });
     await waitFor(() => u.getByText("没有找到匹配结果"), { timeout: 3000 });
@@ -250,7 +258,7 @@ describe("②状态互斥：加载/空/失败/无源不同显", () => {
     await fireEvent.press(u.getByLabelText("搜索"));
     await fireEvent.changeText(u.getByLabelText(/搜索片名/), "长征");
     await waitFor(() => u.getByText("继续查找"), { timeout: 3000 });
-    expect(u.queryByText(/部分源未查完/)).toBeTruthy();
+    expect(u.queryByText(/部分源未查完/)).toBeNull(); // 零文案只留继续查找钮
     expect(u.queryByText("视频源暂时不可用")).toBeNull(); // 不落死胡同
     expect(u.queryByText("去配置视频源")).toBeNull();
   });
@@ -461,15 +469,15 @@ describe("⑤海报回退/心形统一/追剧网格/铃铛/继续观看口径", 
       />,
     );
 
-  it("E3 心形底圈全仓同色且不透明度>=0.65（深浅海报均可辨）", async () => {
+  it("E3 已追标记/Hub取消钮底圈不透明度足够（深浅海报均可辨）", async () => {
     const card = await render(
       <PosterCard item={hubItems[0]} onPress={() => {}} isWatchlisted onToggleWatchlist={() => {}} toggleLabel="取消追剧" />,
     );
-    const cardHeartBg = flattenStyle(card.getByLabelText("取消追剧").props.style).backgroundColor;
+    const cardHeartBg = flattenStyle(card.getByTestId("watchlist-marker", { includeHiddenElements: true }).props.style).backgroundColor;
     const hub = await renderHub();
     const hubHeartBg = flattenStyle(hub.getAllByLabelText("取消追剧")[0].props.style).backgroundColor;
-    expect(alphaOf(cardHeartBg)).toBeGreaterThanOrEqual(0.65);
-    expect(hubHeartBg).toBe(cardHeartBg);
+    expect(alphaOf(cardHeartBg)).toBeGreaterThanOrEqual(0.6); // shade token 0.6
+    expect(alphaOf(hubHeartBg)).toBeGreaterThanOrEqual(0.65);
   });
 
   it("E4 追剧奇数卡不拉满整行，统计丸与切换签只留一套", async () => {
@@ -499,7 +507,7 @@ describe("⑤海报回退/心形统一/追剧网格/铃铛/继续观看口径", 
 
   it("E6 继续观看口径同源：标题不重复集数、徽标不重复、剩余与百分比不矛盾", async () => {
     await AsyncStorage.setItem("luna-watch-history", JSON.stringify([
-      histItem({ id: "cms-902", title: "新宝可梦", progress: 0, currentEpisode: 1, episodes: 10, timeLeft: "第1集 剩余25分钟" }),
+      histItem({ id: "cms-902", title: "新宝可梦", progress: 0, lastPositionSeconds: 120, currentEpisode: 1, episodes: 10, timeLeft: "第1集 剩余25分钟" }),
     ]));
     fetchRule = homeRule([vod(901, "首页片")]);
     const u = await render(<App />);

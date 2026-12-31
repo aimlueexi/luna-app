@@ -104,7 +104,7 @@ describe("S7 骨架与真卡行高同源（修前红）", () => {
       (numProp(title, "marginTop") || 0) +
       (numProp(title, "lineHeight") || 0) +
       (numProp(title, "marginBottom") || 0) +
-      (numProp(sub, "lineHeight") || 0) * 2 + // 进度副行+观看时间副行
+      (numProp(sub, "lineHeight") || 0) * 1 + // 第二批真卡只剩一行副行（删观看时间行）
       (numProp(track, "marginTop") || 0) +
       (numProp(track, "height") || 0) +
       (numProp(track, "marginBottom") || 0) +
@@ -312,24 +312,13 @@ describe("S16 锁钮几何守卫（守护，现行不叠）", () => {
     }
   });
 
-  it("S16b 守护：锁钮实际宽=几何size且<=48，hitSlop补触控>=44", () => {
-    const lock = styleBlock(playerSrc, "lockBtn");
-    const width = numProp(lock, "width");
-    const height = numProp(lock, "height");
-    const geo = playerGeometry({
-      w: 390, h: 844, landscape: false,
-      insets: { top: 0, left: 0, right: 0, bottom: 0 },
-    });
-    // 改宽 pill 不同步几何 size 时此守卫红（几何按旧宽算不叠、
-    // 实际渲染已压中心行）
-    expect(width).toBe(geo.lockPlacement.size);
-    expect(width).toBeLessThanOrEqual(48);
-    expect(height).toBeGreaterThanOrEqual(40);
-    const hit = playerSrc.match(/lockBtn[\s\S]{0,200}?hitSlop=\{\{\s*top:\s*(\d+),\s*bottom:\s*(\d+),\s*left:\s*(\d+),\s*right:\s*(\d+)/);
-    expect(hit).toBeTruthy();
-    if (hit && width && height) {
-      expect(width + Number(hit[3]) + Number(hit[4])).toBeGreaterThanOrEqual(44);
-      expect(height + Number(hit[1]) + Number(hit[2])).toBeGreaterThanOrEqual(44);
-    }
+  it("S16b 守护：锁屏迁入更多抽屉行、触控高>=44，常驻 lockBtn 样式已删", () => {
+    // 第二批：常驻锁钮删除，入口在 player-more-drawer 的 sheetOption 行
+    expect(playerSrc).toContain('testID="player-more-drawer"');
+    expect(playerSrc).toContain('accessibilityLabel={t("lockBtn")}');
+    expect(styleBlock(playerSrc, "lockBtn")).toBe("");
+    const row = styleBlock(playerSrc, "sheetOption");
+    expect(numProp(row, "minHeight")).toBeGreaterThanOrEqual(44);
+    expect(numProp(row, "paddingVertical")).toBeGreaterThanOrEqual(12);
   });
 });

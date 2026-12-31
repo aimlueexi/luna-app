@@ -264,23 +264,27 @@ describe("①⑤ 各入口取址一致：双组源喂播放器恒为 m3u8 组", 
     const u = await render(<App />);
     const input = await openSearch(u);
     await fireEvent.changeText(input, TITLE);
-    await waitFor(() => u.getByLabelText(TITLE), { timeout: 6000 });
-    await fireEvent.press(u.getByLabelText(TITLE));
+    // 搜索行标签为复合「片名 · 年份 · 类别…」，以 search-row 锚定
+    await waitFor(() => u.getByTestId(/^search-row-/), { timeout: 6000 });
+    await fireEvent.press(u.getByTestId(/^search-row-/));
     await waitFor(() => u.getByText(/播放第1集/), { timeout: 6000 });
     await fireEvent.press(u.getByText(/播放第1集/));
     await waitFor(() => u.getByTestId("player-video-view"), { timeout: 6000 });
     expectPlayedM3u8(1);
   });
 
-  it("追剧：追剧卡续播第2集→m3u8 第2集", async () => {
-    await seed({ extra: { "luna-watchlist": ["cms-701"] } });
+  it("追剧：追剧卡有新集续播第3集→m3u8 第3集", async () => {
+    // 第二批口径：快照未知首次查集只建基准不报更新；本例前提是真有新集，
+    // 种子须带加入快照（加入时2集、现3集）才构成 hasUpdate
+    await seed({ extra: { "luna-watchlist": [{ id: "cms-701", snapshotEpisodes: 2, addedAt: 1, sourceApi: "https://cms-a.example.com/api" }] } });
     const u = await render(<App />);
     await waitFor(() => u.getByTestId("bottom-tab-watchlist"), { timeout: 6000 });
     await fireEvent.press(u.getByTestId("bottom-tab-watchlist"));
-    await waitFor(() => u.getByLabelText("续播"), { timeout: 6000 });
-    await fireEvent.press(u.getByLabelText("续播"));
+    // 追剧行按钮具体化：已看第2集+有新集（共3集）→继续播第3集
+    await waitFor(() => u.getByLabelText("继续播第 3 集"), { timeout: 6000 });
+    await fireEvent.press(u.getByLabelText("继续播第 3 集"));
     await waitFor(() => u.getByTestId("player-video-view"), { timeout: 6000 });
-    expectPlayedM3u8(2);
+    expectPlayedM3u8(3);
   });
 
   it("记录：历史行续播第2集→m3u8 第2集", async () => {
@@ -346,7 +350,7 @@ describe("①b 换源池预算 8s / hedge 不 abort 在途", () => {
     expect(u.queryByLabelText("切换最快源")).toBeNull();
     expect(u.queryByText(/当前源无法播放|源站响应超时|所有源均未找到|没有其他可用源/)).toBeNull();
     u.getByTestId("playback-failure-icon");
-    u.getByTestId("playback-failure-retry-gradient");
+    u.getByTestId("playback-failure-retry");
     expect(u.queryByTestId("player-skeleton-controls")).toBeNull();
     expect(u.queryByTestId("player-skeleton-spinner")).toBeNull();
     await act(async () => { fireEvent.press(u.getByLabelText("返回")); });
@@ -421,7 +425,7 @@ describe("② 收键盘不退搜索", () => {
     const u = await render(<App />);
     const input = await openSearch(u);
     await fireEvent.changeText(input, TITLE);
-    await waitFor(() => u.getByLabelText(TITLE), { timeout: 6000 });
+    await waitFor(() => u.getByTestId(/^search-row-/), { timeout: 6000 });
     return u;
   };
 
@@ -430,7 +434,7 @@ describe("② 收键盘不退搜索", () => {
     await emitKeyboard("keyboardDidShow");
     await emitKeyboard("keyboardDidHide");
     expect(u.queryByLabelText(/搜索片名/)).toBeTruthy();
-    expect(u.queryByLabelText(TITLE)).toBeTruthy();
+    expect(u.queryByTestId(/^search-row-/)).toBeTruthy(); // 结果行保留
   });
 
   it("收键盘后再按硬件返回：关搜索回首页（分层保护基线）", async () => {
@@ -449,11 +453,11 @@ describe("② 收键盘不退搜索", () => {
     await fireEvent(u.getByLabelText(/搜索片名/), "submitEditing");
     await emitKeyboard("keyboardDidHide");
     expect(u.queryByLabelText(/搜索片名/)).toBeTruthy();
-    expect(u.queryByLabelText(TITLE)).toBeTruthy();
+    expect(u.queryByTestId(/^search-row-/)).toBeTruthy(); // 结果行保留
   });
 });
 
-describe("③ 搜索跨源补字段 / 区头计数单调", () => {
+describe("③ 搜索跨源补字段 / 合并单行零计数", () => {
   it("先到源无海报无年份、后到源有海报有年份：合并补全不重复卡", async () => {
     await seed({ history: [] });
     const bGate = deferred<any>();
@@ -469,21 +473,22 @@ describe("③ 搜索跨源补字段 / 区头计数单调", () => {
     const input = await openSearch(u);
     await fireEvent.changeText(input, TITLE);
     // 先到无年份代表上屏（容忍同名多卡过渡）；合并补年份后单卡
-    await waitFor(() => expect(u.getAllByLabelText(TITLE).length).toBeGreaterThan(0),
+    await waitFor(() => expect(u.getAllByTestId(/^search-row-/).length).toBeGreaterThan(0),
       { timeout: 6000 });
     await act(async () => {
       bGate.resolve(jsonRes({ list: [dualVod(801, { vod_pic: "https://img.example.com/b-poster.jpg" })] }));
     });
     await waitFor(() => expect(imageUris(u).some((x) => x.includes("b-poster.jpg"))).toBe(true),
       { timeout: 6000 });
-    // 同名合并为一张卡、srcCount=2、年份补全、区头 2 个源
-    expect(u.getAllByLabelText(TITLE)).toHaveLength(1);
-    expect(u.getByText(/2 个源 · 2024/)).toBeTruthy();
-    expect(u.getByText("1 个结果 · 2 个源")).toBeTruthy();
+    // 同名合并为一行、年份补全；零计数，副行年份·类别
+    expect(u.getAllByTestId(/^search-row-/)).toHaveLength(1);
+    expect(u.getByText(/2024 ·/)).toBeTruthy();
+    expect(u.queryByText(/\d+ 个结果/)).toBeNull();
+    expect(u.queryByText(/个源/)).toBeNull();
     expect(u.queryByText(/源站结果/)).toBeNull();
   });
 
-  it("单源命中区头右「1 个结果 · 1 个源」不显源名（不跳虎牙式源名）", async () => {
+  it("单源命中零计数不显源名/源数", async () => {
     await seed({ history: [] });
     rule = (u) => (u.includes("wd=")
       ? jsonRes({ list: u.includes("cms-a") ? [dualVod()] : [] })
@@ -491,11 +496,12 @@ describe("③ 搜索跨源补字段 / 区头计数单调", () => {
     const u = await render(<App />);
     const input = await openSearch(u);
     await fireEvent.changeText(input, TITLE);
-    await waitFor(() => u.getByText("1 个结果 · 1 个源"), { timeout: 6000 });
+    await waitFor(() => u.getByTestId(/^search-row-/), { timeout: 6000 });
+    expect(u.queryByText(/\d+ 个结果|个源/)).toBeNull();
     expect(u.queryByText(/源站结果/)).toBeNull();
   });
 
-  it("先到源有海报、后到源无海报同名合并：已上屏海报不丢、计数单调", async () => {
+  it("先到源有海报、后到源无海报同名合并：已上屏海报不丢", async () => {
     // 分拣注（2026-12-23 主线/perf 分离）：原用例靠 perf100x 搜索
     // 陈旧缓存先显（luna-search-cache）造「已上屏 2 源+海报、刷新
     // 1 源无海报」；主线无搜索缓存，③的等价可观测面是同轮渐进：
@@ -520,14 +526,16 @@ describe("③ 搜索跨源补字段 / 区头计数单调", () => {
     await act(async () => {
       bGate.resolve(jsonRes({ list: [dualVod(801, { vod_pic: "" })] }));
     });
-    // B 无海报后到合并：单卡、海报不丢、区头落定 2 个源不回退
-    await waitFor(() => u.getByText("1 个结果 · 2 个源"), { timeout: 6000 });
-    expect(u.getAllByLabelText(TITLE)).toHaveLength(1);
+    // B 无海报后到合并：单行、海报不丢、零计数
+    await act(async () => {});
+    await waitFor(() => expect(u.getAllByTestId(/^search-row-/)).toHaveLength(1), { timeout: 6000 });
+    expect(u.queryByText(/\d+ 个结果/)).toBeNull();
     expect(imageUris(u).some((x) => x.includes("a-poster.jpg"))).toBe(true);
-    expect(u.getByText(/2 个源 · 2024/)).toBeTruthy();
+    expect(u.getByText(/2024 ·/)).toBeTruthy();
+    expect(u.queryByText(/个源/)).toBeNull();
   });
 
-  it("异常：年份不一致同名不合并（两张卡，保护基线）", async () => {
+  it("异常：年份不一致同名不合并（两行，保护基线）", async () => {
     await seed({ history: [] });
     rule = (u) => {
       if (!u.includes("wd=")) return undefined;
@@ -538,8 +546,9 @@ describe("③ 搜索跨源补字段 / 区头计数单调", () => {
     const u = await render(<App />);
     const input = await openSearch(u);
     await fireEvent.changeText(input, TITLE);
-    await waitFor(() => expect(u.getAllByLabelText(TITLE)).toHaveLength(2), { timeout: 6000 });
-    expect(u.getByText("2 个结果 · 2 个源")).toBeTruthy();
+    await waitFor(() => expect(u.getAllByTestId(/^search-row-/)).toHaveLength(2), { timeout: 6000 });
+    expect(u.queryByText(/\d+ 个结果/)).toBeNull(); // 零计数
+    expect(u.queryByText(/个源/)).toBeNull();
   });
 });
 
@@ -560,7 +569,7 @@ describe("④ 方案 A：unsupported 提示行不显示", () => {
     const input = await openSearch(u);
     requested = [];
     await fireEvent.changeText(input, TITLE);
-    await waitFor(() => u.getByLabelText(TITLE), { timeout: 6000 });
+    await waitFor(() => u.getByTestId(/^search-row-/), { timeout: 6000 });
     expect(u.queryByText(/已跳过 \d+ 个不支持搜索的源/)).toBeNull();
     // 内部跳过照常：不支持源零搜索请求
     expect(requested.filter((e) => e.u.includes("cms-b") && e.u.includes("wd="))).toEqual([]);

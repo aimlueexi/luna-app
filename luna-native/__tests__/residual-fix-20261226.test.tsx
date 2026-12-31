@@ -115,6 +115,13 @@ const liveRegions = (utils: any, text?: string) =>
   walkAll(utils).filter((n) => n.props?.accessibilityLiveRegion === "polite" &&
     (text === undefined || JSON.stringify(n.props?.children ?? "").includes(text) ||
       (n.children || []).some((c: any) => c === text)));
+// 第二批：锁屏入口迁入顶栏「更多」抽屉，常驻栏无锁钮。
+const lockViaMore = async (utils: any) => {
+  await fireEvent.press(utils.getByLabelText("更多"));
+  await flush();
+  await fireEvent.press(utils.getByLabelText("锁定"));
+  await flush();
+};
 
 const SOURCES = [
   { id: "s1", name: "源A", api: "https://cms-a.example.com/api", enabled: true, isDefault: true },
@@ -404,20 +411,19 @@ describe("UI10a-c 骨架与 Player 交接同构", () => {
       />,
     );
 
-  it("UI10a 骨架底栏无播放钮，左组上集起排与 Player 同序", async () => {
+  it("UI10a 骨架与 Player 底栏同为五项、无播放钮与假控件", async () => {
+    const five = ["选集", "资源", "倍速", "字幕", "全屏"];
+    const fake = ["播放", "暂停", "上一集", "下一集", "画质", "音量", "锁定", "投屏", "画中画"];
     const sk: any = await renderSkeleton();
     const controls = within(sk.getByTestId("player-skeleton-controls"));
-    expect(controls.queryByLabelText("播放")).toBeNull();
-    expect(controls.queryByLabelText("暂停")).toBeNull();
-    controls.getByLabelText("上一集");
-    controls.getByLabelText("下一集");
+    for (const label of five) controls.getByLabelText(label);
+    for (const label of fake) expect(controls.queryByLabelText(label)).toBeNull();
     await act(async () => { cleanup(); });
     const { utils } = await renderPlayer();
     await emit("statusChange", { status: "readyToPlay" });
     const bar = within(utils.getByTestId("player-bottom-bar"));
-    expect(bar.queryByLabelText("播放")).toBeNull();
-    bar.getByLabelText("上一集");
-    bar.getByLabelText("下一集");
+    for (const label of five) bar.getByLabelText(label);
+    for (const label of fake) expect(bar.queryByLabelText(label)).toBeNull();
   });
 
   it("UI10c meta 同口径：骨架与 Player meta 文本一致（字段并集去重）", async () => {
@@ -563,7 +569,7 @@ describe("B1 首帧不继承旧态 + 锁屏会话级（切集/切源不解锁、
   it("锁屏会话级：锁屏后切集不解锁（守护）", async () => {
     const { utils, rerenderWith } = await renderPlayer();
     await emit("statusChange", { status: "readyToPlay" });
-    await fireEvent.press(utils.getByLabelText("锁定"));
+    await lockViaMore(utils);
     await flush();
     expect(utils.queryByLabelText("锁定")).toBeNull();
     await rerenderWith({ ep: 2 });
@@ -576,7 +582,7 @@ describe("B1 首帧不继承旧态 + 锁屏会话级（切集/切源不解锁、
   it("锁屏会话级：锁屏后切源不解锁，换片解锁（守护）", async () => {
     const { utils, rerenderWith } = await renderPlayer();
     await emit("statusChange", { status: "readyToPlay" });
-    await fireEvent.press(utils.getByLabelText("锁定"));
+    await lockViaMore(utils);
     await flush();
     await rerenderWith({ sourceApi: SOURCES[1].api });
     await flush();
@@ -584,7 +590,13 @@ describe("B1 首帧不继承旧态 + 锁屏会话级（切集/切源不解锁、
     await rerenderWith({ itemId: "cms-999", title: "另一部剧", launchTick: 1 });
     await flush();
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
+    // 换片已解锁：更多抽屉内锁屏入口重新可达（常驻栏无锁钮）
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await flush();
+    utils.getByTestId("player-more-drawer");
     utils.getByLabelText("锁定");
+    await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
+    await flush();
   });
 
   it("B1 keyed 派生静态守卫：无 effect 事后擦除 userPaused/ended/error", () => {
@@ -688,7 +700,7 @@ describe("B3 报错自动切源无视暂停/锁屏修复（D4 口径）", () => 
   it("锁屏中报错：不自动切；解锁后不追溯自动切", async () => {
     const { utils, onAutoSwitch } = await renderPlayer();
     await emit("statusChange", { status: "readyToPlay" });
-    await fireEvent.press(utils.getByLabelText("锁定"));
+    await lockViaMore(utils);
     await flush();
     await emit("statusChange", { status: "error" });
     await flush();
@@ -754,7 +766,7 @@ describe("B4 慢缓冲定时器跨态清理", () => {
     await enterSlow();
     expect(utils.queryByText("网络较慢，可尝试换源")).toBeNull();
     // 慢态下控制层在场可锁屏
-    await fireEvent.press(utils.getByLabelText("锁定"));
+    await lockViaMore(utils);
     await flush();
     await advance(2000);
     expect(utils.queryByText("网络较慢，可尝试换源")).toBeNull();
@@ -862,7 +874,7 @@ describe("B6 控制隐藏读屏暂停入口 + 状态播报", () => {
   it("锁屏期读屏只留解锁动作（无暂停 action）", async () => {
     const { utils } = await renderPlayer();
     await emit("statusChange", { status: "readyToPlay" });
-    await fireEvent.press(utils.getByLabelText("锁定"));
+    await lockViaMore(utils);
     await flush();
     const zones = walkAll(utils).filter((n) => Array.isArray(n.props?.accessibilityActions));
     const allActions = zones.flatMap((n) => n.props.accessibilityActions.map((a: any) => `${a.name} ${a.label || ""}`));
@@ -873,11 +885,11 @@ describe("B6 控制隐藏读屏暂停入口 + 状态播报", () => {
 
 // ================= B8 6 秒转圈窗口 / B9 直播慢态 =================
 describe("B8 spinner 与 hasFrame 拆分（6-8s 窗口）", () => {
-  it("6s 未出画面转圈仍在、±10 不出现；出画面转圈停 ±10 出现", async () => {
+  it("6s 未出画面转圈仍在、±10 常显；出画面转圈停", async () => {
     const { utils } = await renderPlayer();
     await advance(6300);
     expect(spinners(utils).length).toBeGreaterThanOrEqual(1);
-    expect(utils.queryByLabelText("前进10秒")).toBeNull();
+    utils.getByLabelText("前进10秒"); // ±10 首帧前常显（第二批）
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
     await emit("statusChange", { status: "readyToPlay" });
     await flush();
@@ -942,18 +954,17 @@ describe("B10 窄屏中心钮/锁钮几何（组件层）", () => {
     expect(gaps).toContain(expected);
   });
 
-  it("320 锁钮触控热区 >=44（hitSlop 补足）且尺寸 40", async () => {
+  it("320 更多抽屉锁屏行触控高 >=44，常驻栏无锁钮", async () => {
     setWindow(320, 700);
     const { utils } = await renderPlayer();
     await emit("statusChange", { status: "readyToPlay" });
-    const lock = utils.getByLabelText("锁定");
+    expect(utils.queryByLabelText("锁定")).toBeNull();
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await flush();
+    const lock = within(utils.getByTestId("player-more-drawer")).getByLabelText("锁定");
     const s = flat(lock.props.style);
-    const hit = lock.props.hitSlop || {};
-    const hitW = (s.width || 0) + (hit.left || 0) + (hit.right || 0);
-    const hitH = (s.height || 0) + (hit.top || 0) + (hit.bottom || 0);
-    expect(s.width).toBe(40);
-    expect(hitW).toBeGreaterThanOrEqual(44);
-    expect(hitH).toBeGreaterThanOrEqual(44);
+    expect(s.minHeight).toBeGreaterThanOrEqual(44);
+    expect(s.paddingVertical).toBeGreaterThanOrEqual(12);
   });
 });
 

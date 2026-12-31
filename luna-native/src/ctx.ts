@@ -36,6 +36,12 @@ export type AppCtx = {
   setWatchHistory: (v: VideoItem[] | ((p: VideoItem[]) => VideoItem[])) => void;
   myWatchlist: string[];
   setMyWatchlist: (v: string[] | ((p: string[]) => string[])) => void;
+  // 第二批追剧主动查集（可选：夹具/旧调用方不传时 Hub 回落 freshPool 口径）
+  watchlistEntries?: { id: string; snapshotEpisodes: number; addedAt: number; sourceApi?: string; lastKnownEpisodes?: number; lastHasUpdate?: boolean }[];
+  setWatchlistEntries?: (v: { id: string; snapshotEpisodes: number; addedAt: number; sourceApi?: string; lastKnownEpisodes?: number; lastHasUpdate?: boolean }[] | ((p: { id: string; snapshotEpisodes: number; addedAt: number; sourceApi?: string; lastKnownEpisodes?: number; lastHasUpdate?: boolean }[]) => { id: string; snapshotEpisodes: number; addedAt: number; sourceApi?: string; lastKnownEpisodes?: number; lastHasUpdate?: boolean }[])) => void;
+  watchlistChecking?: boolean;
+  watchlistStates?: Record<string, { hasUpdate: boolean; currentEpisodes: number }>;
+  onCheckWatchlist?: () => void;
   importedItems: any[];
   setImportedItems: (v: any[] | ((p: any[]) => any[])) => void;
   searchHistory: { keyword: string; searchedAt: number }[];

@@ -80,7 +80,8 @@ const openDetail = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("分类"));
   await waitFor(() => utils.getByText("测试剧"), WAIT);
   await fireEvent.press(utils.getByLabelText("测试剧"));
-  await waitFor(() => utils.getByText("选集 · 共 65 集"), WAIT);
+  await waitFor(() => utils.getByText(/更新至第 65 集/), WAIT); // 集数只元信息一处（第二批）
+  expect(utils.queryByText(/选集 · 共/)).toBeNull();
 };
 
 describe("详情页（批次 3）", () => {
@@ -140,11 +141,11 @@ describe("详情页（批次 3）", () => {
     getByLabelText("重新测速");
     // 点 B 源换源：详情在 B 源重开，集数变 10
     await fireEvent.press(getByLabelText("测试源B"));
-    await waitFor(() => getByText("选集 · 共 10 集"));
+    await waitFor(() => getByText(/更新至第 10 集/));
     expect(queryByText("资源与测速")).toBeNull();
   });
 
-  it("追剧切换落盘 id 列表", async () => {
+  it("追剧切换落盘条目对象（id+集数快照）", async () => {
     const utils = await render(<App />);
     await openDetail(utils);
     const { getAllByText, getByText } = utils;
@@ -154,7 +155,8 @@ describe("详情页（批次 3）", () => {
     getByText("已加入追剧");
     await waitFor(async () => {
       const stored = JSON.parse((await AsyncStorage.getItem("luna-watchlist")) || "[]");
-      expect(stored).toContain("cms-501");
+      expect(stored.map((x: any) => (typeof x === "string" ? x : x.id))).toContain("cms-501"); // 对象数组含快照，id 可读（回滚兼容）
+      expect(stored[0].snapshotEpisodes).toBe(65);
     }, WAIT);
   });
 
@@ -164,6 +166,6 @@ describe("详情页（批次 3）", () => {
     const { getByLabelText, getByDisplayValue, queryByText } = utils;
     await fireEvent.press(getByLabelText("张三"));
     await waitFor(() => getByDisplayValue("张三"));
-    expect(queryByText("选集 · 共 65 集")).toBeNull();
+    expect(queryByText(/更新至第 65 集/)).toBeNull();
   });
 });

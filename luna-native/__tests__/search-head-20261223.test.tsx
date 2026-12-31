@@ -19,6 +19,9 @@
 //    空态/失败态文案与按钮照常。搜索中总结果为 0 不显「0 个结果」。
 // ⑥ 长关键词：左标题单行截断（numberOfLines=1 且 flex:1/flexShrink:1），
 //    右侧计数不被挤压（flexShrink:0），左右同处一行（row）。
+// 【第二批口径 supersede 2026-12-31】原型屏6搜索零文案：区头只左「“关键词”」
+// +查源中右侧转圈，落定右侧为空；「N 个结果/·M 个源/已查」计数全删（方案
+// §2.13「只显 N 个结果」被原型覆盖）。下方②③⑤⑥按新口径判定，①跳过守卫不变。
 // 性能/CI 稳定：deferred 门控逐个放行、条件等待终态，无固定真实 sleep。
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
@@ -107,19 +110,24 @@ const wdRule = (byHost: Record<string, any[]>) => (u: string) => {
   return res({ list: host ? byHost[host] : [] });
 };
 const waitSettled = async (u: any) => {
-  await waitFor(() => expect(u.queryByText(/已查 \d+\/\d+ 个源/)).toBeNull(), { timeout: 6000 });
+  // 零文案（第二批原型屏6）：查源中区头右只转圈，落定转圈消失且无计数文案
+  await waitFor(() => expect(u.queryByTestId("search-loading-spinner")).toBeNull(), { timeout: 6000 });
+  expect(u.queryByText(/\d+ 个结果/)).toBeNull();
+  expect(u.queryByText(/已查 \d+\/\d+ 个源/)).toBeNull();
 };
 const expectNoSkipLine = (u: any) => {
   expect(u.queryByText(/已跳过/)).toBeNull();
   expect(u.queryByText(/个不支持搜索的源/)).toBeNull();
   expect(u.queryByText(/个不可用源/)).toBeNull();
 };
-const expectSingleHead = (u: any, q: string, right: string) => {
+const expectSingleHead = (u: any, q: string) => {
   expect(u.getAllByText(`“${q}”`)).toHaveLength(1);
   expect(u.queryByText(/搜索结果：/)).toBeNull();
   expect(u.queryByText(/源站结果/)).toBeNull();
-  expect(u.getAllByText(right)).toHaveLength(1);
-  expect(u.queryAllByText(/个结果/)).toHaveLength(1);
+  // 第二批零文案：右侧计数/源数/已查进度全不显
+  expect(u.queryAllByText(/个结果/)).toHaveLength(0);
+  expect(u.queryAllByText(/个源/)).toHaveLength(0);
+  expect(u.queryByText(/已查/)).toBeNull();
 };
 
 // 渲染树遍历（长关键词样式断言）：扁平文本 + 父节点 + 合并样式
@@ -167,7 +175,6 @@ describe("① 无跳过提示行（unsupported / circuit 都不显示，内部�
     await openSearch(u, "长征");
     await waitFor(() => u.getByText("长征大会师"), { timeout: 6000 });
     await waitSettled(u);
-    u.getByText("1 个结果 · 1 个源");
     expectNoSkipLine(u);
     expect(wdFrom("b")).toEqual([]);
   });
@@ -179,7 +186,6 @@ describe("① 无跳过提示行（unsupported / circuit 都不显示，内部�
     await openSearch(u, "长征");
     await waitFor(() => u.getByText("长征大会师"), { timeout: 6000 });
     await waitSettled(u);
-    u.getByText("1 个结果 · 1 个源");
     expectNoSkipLine(u);
     expect(wdFrom("b")).toEqual([]);
   });
@@ -194,7 +200,6 @@ describe("① 无跳过提示行（unsupported / circuit 都不显示，内部�
     await openSearch(u, "长征");
     await waitFor(() => u.getByText("长征大会师"), { timeout: 6000 });
     await waitSettled(u);
-    u.getByText("1 个结果 · 1 个源");
     expectNoSkipLine(u);
     expect(wdFrom("b")).toEqual([]);
     expect(wdFrom("c")).toEqual([]);
@@ -207,8 +212,8 @@ describe("① 无跳过提示行（unsupported / circuit 都不显示，内部�
   });
 });
 
-describe("②④ 单行区头 + 本地/源站副行区分", () => {
-  it("本地+源站同屏：左关键词右总数·贡献源数只报一次，副行区分", async () => {
+describe("②④ 单行区头零计数 + 本地/源站副行区分", () => {
+  it("本地+源站同屏：左关键词无右计数，副行年份·类别区分", async () => {
     await seed({ history: [histLocal] });
     rule = wdRule({
       a: [vod(701, "长征大会师", 2016), vod(702, "长征路", 2023)],
@@ -216,17 +221,16 @@ describe("②④ 单行区头 + 本地/源站副行区分", () => {
     });
     const u = await render(<App />);
     await openSearch(u, "长征");
-    // 本地 1 + 源站合并后 2 = 3 个结果；贡献源 a/b = 2 个源
-    await waitFor(() => u.getByText("1 个源 · 2023"), { timeout: 6000 });
+    // 本地 1 + 源站合并后 2 条同屏（区头不再报数，靠卡片本身守卫）
+    await waitFor(() => u.getByText("2023 · 电影"), { timeout: 6000 });
     await waitSettled(u);
-    u.getByText("3 个结果 · 2 个源");
-    expectSingleHead(u, "长征", "3 个结果 · 2 个源");
+    expectSingleHead(u, "长征");
     u.getByText("长征本地片");
-    u.getByText("本地 · 2016");
+    u.getByText("2016 · 电影 · 本地");
     u.getByText("长征大会师");
-    u.getByText("2 个源 · 2016");
+    u.getByText("2016 · 电影");
     u.getByText("长征路");
-    u.getByText("1 个源 · 2023");
+    u.getByText("2023 · 电影");
     expectNoSkipLine(u);
   });
 
@@ -239,26 +243,25 @@ describe("②④ 单行区头 + 本地/源站副行区分", () => {
     await openSearch(u, "长征");
     await waitFor(() => u.getByText("长征路"), { timeout: 6000 });
     await waitSettled(u);
-    expectSingleHead(u, "长征", "2 个结果 · 2 个源");
-    expect(u.queryByText(/本地 ·/)).toBeNull();
+    expectSingleHead(u, "长征");
+    expect(u.queryByText(/· 本地/)).toBeNull();
   });
 
-  it("仅本地：右「1 个结果」无「· 0 个源」，副行本地·年份", async () => {
+  it("仅本地：区头无计数，副行年份·类别·本地", async () => {
     await seed({ history: [histLocal] });
     rule = wdRule({});
     const u = await render(<App />);
     await openSearch(u, "长征");
-    await waitFor(() => u.getByText("1 个结果"), { timeout: 6000 });
-    // 等源站轮落定（进度消失）再断终态，防搜索中右值冒充
-    await waitFor(() => expect(u.queryByText(/已查 \d+\/\d+ 个源/)).toBeNull(), { timeout: 6000 });
-    expectSingleHead(u, "长征", "1 个结果");
+    await waitFor(() => u.getByText("长征本地片"), { timeout: 6000 });
+    await waitSettled(u);
+    expectSingleHead(u, "长征");
     expect(u.queryByText(/0 个源/)).toBeNull();
-    u.getByText("本地 · 2016");
+    u.getByText("2016 · 电影 · 本地");
   });
 });
 
-describe("③ 搜索中右侧已查 N/M 个源…", () => {
-  it("先回结果上屏时右显已查 1/3…只一次不显计数，落定换回总数·源数", async () => {
+describe("③ 搜索中零文案（无已查进度/无计数）", () => {
+  it("先回结果上屏时无已查文案不显计数，落定仍无计数", async () => {
     const bGate = deferred<any>();
     const cGate = deferred<any>();
     rule = (u, init) => {
@@ -271,7 +274,8 @@ describe("③ 搜索中右侧已查 N/M 个源…", () => {
     await openSearch(u, "长征");
     await waitFor(() => u.getByText("长征大会师"), { timeout: 6000 });
     await act(async () => {});
-    expect(u.queryAllByText(/已查 1\/3 个源…/)).toHaveLength(1);
+    expect(u.queryAllByText(/已查/)).toHaveLength(0);
+    expect(u.queryByTestId("search-loading-spinner")).not.toBeNull();
     expect(u.getAllByText("“长征”")).toHaveLength(1);
     expect(u.queryByText(/搜索结果：/)).toBeNull();
     expect(u.queryByText(/源站结果/)).toBeNull();
@@ -280,12 +284,12 @@ describe("③ 搜索中右侧已查 N/M 个源…", () => {
       bGate.resolve(res({ list: [vod(801, "长征路", 2023)] }));
       cGate.resolve(res({ list: [] }));
     });
-    await waitFor(() => u.getByText("2 个结果 · 2 个源"), { timeout: 6000 });
-    expect(u.queryByText(/已查 \d+\/\d+ 个源/)).toBeNull();
-    expectSingleHead(u, "长征", "2 个结果 · 2 个源");
+    await waitFor(() => u.getByText("长征路"), { timeout: 6000 });
+    await waitSettled(u);
+    expectSingleHead(u, "长征");
   });
 
-  it("搜索中 0 结果：右显已查 1/3…只一次，不显 0 个结果", async () => {
+  it("搜索中 0 结果：零文案，不显 0 个结果/空态", async () => {
     const bGate = deferred<any>();
     const cGate = deferred<any>();
     rule = (u, init) => {
@@ -296,9 +300,9 @@ describe("③ 搜索中右侧已查 N/M 个源…", () => {
     };
     const u = await render(<App />);
     await openSearch(u, "长征");
-    // 先等进度出现（新旧格式都含已查 1/3），再断方案 A 格式只一次
-    await waitFor(() => u.getByText(/已查 1\/3 个源/), { timeout: 6000 });
-    expect(u.queryAllByText(/已查 1\/3 个源…/)).toHaveLength(1);
+    await waitFor(() => expect(requested.filter((x) => x.includes("wd=")).length).toBeGreaterThanOrEqual(3), { timeout: 6000 });
+    await act(async () => {});
+    expect(u.queryAllByText(/已查/)).toHaveLength(0);
     expect(u.getAllByText("“长征”")).toHaveLength(1);
     expect(u.queryByText(/0 个结果/)).toBeNull();
     expect(u.queryByText("没有找到匹配结果")).toBeNull();
@@ -311,26 +315,27 @@ describe("③ 搜索中右侧已查 N/M 个源…", () => {
 });
 
 describe("⑤ 空结果 / 全失败异常态区头不重复不崩", () => {
-  it("空结果落定：单行头右「0 个结果」只一次，空态文案照常", async () => {
+  it("空结果落定：单行头无计数，空态文案照常", async () => {
     rule = wdRule({});
     const u = await render(<App />);
     await openSearch(u, "长征");
     await waitFor(() => u.getByText("没有找到匹配结果"), { timeout: 6000 });
-    expectSingleHead(u, "长征", "0 个结果");
+    expectSingleHead(u, "长征");
     u.getByText("换个关键词");
     expect(u.queryByText(/已查 \d+\/\d+ 个源/)).toBeNull();
     expectNoSkipLine(u);
   });
 
-  it("全源可重试失败落定：单行头右「0 个结果」只一次，partial态照常", async () => {
+  it("全源可重试失败落定：单行头无计数，partial态照常", async () => {
     rule = (u) => {
       if (u.includes("wd=")) throw new TypeError("Network request failed");
       return undefined;
     };
     const u = await render(<App />);
     await openSearch(u, "长征");
-    await waitFor(() => u.getByText(/部分源未查完/), { timeout: 6000 });
-    expectSingleHead(u, "长征", "0 个结果");
+    await waitFor(() => u.getByText("继续查找"), { timeout: 6000 });
+    expect(u.queryByText(/部分源未查完/)).toBeNull(); // 零文案：只留继续查找钮
+    expectSingleHead(u, "长征");
     u.getByText("继续查找");
     expect(u.queryByText("视频源暂时不可用")).toBeNull();
     expect(u.queryByText(/已查 \d+\/\d+ 个源/)).toBeNull();
@@ -338,28 +343,24 @@ describe("⑤ 空结果 / 全失败异常态区头不重复不崩", () => {
   });
 });
 
-describe("⑥ 长关键词截断不挤压右侧", () => {
-  it("超长关键词：左单行截断可收缩，右计数 flexShrink 0，同行 row", async () => {
+describe("⑥ 长关键词截断", () => {
+  it("超长关键词：左单行截断可收缩，同行 row 且无右计数", async () => {
     const q = "这是一个非常非常长的搜索关键词用来验证区头截断不会挤压右侧计数文字";
     rule = wdRule({ a: [vod(701, `${q}片`)] });
     const u = await render(<App />);
     await openSearch(u, q);
     await waitFor(() => u.getByText(`${q}片`), { timeout: 6000 });
     await waitSettled(u);
-    u.getByText("1 个结果 · 1 个源");
     const lefts = findNodes(u, `“${q}”`);
     const left = lefts.find(({ node }) => node.props?.numberOfLines === 1);
     expect(left).toBeTruthy();
     const leftStyle = flatStyle(left!.node);
     expect(leftStyle.flex === 1 || leftStyle.flexShrink === 1).toBe(true);
-    const rights = findNodes(u, "1 个结果 · 1 个源");
-    const right = rights.find(({ node }) => flatStyle(node).flexShrink === 0);
-    expect(right).toBeTruthy();
-    // 左右同处一行：共同父节点为 row，且直接包含左右两子节点
-    const row = [left!.parent, right!.parent].find((p) =>
-      p && flatStyle(p).flexDirection === "row" &&
-      (p.children || []).some((c: any) => flatText(c) === `“${q}”`) &&
-      (p.children || []).some((c: any) => flatText(c) === "1 个结果 · 1 个源"));
+    expect(u.queryAllByText(/个结果/)).toHaveLength(0);
+    // 区头为 row 且直接包含左标题（右侧落定为空/查源中只转圈）
+    const row = left!.parent;
     expect(row).toBeTruthy();
+    expect(flatStyle(row).flexDirection).toBe("row");
+    expect((row.children || []).some((c: any) => flatText(c) === `“${q}”`)).toBe(true);
   });
 });

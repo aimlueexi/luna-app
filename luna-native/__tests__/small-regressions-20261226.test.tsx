@@ -768,8 +768,8 @@ describe("① Player 组件：进度触摸44/视觉20、垫层结构、锚位防
     expect(g.visualH).toBe(60);
     expect(g.layoutH).toBe(72);
     expect(bottomOf(utils.getByTestId("player-subtitle-overlay"))).toBe(66);
-    // 控制钮触摸44 不让（钮列分区前提）
-    for (const label of ["上一集", "下一集", "字幕", "画质", "倍速", "选集", "资源", "全屏"]) {
+    // 控制钮触摸44 不让（钮列分区前提；第二批底栏五项，假控件已删）
+    for (const label of ["选集", "资源", "倍速", "字幕", "全屏"]) {
       const btn = within(bar).getByLabelText(label);
       const bhs = hitSlopOf(btn);
       expect(flat(btn.props.style).height + bhs.top + bhs.bottom).toBeGreaterThanOrEqual(44);
@@ -893,19 +893,18 @@ describe("②③ Player 组件：tiny/紧凑档字幕、中心上移、非320转
     expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(40, 9);
   });
 
-  it("竖390转圈上移4（非320守护）：size72不变、translateY-4、pointerEvents none 不挡暂停", async () => {
+  it("竖390独立转圈右上角（第二批）：small、absolute、pointerEvents none 不挡暂停", async () => {
     const utils = await renderPlayer();
-    // 首帧前加载态：转圈在场
-    const spinner = walkAll(utils).find((n) => n.props?.size === 72);
-    expect(spinner).toBeTruthy();
+    // 首帧前加载态：独立小转圈在场，不再绕中心暂停钮
+    const spinner = utils.getByTestId("player-buffer-spinner");
+    expect(spinner.props.size).toBe("small");
     expect(spinner.props.pointerEvents).toBe("none");
     const s = flat(spinner.props.style);
-    expect(s.width).toBe(72);
-    expect(s.height).toBe(72);
-    const ty = Array.isArray(s.transform)
-      ? s.transform.find((t: any) => typeof t?.translateY === "number")?.translateY
-      : undefined;
-    expect(ty).toBe(-4);
+    expect(s.position).toBe("absolute");
+    expect(typeof s.top).toBe("number");
+    expect(s.right).toBe(16);
+    expect(s.transform).toBeUndefined();
+    utils.getByLabelText("暂停");
   });
 });
 

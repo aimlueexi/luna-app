@@ -2,9 +2,9 @@
 // 只 QA 改用例，不改业务代码。断言即验收标准（原型
 // failure-page-prototypes.html 方案 A / all-interfaces.html ①）：
 // ① 海报压暗做背景（poster + rgba(0,0,0,0.55) 压暗层保留）+ 居中
-//    图标（新 testID="playback-failure-icon"）+ 标题「无法获取播放地址」；
+//    图标（新 testID="playback-failure-icon"）+ 标题「播放失败」；
 // ② 只留渐变重试单钮：重试恰 1 个、内含渐变填充（新
-//    testID="playback-failure-retry-gradient"，复用 GradientFill 时
+//    testID="playback-failure-retry"，复用 GradientFill 时
 //    给其外层/本身挂此 testID 即可），无「切换最快源」钮；
 // ③ 顶栏单返回：全屏「返回」恰 1 个（顶栏），可点退出，busy 时不禁用；
 // ④ 无提示词：失败说明三变体（playFailedDesc/playFailTimeout/
@@ -16,7 +16,6 @@
 //    （进度进日志，见 switch-progress-20261223）。
 import { cleanup, fireEvent, render } from "@testing-library/react-native";
 import { afterEach, describe, expect, it, jest } from "@jest/globals";
-import { StyleSheet } from "react-native";
 import { PlaybackFailureActions, PlayerSkeletonView } from "../src/PlaybackFailure";
 import { tr, trf } from "../src/i18n";
 
@@ -62,30 +61,26 @@ const CONTROL_LABELS = ["播放", "上一集", "下一集", "字幕", "画质", 
 afterEach(async () => { await cleanup(); });
 
 describe("失败页 A 结构（海报压暗+图标+标题+渐变重试单钮+顶栏单返回）", () => {
-  it("单返回/单重试/无切换最快源/无提示词/图标标题海报压暗齐全", async () => {
+  it("单返回/重试+切换资源双钮/无提示词/图标标题齐全无海报", async () => {
     const u = await renderSkeleton();
     expect(u.getAllByLabelText("返回")).toHaveLength(1);
     expect(u.getAllByLabelText("重试")).toHaveLength(1);
-    expect(u.queryByLabelText("切换最快源")).toBeNull();
+    expect(u.getAllByLabelText("切换资源")).toHaveLength(1); // 第二批双钮：切换资源开抽屉
     expect(u.queryByText("切换最快源")).toBeNull();
     for (const s of DESC_TEXTS) expect(u.queryByText(s)).toBeNull();
-    u.getByText("无法获取播放地址");
+    u.getByText("播放失败");
     u.getByTestId("playback-failure-icon");
-    // 海报 + 压暗层（.55 单层，不死黑）
-    const poster = u.getByTestId("player-skeleton-poster");
-    const shades = descendants(poster).map((n) => StyleSheet.flatten(n.props?.style) as any)
-      .filter((s) => s?.backgroundColor === "rgba(0,0,0,0.55)");
-    expect(shades.length).toBeGreaterThanOrEqual(1);
-    // 渐变重试：渐变填充在重试钮子树内
-    const retry = u.getByLabelText("重试");
-    const grads = descendants(retry).filter((n) => n.props?.testID === "playback-failure-retry-gradient");
-    expect(grads).toHaveLength(1);
+    // 纯深色无海报压暗（第二批极简）；副文案一行
+    expect(u.queryByTestId("player-skeleton-poster")).toBeNull();
+    u.getByText("当前源不可用");
+    expect(u.getByTestId("playback-failure-retry")).toBeTruthy();
+    expect(u.getByTestId("playback-failure-switch")).toBeTruthy();
     // 播放控件全隐藏
     for (const label of CONTROL_LABELS) expect(u.queryByLabelText(label)).toBeNull();
     expect(u.queryByTestId("player-skeleton-spinner")).toBeNull();
   });
 
-  it("异常变体：timeout/all-failed/no-candidate+switchDisabled 均无提示词、仍单钮单返回", async () => {
+  it("异常变体：timeout/all-failed 有池双钮，no-candidate/no-url 池空单钮，均无提示词单返回", async () => {
     for (const extra of [
       { failReason: "timeout" },
       { failReason: "all-failed" },
@@ -96,7 +91,16 @@ describe("失败页 A 结构（海报压暗+图标+标题+渐变重试单钮+顶
       for (const s of DESC_TEXTS) expect(u.queryByText(s)).toBeNull();
       expect(u.getAllByLabelText("返回")).toHaveLength(1);
       expect(u.getAllByLabelText("重试")).toHaveLength(1);
-      expect(u.queryByLabelText("切换最快源")).toBeNull();
+      // 第二批整改口径：池空整钮隐藏只留重试单钮（不置灰占位）；
+      // 有池双钮且切换可用。两种形态都守卫，防回退任一旧口径。
+      if ((extra as any).switchDisabled) {
+        expect(u.queryByLabelText("切换资源")).toBeNull();
+        expect(u.queryByTestId("playback-failure-switch")).toBeNull();
+      } else {
+        expect(u.getAllByLabelText("切换资源")).toHaveLength(1);
+        expect(u.getByLabelText("切换资源").props.accessibilityState?.disabled).toBeFalsy();
+        u.getByTestId("playback-failure-switch");
+      }
       await cleanup();
     }
   });
@@ -116,7 +120,7 @@ describe("失败页 A 结构（海报压暗+图标+标题+渐变重试单钮+顶
     expect(back.props.disabled).not.toBe(true);
   });
 
-  it("PlaybackFailureActions 本体只渲染重试单钮（播放器错误层同口径）", async () => {
+  it("PlaybackFailureActions 本体渲染重试+切换双钮（播放器错误层同口径）", async () => {
     const onAction = jest.fn();
     const u = await render(
       <PlaybackFailureActions
@@ -127,12 +131,13 @@ describe("失败页 A 结构（海报压暗+图标+标题+渐变重试单钮+顶
       />,
     );
     expect(u.getAllByLabelText("重试")).toHaveLength(1);
-    expect(u.queryByLabelText("切换最快源")).toBeNull();
+    // 本体口径：未传 switchHidden 时切换钮在场禁用；骨架/Player
+    // 池空传 switchHidden 整钮隐藏（见上异常变体单钮断言）
+    expect(u.getByLabelText("切换最快源").props.accessibilityState?.disabled).toBe(true);
     expect(u.queryByLabelText("返回")).toBeNull();
     expect(u.queryByText("没有其他可用源可切换")).toBeNull();
-    const grads = descendants(u.getByLabelText("重试"))
-      .filter((n) => n.props?.testID === "playback-failure-retry-gradient");
-    expect(grads).toHaveLength(1);
+    expect(u.getByTestId("playback-failure-retry")).toBeTruthy();
+    expect(u.getByTestId("playback-failure-switch")).toBeTruthy();
     await fireEvent.press(u.getByLabelText("重试"));
     expect(onAction).toHaveBeenCalledWith("retry");
   });

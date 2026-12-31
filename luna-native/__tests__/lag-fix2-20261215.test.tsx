@@ -289,7 +289,7 @@ describe("修复二期：封顶统一8秒落定", () => {
     const u = await render(<App />);
     await waitFor(() => u.getByLabelText("继续播"), { timeout: 4000 });
     await fireEvent.press(u.getByLabelText("继续播"));
-    await waitFor(() => u.getByText(/无法获取播放地址|加载失败/), { timeout: 6000 });
+    await waitFor(() => u.getByText(/播放失败|加载失败/), { timeout: 6000 });
     expect(u.getByLabelText("继续播")).toBeTruthy();
   });
 });

@@ -12,7 +12,7 @@
 //  6) 审查 H1 partial 按域 settled 放行、H2 旧 attempt 迟到事件不污染、
 //     H3 autoPlay 最后一集 ended 重播。
 // 只写测试不改业务代码。守护型（修前应绿）用例名带「守护」。
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Dimensions, StyleSheet } from "react-native";
@@ -492,14 +492,16 @@ describe("横屏 chip 渲染：降级只钮/直播隐藏/居中/字体封顶", (
     expect(pauseIdx).toBeGreaterThanOrEqual(0);
     expect(cueIdx).toBeGreaterThan(pauseIdx);
   });
-  it("Medium7 拖进度 geo 按底栏在场算（静态：controlsVisible 不传 showUi）", () => {
+  it("Medium7 拖进度 geo 按底栏在场算（静态：playerGeometry 传 controlsVisible 本体）", () => {
     const src = readSrc("src/Player.tsx");
-    expect(src).not.toMatch(/controlsVisible:\s*showUi/);
-    // 简写 controlsVisible, 与显式 controlsVisible: controlsVisible 均可；
-    // controlsVisible: showUi 两条断言都拦（第二条不匹配、第一条直接禁）
-    expect(src).toMatch(
-      /playerGeometry\(\{[\s\S]{0,400}?\bcontrolsVisible\b\s*(?::\s*controlsVisible\b|[,}])/,
-    );
+    // 第二批状态栏口径 statusBarHidden({controlsVisible: showUi || error})
+    // 是合法传参（竖屏随控件显隐），不与 geo 混判；守卫只盯
+    // playerGeometry 调用块内必须传 controlsVisible 本体、不得传 showUi
+    // （拖进度 scrubbing 时 showUi=false 会误算底栏不在场）。
+    const geoCall = src.match(/playerGeometry\(\{[\s\S]{0,400}?\}\)/);
+    expect(geoCall).toBeTruthy();
+    expect(geoCall![0]).not.toMatch(/controlsVisible:\s*showUi/);
+    expect(geoCall![0]).toMatch(/\bcontrolsVisible\b\s*(?::\s*controlsVisible\b|[,}])/);
   });
 });
 
@@ -517,7 +519,8 @@ describe("Medium5/6 骨架按 live/单源/meta 条件同构 Player", () => {
   });
   it("单源骨架：有源卡无切换钮、无慢态行", async () => {
     const utils = await renderSkeleton({}, { enabledCount: 1 });
-    expect(utils.queryByText("源A")).toBeTruthy();
+    // 源名顶栏+下方源卡各一处
+    expect(utils.getAllByText("源A").length).toBeGreaterThanOrEqual(2);
     expect(utils.queryAllByText("切换资源")).toHaveLength(0);
     expect(utils.queryByTestId("slow-status-row")).toBeNull();
   });
@@ -551,23 +554,38 @@ describe("Medium5/6 骨架按 live/单源/meta 条件同构 Player", () => {
     expect(node.props.children.length).toBeLessThanOrEqual(81);
     expect(node.props.numberOfLines).toBeUndefined();
   });
-  it("Low15 骨架 320 宽锁钮移位 topbar+8（非恒 36%）、顶栏 gap=0", async () => {
+  it("Low15 骨架 320 宽无常驻锁钮、更多真入口开抽屉只有比例、顶栏 gap=0", async () => {
     setWindow(320, 640);
-    const utils = await renderSkeleton();
-    const lock = utils.getByLabelText("锁定");
-    const s = flat(lock.props?.style);
-    expect(typeof s.top).toBe("number");
+    const onToggleAspect = jest.fn();
+    const utils = await renderSkeleton({}, { onToggleAspect });
+    // 第二批整改口径：骨架 loading 顶栏「更多」真入口同 Player；
+    // 抽屉只有可调比例，锁屏/投屏/画中画假项不放，常驻锁钮无
+    expect(utils.queryByLabelText("锁定")).toBeNull();
+    expect(utils.getAllByLabelText("更多")).toHaveLength(1);
+    expect(utils.getByLabelText("更多").props.accessibilityState?.disabled).toBeFalsy();
+    expect(utils.queryByTestId("skeleton-more-drawer")).toBeNull();
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await flush();
+    utils.getByTestId("skeleton-more-drawer");
+    expect(utils.getAllByLabelText("适应")).toHaveLength(1);
+    for (const label of ["锁定", "投屏", "画中画", "音量"]) {
+      expect(utils.queryByLabelText(label)).toBeNull();
+    }
+    await fireEvent.press(utils.getByLabelText("适应"));
+    expect(onToggleAspect).toHaveBeenCalledTimes(1);
     const topbar = utils.getByTestId("player-skeleton-topbar");
     expect(flat(topbar.props?.style).gap ?? 0).toBe(0);
   });
-  it("Low15/L7 锁钮触控热区>=44（尺寸+hitSlop）骨架与 Player", async () => {
+  it("Low15/L7 Player 更多抽屉锁屏行触控高>=44，骨架无锁钮", async () => {
     setWindow(320, 640);
     const sk = await renderSkeleton();
-    const lock = sk.getByLabelText("锁定");
-    const s = flat(lock.props?.style);
-    const hs = lock.props.hitSlop || {};
-    const eff = (s.width || 40) + (hs.left || 0) + (hs.right || 0);
-    expect(eff).toBeGreaterThanOrEqual(44);
+    expect(sk.queryByLabelText("锁定")).toBeNull();
+    const { utils } = await renderPlayer();
+    await emit("statusChange", { status: "readyToPlay" });
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await flush();
+    const lock = within(utils.getByTestId("player-more-drawer")).getByLabelText("锁定");
+    expect(flat(lock.props?.style).minHeight).toBeGreaterThanOrEqual(44);
   });
 });
 

@@ -378,25 +378,25 @@ describe("② 继续查找续查集（settled 可重试失败）", () => {
         if (n === 2) return res({ list: [], msg: "不支持搜索" }); // 不支持
         if (n === 3) return res({}, 404); // 确定性失败
         if (n === 4) {
-          if (attempts[n] === 1) throw unknownHost("s4.example.com"); // DNS settled 失败
-          return res({ list: [vod(keyword)] }); // 续查命中
+          if (attempts[n] <= 2) throw unknownHost("s4.example.com"); // DNS settled 失败（首查+首续查）
+          return res({ list: [vod(keyword)] }); // 二续查命中（旧 rejected 被替换）
         }
         if (n === 5) {
           if (attempts[n] <= 2) throw timeoutErr(); // 超时 settled 失败（首查+首续查）
           return res({ list: [] }); // 二续查成功空
         }
-        return res({ list: [vod(keyword)] }); // s6 首查命中
+        return res({ list: [] }); // s6 成功空（首轮 total=0 才保留继续查找钮）
       }
       if (u.includes("wd=")) return res({ list: [] });
       return res({ list: [], class: [] });
     };
     const u = await startSearch(keyword, [src(1), src(2), src(3), src(4), src(5), src(6)]);
     // 有 settled 可重试失败（s4/s5）未查成：落 partial 可继续查找，
-    // 不下完整结论
-    expect(u.queryByText(/部分源未查完/)).toBeTruthy();
+    // 不下完整结论（零文案只留钮）
+    expect(u.queryByText(/部分源未查完/)).toBeNull();
     u.getByText("继续查找");
     expect(attempts).toEqual({ 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1 });
-    // 第一次继续查找：只查 s4/s5
+    // 第一次继续查找：只查 s4/s5（仍失败，total 仍 0 钮保留）
     await act(async () => { fireEvent.press(u.getByText("继续查找")); });
     await flush();
     expect(attempts[4]).toBe(2);
@@ -404,15 +404,14 @@ describe("② 继续查找续查集（settled 可重试失败）", () => {
     expect(attempts[1]).toBe(1); // 成功空不重查
     expect(attempts[2]).toBe(1); // 不支持不重查
     expect(attempts[3]).toBe(1); // 404 不重查
-    expect(attempts[6]).toBe(1); // 已命中不重查
-    // s5 仍超时失败：仍 partial 可继续
-    expect(u.queryByText(/部分源未查完/)).toBeTruthy();
+    expect(attempts[6]).toBe(1); // 成功空不重查
+    expect(u.queryByText(/部分源未查完/)).toBeNull();
     u.getByText("继续查找");
-    // 第二次继续查找：s4 旧 rejected 已被命中替换，只剩 s5
+    // 第二次继续查找：s4 命中替换旧 rejected、s5 成功空，续查集清空
     await act(async () => { fireEvent.press(u.getByText("继续查找")); });
     await flush();
     expect(attempts[5]).toBe(3);
-    expect(attempts[4]).toBe(2); // 已替换成功，不再进续查集
+    expect(attempts[4]).toBe(3);
     expect(attempts[1]).toBe(1);
     expect(attempts[2]).toBe(1);
     expect(attempts[3]).toBe(1);
@@ -441,7 +440,7 @@ describe("② 继续查找续查集（settled 可重试失败）", () => {
     const u = await startSearch(keyword, [src(1), src(2), src(3)]);
     // 全是瞬时失败：落 partial 给继续查找，不落不可用死胡同、
     // 不冒充「没有找到」
-    expect(u.queryByText(/部分源未查完/)).toBeTruthy();
+    expect(u.queryByText(/部分源未查完/)).toBeNull(); // 零文案只留继续查找钮
     u.getByText("继续查找");
     expect(u.queryByText("视频源暂时不可用")).toBeNull();
     expect(u.queryByText("没有找到匹配结果")).toBeNull();
@@ -481,7 +480,7 @@ describe("② 继续查找续查集（settled 可重试失败）", () => {
     expect(landedAt).toBeGreaterThan(0);
     expect(landedAt - t0).toBeLessThanOrEqual(20000);
     // s2 settled DNS 失败未查成：落 partial + 继续查找
-    expect(u.queryByText(/部分源未查完/)).toBeTruthy();
+    expect(u.queryByText(/部分源未查完/)).toBeNull(); // 零文案只留继续查找钮
     u.getByText("继续查找");
     const s1Before = wdListCountBySource(1);
     const s2Before = wdListCountBySource(2);
@@ -1154,7 +1153,7 @@ describe("⑤ Reviewer 补用例 H1/M1/M2/M4/M5/Low6/Low1", () => {
       return res({ list: [], class: [] });
     };
     const u = await startSearch2(keyword, [src(1), src(2)]);
-    expect(u.queryByText(/部分源未查完/)).toBeTruthy();
+    expect(u.queryByText(/部分源未查完/)).toBeNull(); // 零文案只留继续查找钮
     recovered = true;
     await act(async () => { fireEvent.press(u.getByText("继续查找")); });
     await flush();

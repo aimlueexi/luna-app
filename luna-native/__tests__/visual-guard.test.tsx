@@ -213,10 +213,10 @@ describe("HubPage 结构守卫（三 tab + 概览卡）", () => {
   }
 });
 
-describe("PosterCard 角标/爱心/进度条样式 token", () => {
+describe("PosterCard 角标/已追标记/进度条样式 token", () => {
   const item = { id: "p1", title: "海报片", poster: "", category: "电影", progress: 40, currentUpdate: "更新至3集" };
   for (const [name, tokens] of [["dark", darkTokens], ["light", lightTokens]] as const) {
-    it(`${name}：卡宽/海报圆角/标题字号与主题色、源角标、爱心、进度填充`, async () => {
+    it(`${name}：卡宽/海报圆角/标题字号与主题色、源角标、已追标记、进度填充`, async () => {
       const onToggle = jest.fn();
       const ui = await render(
         <ThemeContext.Provider value={tokens}>
@@ -238,12 +238,13 @@ describe("PosterCard 角标/爱心/进度条样式 token", () => {
       // #fff→textOnMedia（#FFFFFF 等值，零像素变化）
       expect(tokens.textOnMedia).toBe("#FFFFFF");
       expect(flat(ui.getByText("暴风"))).toMatchObject({ fontSize: 11, color: tokens.textOnMedia });
-      // 爱心按钮：32 圆钮右上角，点按回传 id
-      expect(flat(ui.getByLabelText("取消追剧"))).toMatchObject({
-        position: "absolute", top: 6, right: 6, width: 32, height: 32, borderRadius: 16,
+      // 已追小标记：20 圆标记右上角，不可点（心形全删，第二批）
+      expect(flat(ui.getByTestId("watchlist-marker", { includeHiddenElements: true }))).toMatchObject({
+        position: "absolute", top: 6, right: 6, width: 20, height: 20, borderRadius: 10,
       });
-      await fireEvent.press(ui.getByLabelText("取消追剧"));
-      expect(onToggle).toHaveBeenCalledWith("p1", item);
+      expect(ui.getByTestId("watchlist-marker", { includeHiddenElements: true }).props.pointerEvents).toBe("none");
+      await fireEvent.press(ui.getByTestId("watchlist-marker", { includeHiddenElements: true }));
+      expect(onToggle).not.toHaveBeenCalled();
       // 进度填充：宽度 = progress%，颜色 = 品牌紫 token
       const fills = allStyles(ui.container).filter((s: any) => s && s.width === "40%");
       expect(fills).toHaveLength(1);

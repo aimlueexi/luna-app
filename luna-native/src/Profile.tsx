@@ -5,7 +5,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
-import { GradientFill } from "./GradientFill";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DEFAULT_DOUBAN_ENDPOINT, fetchWithTimeout, hashLockPassword } from "./data";
 import { tagLabel, type LangSetting } from "./i18n";
@@ -584,14 +583,14 @@ export function LockPage({ ctx }: { ctx: AppCtx }) {
         <TextInput style={styles.textInputFull} value={next} onChangeText={setNext} placeholder={t("newPasswordMin")} placeholderTextColor={C.muted} accessibilityLabel={t("newPassword")} secureTextEntry />
         <TextInput style={styles.textInputFull} value={confirm} onChangeText={setConfirm} placeholder={t("newPwdAgain")} placeholderTextColor={C.muted} accessibilityLabel={t("confirmPwdPh")} secureTextEntry />
         <Text style={styles.sheetNote}>{t("pwdHashOnly")}</Text>
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={savePassword}><GradientFill />
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={savePassword}>
           <Text style={styles.primaryBtnText}>{t("save")}</Text>
         </Pressable>
       </Sheet>
 
       <Sheet visible={showClose} title={t("turnOffLock")} closeLabel={t("close")} onClose={() => setShowClose(false)}>
         <TextInput style={styles.textInputFull} value={current} onChangeText={setCurrent} placeholder={t("lockCurrentPwd")} placeholderTextColor={C.muted} accessibilityLabel={t("lockCurrentPwd")} secureTextEntry />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmClose")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={closeProtection}><GradientFill />
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmClose")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={closeProtection}>
           <Text style={styles.primaryBtnText}>{t("confirmClose")}</Text>
         </Pressable>
       </Sheet>
@@ -675,7 +674,7 @@ export function NetworkPage({ ctx }: { ctx: AppCtx }) {
           autoCorrect={false}
           editable={hydrated}
         />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("saveProxy")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={saveProxy}><GradientFill />
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("saveProxy")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={saveProxy}>
           <Text style={styles.primaryBtnText}>{t("saveProxy")}</Text>
         </Pressable>
       </View>

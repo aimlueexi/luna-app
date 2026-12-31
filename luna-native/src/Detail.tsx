@@ -5,12 +5,14 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Animated, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
+import { Animated, Pressable, Share, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
-import { cleanHtmlText, displayTimeLeft, episodeRangeLabel, getEpisodePage, normalizeTitle, normalizeUrlKey, stripSeasonSuffix, type VideoItem, type VideoSource } from "./data";
+import { displayTimeLeft, normalizeTitle, normalizeUrlKey, stripSeasonSuffix, type VideoItem, type VideoSource } from "./data";
+import { BelowSection } from "./BelowSection";
+import { episodeStatusText } from "./playerMeta";
 import { catLabel, type LangCode } from "./i18n";
-import { PosterCard, PosterImage } from "./PosterCard";
+import { PosterImage } from "./PosterCard";
 import { isProbeFresh, probeCostMs, type ProbeResult } from "./probe";
 import { yearCompatible } from "./playbackResolve";
 import { Sheet } from "./Sheet";
@@ -127,14 +129,13 @@ export function DetailPage({
     useNativeDriver: false,
     listener: (e: any) => {
       const st = e.nativeEvent.contentOffset.y;
-      const vis = st > 170;
+      const vis = st > 200;
       if (vis !== barVisibleRef.current) {
         barVisibleRef.current = vis;
         setBarVisible(vis);
       }
     },
   });
-  const backdropTranslate = scrollY.interpolate({ inputRange: [0, 200], outputRange: [0, 60], extrapolate: "clamp" });
 
   const enabledCount = videoSources.filter((s) => s.enabled).length;
   // 测速摘要只统计新鲜 ok（N2/N3）：陈旧/未来 probedAt 不计入
@@ -160,12 +161,10 @@ export function DetailPage({
   // 摘要最快与选源同口径（L4）：streamMs 优先、缺失/非有限以 ms
   // 兜底；全非有限无最快值不显摘要（防 NaN/Infinity 上屏）
   const fastestMs = oks.length > 1 ? Math.min(...oks.map((pr) => probeCostMs(pr))) : Number.POSITIVE_INFINITY;
-  const ep = getEpisodePage(item.episodes || 1, episodePage, episodeDesc);
-  const description = cleanHtmlText(item.description || "");
 
   return (
     <View style={styles.layer} accessibilityLabel={t("detailTitle")}>
-      {/* 粘性迷你栏：滚动超过背景区（>170）时出现，滚回顶部消失 */}
+      {/* 粘性迷你栏：滚动超过头部区时出现，滚回顶部消失 */}
       {barVisible ? (
         <View style={styles.miniBar}>
           <Pressable style={styles.miniBack} onPress={onClose} accessibilityRole="button" accessibilityLabel={t("close")}>
@@ -175,63 +174,50 @@ export function DetailPage({
             {item.title}
           </Text>
           <Pressable style={styles.miniPlay} onPress={() => doPlay(histEntry?.currentEpisode || 1)}>
-            <GradientFill />
             <Feather name="play" size={14} color={C.onPurple} /><Text style={styles.miniPlayText}>{playLabel}</Text>
           </Pressable>
         </View>
       ) : null}
 
       <Animated.ScrollView style={styles.flex} onScroll={onScroll} scrollEventThrottle={16} contentContainerStyle={styles.content}>
-        {/* 16:9 背景图（视差） + 底部信息 */}
-        <View style={styles.backdrop}>
-          <Animated.View style={[styles.backdropImg, { transform: [{ translateY: backdropTranslate }] }]}>
-            <PosterImage
-              uri={item.poster}
-              sourceApi={item.cmsSourceApi}
-              style={styles.backdropPoster}
-              fallback={<View style={styles.backdropFallback} />}
-            />
-          </Animated.View>
-          <View style={styles.backdropShade} />
+        {/* 头图海报左置（第二批）：2:3 海报完整不裁，信息右置 */}
+        <View style={styles.header}>
           <Pressable style={styles.backBtn} onPress={onClose} accessibilityRole="button" accessibilityLabel={t("close")}>
-            <Feather name="arrow-left" size={21} color={C.textOnMedia} />
+            <Feather name="arrow-left" size={21} color={C.text} />
           </Pressable>
-          <View style={styles.backdropInfo}>
-            <View style={styles.chipRow}>
-              <View style={styles.catChip}>
-                <Text style={styles.catChipText}>{catLabel(lang, item.category || "电视剧")}</Text>
-              </View>
-              {item.rating ? <><Feather name="star" size={12} color={C.amber} /><Text style={styles.rating}>{item.rating}</Text></> : null}
+          <View style={styles.headerRow}>
+            <View testID="detail-header-poster" style={styles.headerPosterWrap}>
+              <PosterImage
+                uri={item.poster}
+                sourceApi={item.cmsSourceApi}
+                style={styles.headerPoster}
+                fallback={<View style={styles.headerPosterFallback} />}
+              />
             </View>
-            <Text style={styles.title} numberOfLines={2}>{item.title}</Text>
-            <Text style={styles.meta}>
-              {[item.year, ...((item.genre || []) as string[]), item.director, item.area, item.lang].filter(Boolean).join(" · ")}
-            </Text>
-            {item.currentUpdate ? <Text style={styles.meta}>{item.currentUpdate}</Text> : null}
+            <View style={styles.headerInfo}>
+              <View style={styles.chipRow}>
+                <View style={styles.catChip}>
+                  <Text style={styles.catChipText}>{catLabel(lang, item.category || "电视剧")}</Text>
+                </View>
+                {item.rating ? <><Feather name="star" size={12} color={C.amber} /><Text style={styles.rating}>{item.rating}</Text></> : null}
+              </View>
+              <Text style={styles.title} numberOfLines={3}>{item.title}</Text>
+              <Text style={styles.meta}>
+                {[item.year, ...((item.genre || []) as string[]), item.director, item.area, item.lang, episodeStatusText(item, lang)].filter(Boolean).join(" · ")}
+              </Text>
+            </View>
           </View>
         </View>
 
         <View style={styles.body}>
-          {/* 简介（折叠/展开） */}
-          {description.length > 0 ? (
-            <View style={styles.synopsis}>
-              <Text style={styles.synopsisText}>{descExpanded || description.length <= 80 ? description : `${description.slice(0, 80)}…`}</Text>
-              {description.length > 80 ? (
-                <Pressable style={styles.synopsisToggle} onPress={() => setDescExpanded(!descExpanded)}>
-                  <Text style={styles.synopsisToggleText}>{descExpanded ? t("descLess") : t("descMore")}</Text>
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null}
-
           {/* 操作栏：播放 / 追剧 / 分享 */}
           <View style={styles.actions}>
             <Pressable style={styles.playBtn} onPress={() => doPlay(histEntry?.currentEpisode || 1)}>
               <GradientFill />
-              <Feather name="play" size={16} color={C.onPurple} /><Text style={styles.playBtnText}>{playLabel}</Text>
+              <Feather name="play" size={16} color={C.onPurple} /><Text style={styles.playBtnText} numberOfLines={1} maxFontSizeMultiplier={1.3}>{playLabel}</Text>
             </Pressable>
             <Pressable style={[styles.sideBtn, inWatchlist ? styles.sideBtnOn : null]} onPress={() => onToggleWatchlist(item.id, item)}>
-              <Feather name={inWatchlist ? "check" : "plus"} size={14} color={inWatchlist ? C.purpleBright : C.text2} /><Text style={[styles.sideBtnText, inWatchlist ? styles.sideBtnTextOn : null]}>{inWatchlist ? t("inWatchlist") : t("navWatchlist")}</Text>
+              <Feather name={inWatchlist ? "check" : "plus"} size={14} color={inWatchlist ? C.onPurple : C.text2} /><Text style={[styles.sideBtnText, inWatchlist ? styles.sideBtnTextOn : null]}>{inWatchlist ? t("inWatchlist") : t("navWatchlist")}</Text>
             </Pressable>
             <Pressable
               style={styles.sideBtn}
@@ -256,116 +242,34 @@ export function DetailPage({
             </View>
           ) : null}
 
-          {/* 演员（点按跳搜索该演员） */}
-          {(item.cast || []).length > 0 ? (
-            <View style={styles.section}>
-              <Text style={styles.sectionTitle}>{t("castLabel")}</Text>
-              <View style={styles.castWrap}>
-                {(item.cast as string[]).map((name) => (
-                  <Pressable key={name} style={styles.castChip} onPress={() => onCastSearch(name)} accessibilityLabel={name}>
-                    <Text style={styles.castChipText} numberOfLines={1}>{name}</Text>
-                  </Pressable>
-                ))}
-              </View>
-            </View>
-          ) : null}
-
-          {/* 源卡：当前源 + 测速摘要 + 切换资源 */}
-          {enabledCount >= 1 ? (
-            <View style={styles.sourceCard}>
-              <Feather name="grid" size={17} color={C.purpleBright} />
-              <View style={styles.sourceMain}>
-                <Text style={styles.sourceName} numberOfLines={1}>
-                  {item.cmsSourceName || videoSources.find((s) => normalizeUrlKey(s.api) === normalizeUrlKey(item.cmsSourceApi || ""))?.name || t("localRecord")}
-                </Text>
-                {oks.length > 1 && Number.isFinite(fastestMs) ? (
-                  <Text style={styles.sourceSub}>{tf("srcSummary", { v0: oks.length, v1: fastestMs })}</Text>
-                ) : null}
-              </View>
-              {enabledCount > 1 ? (
-                <Pressable style={styles.sourceSwitch} onPress={() => setSourceSheet(true)} accessibilityRole="button" accessibilityLabel={t("switchResource")}>
-                  <GradientFill />
-                  <Feather name="repeat" size={14} color={C.onPurple} /><Text style={styles.sourceSwitchText}>{t("switchResource")}</Text>
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null}
-
-          {/* 选集：单集不显示；详情加载中先占位 */}
-          {!singleEp || failed ? (
-            <View style={styles.section}>
-              <View style={styles.episodesHead}>
-                <Text style={styles.sectionTitle}>{loading ? t("episodes") : tf("episodesTotal", { v0: item.episodes || 1 })}</Text>
-                {!loading ? (
-                  <Pressable
-                    onPress={() => {
-                      setEpisodeDesc(!episodeDesc);
-                      setEpisodePage(0);
-                    }}
-                    accessibilityLabel={episodeDesc ? t("asc") : t("desc")}
-                    style={styles.epOrderBtn}
-                  >
-                    <Text style={styles.epOrderText}>{episodeDesc ? t("desc") : t("asc")}</Text>
-                  </Pressable>
-                ) : null}
-              </View>
-              {loading ? (
-                <Text style={styles.loadingText}>{t("loadingText")}</Text>
-              ) : failed ? (
-                <Pressable onPress={onRetryDetail} accessibilityLabel={t("loadFailRetry")} style={styles.epOrderBtn}>
-                  <Text style={styles.loadingText}>{t("loadFailRetry")}</Text>
-                </Pressable>
-              ) : (
-                <>
-                  {ep.pages > 1 ? (
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rangeRow} accessibilityLabel={t("episodePagination")}>
-                      {Array.from({ length: ep.pages }).map((_, p) => (
-                        <Pressable
-                          key={p}
-                          style={[styles.chip, p === ep.page ? styles.chipActive : null]}
-                          onPress={() => setEpisodePage(p)}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: p === ep.page }}
-                          accessibilityLabel={tf("showEps", { v0: episodeRangeLabel(p, item.episodes || 1, episodeDesc) })}
-                        >
-                          <Text style={[styles.chipText, p === ep.page ? styles.chipTextActive : null]}>
-                            {episodeRangeLabel(p, item.episodes || 1, episodeDesc)}
-                            {t("epSuffix")}
-                          </Text>
-                        </Pressable>
-                      ))}
-                    </ScrollView>
-                  ) : null}
-                  <View style={styles.epGrid}>
-                    {ep.list.map((n) => (
-                      <Pressable
-                        key={n}
-                        style={[styles.epBtn, histEntry && histEntry.currentEpisode === n ? styles.epBtnCurrent : null]}
-                        onPress={() => doPlay(n)}
-                        accessibilityLabel={tf("epTitle", { v0: n })}
-                      >
-                        <Text style={[styles.epBtnText, histEntry && histEntry.currentEpisode === n ? styles.epBtnTextCurrent : null]}>{n}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                </>
-              )}
-            </View>
-          ) : null}
-
-          {/* 相关推荐 */}
-          {related.length > 0 ? (
-            <View style={styles.section}>
-              <Text style={styles.relatedTitle}>{t("relatedTitle")}</Text>
-              <View style={styles.gridWrap}>
-                {related.map((it) => (
-                  <View key={`rel-${it.id}`} style={styles.gridCell}>
-                    <PosterCard item={it} fluid onPress={() => onOpenRelated(it)} isWatchlisted={myWatchlist.includes(it.id)} onToggleWatchlist={onToggleWatchlist} toggleLabel={t(myWatchlist.includes(it.id) ? "unfollow" : "navWatchlist")} />
-                  </View>
-                ))}
-              </View>
-            </View>
-          ) : null}
+          <BelowSection
+            item={item}
+            t={t}
+            tf={tf}
+            descExpanded={descExpanded}
+            onToggleDesc={() => setDescExpanded(!descExpanded)}
+            onCastSearch={onCastSearch}
+            sourceName={enabledCount >= 1 ? (item.cmsSourceName || videoSources.find((src) => normalizeUrlKey(src.api) === normalizeUrlKey(item.cmsSourceApi || ""))?.name || t("localRecord")) : undefined}
+            sourceSub={oks.length > 1 && Number.isFinite(fastestMs) ? tf("srcSummary", { v0: oks.length, v1: fastestMs }) : undefined}
+            onSwitchSource={enabledCount > 1 ? () => setSourceSheet(true) : undefined}
+            episodes={singleEp && !failed && !loading ? null : {
+              total: item.episodes || 1,
+              current: histEntry?.currentEpisode,
+              loading,
+              failed: !!failed,
+              onRetry: onRetryDetail,
+              onSelect: (n) => doPlay(n),
+              desc: episodeDesc,
+              onToggleDesc: () => { setEpisodeDesc(!episodeDesc); setEpisodePage(0); },
+              page: episodePage,
+              onPage: setEpisodePage,
+              skeletonTestID: "episode-skeleton",
+            }}
+            related={related}
+            onOpenRelated={onOpenRelated}
+            myWatchlist={myWatchlist}
+            onToggleWatchlist={onToggleWatchlist}
+          />
         </View>
       </Animated.ScrollView>
 
@@ -408,43 +312,27 @@ const makeStyles = (C: ThemeTokens, insets: { top: number }) =>
     paddingBottom: 6,
   },
   miniBack: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
-  miniBackText: { color: C.text, fontSize: 20 },
   miniTitle: { flex: 1, color: C.text, fontSize: 15, fontWeight: "600" },
   miniPlay: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 14, paddingVertical: 8, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   miniPlayText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
-  backdrop: { width: "100%", aspectRatio: 16 / 9, backgroundColor: C.surface2, overflow: "hidden" },
-  backdropImg: { position: "absolute", top: -60, left: 0, right: 0, bottom: 0 },
-  backdropPoster: { width: "100%", height: "100%" },
-  backdropFallback: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.surface2 },
-  backdropShade: { position: "absolute", left: 0, right: 0, bottom: 0, top: 0, backgroundColor: "rgba(11,15,42,0.35)" },
-  backBtn: {
-    position: "absolute",
-    top: insets.top + 8,
-    left: 8,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: "rgba(11,15,42,0.55)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  backBtnText: { color: C.textOnMedia, fontSize: 20 },
-  backdropInfo: { position: "absolute", left: 16, right: 16, bottom: 12 },
+  header: { paddingHorizontal: 16, paddingTop: insets.top + 8 },
+  backBtn: { width: 40, height: 44, alignItems: "flex-start", justifyContent: "center" },
+  headerRow: { flexDirection: "row", gap: 14, alignItems: "flex-end", marginTop: 4 },
+  headerPosterWrap: { width: 110, aspectRatio: 2 / 3, borderRadius: 14, overflow: "hidden", backgroundColor: C.surface2 },
+  headerPoster: { width: "100%", height: "100%" },
+  headerPosterFallback: { width: "100%", height: "100%", backgroundColor: C.surface2 },
+  headerInfo: { flex: 1, paddingBottom: 6 },
   chipRow: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 6 },
   catChip: { backgroundColor: C.purple, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3 },
   catChipText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
   rating: { color: C.amber, fontSize: 13, fontWeight: "600" },
-  title: { color: C.textOnMedia, fontSize: 20, fontWeight: "700" },
-  meta: { color: C.textOnMedia2, fontSize: 13, marginTop: 4 },
+  title: { color: C.text, fontSize: 20, fontWeight: "700", lineHeight: 26 },
+  meta: { color: C.muted, fontSize: 13, marginTop: 6, lineHeight: 19 },
   body: { paddingHorizontal: 16, paddingTop: 14 },
-  synopsis: { borderTopWidth: 1, borderTopColor: C.border, paddingTop: 12 },
-  synopsisText: { color: C.text2, fontSize: 14, lineHeight: 21 },
-  synopsisToggle: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center" },
-  synopsisToggleText: { color: C.purpleBright, fontSize: 13 },
   actions: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 14 },
-  playBtn: { flex: 1, backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", minHeight: 52, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, flexDirection: "row", gap: 6 },
+  playBtn: { flex: 1, minWidth: 0, backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", minHeight: 52, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, flexDirection: "row", gap: 6 },
   playBtnText: { color: C.onPurple, fontSize: 15, fontWeight: "700" },
-  sideBtn: { backgroundColor: C.surface2, borderRadius: 999, minHeight: 52, justifyContent: "center", paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 5 },
+  sideBtn: { backgroundColor: C.surface2, borderRadius: 999, minHeight: 52, justifyContent: "center", paddingHorizontal: 12, flexShrink: 1, flexDirection: "row", alignItems: "center", gap: 5 },
   sideBtnOn: { backgroundColor: C.purple },
   sideBtnText: { color: C.text2, fontSize: 13, fontWeight: "600" },
   sideBtnTextOn: { color: C.onPurple },
@@ -452,48 +340,4 @@ const makeStyles = (C: ThemeTokens, insets: { top: number }) =>
   progressTrack: { flex: 1, height: 4, borderRadius: 2, backgroundColor: C.surface2, overflow: "hidden" },
   progressFill: { height: 4, backgroundColor: C.purple },
   progressText: { color: C.muted, fontSize: 13 },
-  section: { marginTop: 18 },
-  sectionTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
-  castWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  castChip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 10, minHeight: 44, justifyContent: "center", maxWidth: 160 },
-  castChipText: { color: C.text2, fontSize: 13 },
-  sourceCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: C.surface,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    marginTop: 18,
-    gap: 10,
-  },
-  sourceMain: { flex: 1 },
-  sourceName: { color: C.text, fontSize: 14, fontWeight: "600" },
-  sourceSub: { color: C.muted, fontSize: 13, marginTop: 2 },
-  sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 12, paddingVertical: 8, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
-  sourceSwitchText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
-  episodesHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  epOrderBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 44, justifyContent: "center" },
-  epOrderText: { color: C.purpleBright, fontSize: 13 },
-  loadingText: { color: C.muted, fontSize: 14, marginTop: 8 },
-  rangeRow: { gap: 8, flexDirection: "row", marginBottom: 10 },
-  chip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
-  chipActive: { backgroundColor: C.selected },
-  chipText: { color: C.text2, fontSize: 13 },
-  chipTextActive: { color: C.selectedText },
-  epGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  epBtn: {
-    width: 52,
-    height: 44,
-    borderRadius: 14,
-    backgroundColor: C.surface2,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  epBtnCurrent: { backgroundColor: C.purple },
-  epBtnText: { color: C.text2, fontSize: 14 },
-  epBtnTextCurrent: { color: C.onPurple, fontWeight: "700" },
-  relatedTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10, borderTopWidth: 1, borderTopColor: C.border, paddingTop: 14 },
-  gridWrap: { flexDirection: "row", flexWrap: "wrap", marginHorizontal: -5 },
-  gridCell: { width: "33.333%", paddingHorizontal: 5, marginBottom: 14 },
 });

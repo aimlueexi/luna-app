@@ -115,6 +115,12 @@ afterEach(() => {
   app.__setCategoryDeadlineMsForTest?.(null);
 });
 
+const spinnersOf = (u: any) => {
+  const out: any[] = [];
+  const walk = (n: any) => { if (!n || typeof n !== "object") return; out.push(n); (n.children || []).forEach(walk); };
+  walk(u.container);
+  return out.filter((n) => (typeof n.type === "string" ? n.type : n.type?.name) === "ActivityIndicator");
+};
 describe("B方案：熔断跳过/半开探活", () => {
   it("C1 fails>=2 熔断源搜索不发请求，不显提示行（方案 A）", async () => {
     await seed([src(1), src(2)], { "luna-source-health": { [api(1)]: circuit(2) } });
@@ -161,7 +167,11 @@ describe("B方案：熔断跳过/半开探活", () => {
     };
     const u = await render(<App />);
     await openSearch(u, "封顶不记片");
-    await waitFor(() => u.getByText(/部分源未查完/), { timeout: 5000 });
+    // 落定以封顶 abort 为据（零计数文案不再作同步点）
+    await waitFor(() => expect(aborted.some((x) => x.startsWith(api(2)) && x.includes("wd="))).toBe(true), { timeout: 5000 });
+    u.getByText("封顶不记片");
+    expect(u.queryByText(/\d+ 个结果|\d+ 个源/)).toBeNull();
+    expect(u.queryByText(/部分源未查完/)).toBeNull();
     expect(aborted.some((x) => x.startsWith(api(2)) && x.includes("wd="))).toBe(true);
     // 健康落盘防抖 500ms：条件等待落盘窗口后断言 abort 源 fails 未递增
     await waitFor(async () => expect((await healthOf(api(1)))?.lastOkAt).toBeTruthy(), { timeout: 4000 });
@@ -228,13 +238,14 @@ describe("B方案：搜索参数/继续查找", () => {
     rule = (u, opts) => {
       if (u.includes("search_subjects")) return jsonRes({ subjects: [] });
       if (u.includes("wd=") && u.startsWith(api(1))) return jsonRes({ list: [vod(102, "续查片二")] });
-      if (u.includes("wd=") && u.startsWith(api(2))) return jsonRes({ list: [vod(201, "续查片")] });
+      // 首轮无结果（total=0）才保留继续查找钮（第二批零文案）；s2 挂起进未查集
       if (u.includes("wd=")) return hangUntilAbort(opts);
       return jsonRes({ list: [], class: [] });
     };
     const u = await render(<App />);
     await openSearch(u, "续查片");
-    await waitFor(() => u.getByText(/部分源未查完/), { timeout: 5000 });
+    await waitFor(() => u.getByText("继续查找"), { timeout: 5000 });
+    expect(u.queryByText(/部分源未查完/)).toBeNull();
     expect(wdFrom(1)).toHaveLength(0); // 首轮熔断跳过
     await fireEvent.press(u.getByText("继续查找"));
     // 继续查找必须查熔断源（否则其结果永远查不到），结果合并上屏
@@ -338,7 +349,7 @@ describe("B方案：豆瓣封顶/五态互斥/0结果三区分", () => {
     expect(aborted.some((x) => x.includes("wd="))).toBe(true);
   });
 
-  it("C7a 加载态互斥：加载中不叠显空态/失败/部分文案", async () => {
+  it("C7a 加载态互斥：只转圈不叠显空态/失败/部分文案", async () => {
     await seed([src(1)]);
     rule = (u, opts) => {
       if (u.includes("search_subjects")) return jsonRes({ subjects: [] });
@@ -347,7 +358,8 @@ describe("B方案：豆瓣封顶/五态互斥/0结果三区分", () => {
     };
     const u = await render(<App />);
     await openSearch(u, "加载态片");
-    await waitFor(() => expect(u.getByText(/加载中/)).toBeTruthy(), { timeout: 4000 });
+    await waitFor(() => expect(spinnersOf(u).length).toBeGreaterThan(0), { timeout: 4000 }); // 只转圈零文案
+    expect(u.queryByText(/加载中/)).toBeNull();
     expect(u.queryByText("没有找到匹配结果")).toBeNull();
     expect(u.queryByText("视频源暂时不可用")).toBeNull();
     expect(u.queryByText(/部分源未查完/)).toBeNull();
@@ -381,7 +393,7 @@ describe("B方案：豆瓣封顶/五态互斥/0结果三区分", () => {
     expect(u.queryByText(/部分源未查完/)).toBeNull();
   });
 
-  it("C7d 有熔断跳过且健康源为空：部分未查完+继续查找，不得冒充真无结果", async () => {
+  it("C7d 有熔断跳过且健康源为空：继续查找钮，不得冒充真无结果", async () => {
     await seed([src(1), src(2)], { "luna-source-health": { [api(1)]: circuit(2) } });
     rule = (u) => {
       if (u.includes("search_subjects")) return jsonRes({ subjects: [] });
@@ -389,8 +401,8 @@ describe("B方案：豆瓣封顶/五态互斥/0结果三区分", () => {
     };
     const u = await render(<App />);
     await openSearch(u, "跳过空态片");
-    await waitFor(() => u.getByText(/部分源未查完/), { timeout: 4000 });
-    u.getByText("继续查找");
+    await waitFor(() => u.getByText("继续查找"), { timeout: 4000 });
+    expect(u.queryByText(/部分源未查完/)).toBeNull();
     expect(u.queryByText("没有找到匹配结果")).toBeNull();
     expect(wdFrom(1)).toHaveLength(0);
   });

@@ -157,34 +157,30 @@ const renderSkeleton = (status: "loading" | "failed", extra: any = {}, item: any
     />,
   );
 
-// 新口径UI10a：骨架底栏删播放钮与Player一致，控制行8钮
-const CONTROL_LABELS = [
-  "上一集", "下一集", "字幕", "画质", "倍速",
-  "选集", "资源", "全屏", "锁定", "音量", "画中画",
-];
+// 第二批：骨架底栏五项与 Player 同序；假控件全删
+const CONTROL_LABELS = ["选集", "资源", "倍速", "字幕", "全屏"];
+const FAKE_LABELS = ["上一集", "下一集", "画质", "锁定", "音量", "画中画", "投屏"];
 
 describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
-  it("loading 置灰不消失、进度行独立；failed 控件全隐藏只留顶栏单返回+渐变重试单钮（失败页 A）", async () => {
+  it("loading 五项置灰不消失、进度行独立；failed 控件全隐藏只留顶栏返回+重试/切换资源双钮", async () => {
     const onOpenSources = jest.fn();
     const onToggleLandscape = jest.fn();
     const extra = { onOpenSources, onToggleLandscape, onSelectEpisode: jest.fn() };
     const u = await renderSkeleton("loading", extra);
     for (const label of CONTROL_LABELS) u.getByLabelText(label);
+    for (const label of FAKE_LABELS) expect(u.queryByLabelText(label)).toBeNull();
     expect(u.queryByLabelText("播放")).toBeNull(); // 骨架无播放钮（交接不跳）
-    // 进度行：独立进度条+当前/总时长（原型 00:00 / --:--），不挤控制行
+    // 进度行独立不挤控制行；时长未知零文案：骨架时间位空白占位
+    // 保几何，无双 00:00/--:--（第二批未知时长只显已播口径）
     u.getByLabelText("播放进度");
-    expect(u.getAllByText("00:00").length).toBeGreaterThan(0);
-    expect(u.getAllByText("--:--").length).toBeGreaterThan(0);
-    // 取址中：除全屏/资源（有回调可点）/返回外控制行置灰，
-    // 锁定在右边缘
+    expect(u.queryByText("00:00")).toBeNull();
+    expect(u.queryByText("--:--")).toBeNull();
+    // 取址中：除全屏/资源（有回调可点）/返回外控制行置灰
     for (const label of CONTROL_LABELS.filter((x) => x !== "全屏" && x !== "资源")) {
       expect(u.getByLabelText(label).props.accessibilityState?.disabled).toBe(true);
     }
     expect(u.getByLabelText("全屏").props.accessibilityState?.disabled).toBeFalsy();
     expect(u.getByLabelText("资源").props.accessibilityState?.disabled).toBeFalsy();
-    const lockStyle = flat(u.getByLabelText("锁定").props.style);
-    expect(lockStyle.position).toBe("absolute");
-    expect(typeof lockStyle.right).toBe("number");
     await fireEvent.press(u.getByLabelText("全屏"));
     expect(onToggleLandscape).toHaveBeenCalledTimes(1);
 
@@ -199,25 +195,31 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
         {...extra}
       />,
     );
-    // 失败页 A：播放控件全隐藏（控制行/进度/锁屏/音量/画中画），
-    // 资源/全屏也不保留；只留顶栏单返回 + 图标标题 + 渐变重试单钮
-    for (const label of CONTROL_LABELS) expect(u.queryByLabelText(label)).toBeNull();
+    // 失败态：播放控件全隐藏；只留顶栏返回+图标/标题/副文案+双钮，
+    // 下方区去资源区（below-source 不渲染，简介/选集/推荐保留）
+    for (const label of [...CONTROL_LABELS, ...FAKE_LABELS]) expect(u.queryByLabelText(label)).toBeNull();
     expect(u.queryByTestId("player-skeleton-controls")).toBeNull();
     expect(u.queryByLabelText("播放进度")).toBeNull();
-    expect(u.queryByLabelText("切换最快源")).toBeNull();
+    expect(u.queryByTestId("below-source")).toBeNull();
+    u.getByTestId("below-episodes");
     expect(u.queryByText(/当前源无法播放|没有其他可用源/)).toBeNull();
     u.getByTestId("playback-failure-icon");
-    u.getByText("无法获取播放地址");
-    u.getByTestId("playback-failure-retry-gradient");
+    u.getByText("播放失败");
+    u.getByText("当前源不可用");
+    u.getByTestId("playback-failure-retry");
+    u.getByTestId("playback-failure-switch");
     expect(u.getAllByLabelText("返回")).toHaveLength(1);
     expect(u.getByLabelText("返回").props.accessibilityState?.disabled).toBeFalsy();
     expect(u.getAllByLabelText("重试")).toHaveLength(1);
+    expect(u.getAllByLabelText("切换资源")).toHaveLength(1);
+    await fireEvent.press(u.getByLabelText("切换资源"));
+    expect(onOpenSources).toHaveBeenCalledTimes(1); // 打开资源抽屉
     await fireEvent.press(u.getByLabelText("重试"));
     expect(onRetry).toHaveBeenCalledTimes(1);
     await fireEvent.press(u.getByLabelText("返回"));
     expect(onBack).toHaveBeenCalledTimes(1);
-    // 失败态不得再触发资源/横屏（控件已隐藏，无幽灵可点区）
-    expect(onOpenSources).not.toHaveBeenCalled();
+    // 失败态横屏控件已隐藏；资源只经切换资源钮触发一次
+    expect(onOpenSources).toHaveBeenCalledTimes(1);
     expect(onToggleLandscape).toHaveBeenCalledTimes(1);
   });
 
@@ -229,8 +231,9 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
     const belowText = descendants(below)
       .map((n) => (typeof n.props?.children === "string" ? n.props.children : ""))
       .join(" ");
-    expect(belowText).toContain("更新至第30集");
-    u.getByLabelText("选集 · 共 30 集"); // 选集头与Player同构拼装
+    expect(belowText).toContain("更新至第 30 集"); // 集数只在元信息一处
+    expect(belowText).not.toContain("选集 · 共");
+    expect(u.getAllByText("选集").length).toBeGreaterThan(0); // 区头只写选集
     expect(u.getAllByText("正序").length).toBeGreaterThan(0);
     // 当前集与末集可达（分页/全量均可，不得只显前12集截断）
     const ep25 = u.getByLabelText("第25集");
@@ -255,7 +258,7 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
     expect(descNode.props.numberOfLines == null || descNode.props.numberOfLines > 3).toBe(true);
   });
 
-  it("失败态竖屏几何不溢出：视频区容纳顶栏+失败区（图标/标题/重试单钮），控件隐藏；loading 控制行总宽不超屏宽", async () => {
+  it("失败态竖屏几何不溢出：视频区容纳顶栏+失败区（图标/标题/副文案/双钮），控件隐藏；loading 控制行总宽不超屏宽", async () => {
     const u = await renderSkeleton("failed", {
       onOpenSources: jest.fn(), onToggleLandscape: jest.fn(), onSelectEpisode: jest.fn(),
     });
@@ -270,17 +273,20 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
     const top = typeof actions.top === "number" ? actions.top : 0;
     const bottom = typeof actions.bottom === "number" ? actions.bottom : 0;
     const actionMin = typeof actions.minHeight === "number" ? actions.minHeight : 0;
-    // 失败页 A 内容高 172（图标64+间隔14+标题20+间隔14+重试48+呼吸12），
+    // 第二批失败内容高 200（图标64+标题20+副文案18+双钮48+间隔/呼吸），
     // 不得被顶栏预留挤出视频区；底部无控制层预留
-    expect(actionMin).toBe(172);
+    expect(actionMin).toBe(200);
     expect(bottom).toBe(0);
     expect(top + bottom + actionMin).toBeLessThanOrEqual(videoH);
     expect(u.queryByTestId("player-skeleton-controls")).toBeNull();
-    // 渐变重试单钮 220×48 胶囊不超屏宽（左右衬 16）
+    // 双钮各 min128×48 横排不超屏宽（128+间隔10+128=266≤390-32）
     const retry = flat(u.getByLabelText("重试").props.style);
-    expect(retry.width).toBe(220);
+    const sw = flat(u.getByLabelText("切换资源").props.style);
+    expect(retry.minWidth).toBe(128);
+    expect(sw.minWidth).toBe(128);
     expect(retry.minHeight).toBe(48);
-    expect(retry.width).toBeLessThanOrEqual(width - 32);
+    expect(sw.minHeight).toBe(48);
+    expect(retry.minWidth + 10 + sw.minWidth).toBeLessThanOrEqual(width - 32);
     // loading 控制行按钮总宽（含间距）不超 390 屏宽（播放器同宽口径保留）
     const lu = await renderSkeleton("loading", {
       onOpenSources: jest.fn(), onToggleLandscape: jest.fn(), onSelectEpisode: jest.fn(),
@@ -289,14 +295,14 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
     const pressables = descendants(controls).filter(
       (n) => n.props?.accessibilityLabel && CONTROL_LABELS.includes(n.props.accessibilityLabel),
     );
-    expect(pressables.length).toBe(8); // 控制行8钮（删播放后）
+    expect(pressables.length).toBe(5); // 控制行五项
     const totalW = pressables.reduce((sum, n) => {
       const st = flat(n.props.style);
       return sum + (st.width ?? st.minWidth ?? 44);
     }, 0);
     expect(totalW).toBeLessThanOrEqual(width);
   });
-  it("底衬/压暗/浅色对比/黑底：loading 顶栏控制行半透明底、失败海报压暗.55单层无.78遮罩顶栏透明、根底随主题、当前集白字", async () => {
+  it("底衬/纯深色失败/浅色对比/黑底：loading 顶栏控制行半透明底、失败无海报无压暗顶栏透明、根底随主题、当前集白字", async () => {
     Object.assign(mockInsets, { top: 24, left: 20, bottom: 34, right: 20 });
     const u = await render(
       <ThemeContext.Provider value={lightTokens}>
@@ -313,17 +319,15 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
     // 根底随主题（浅色不整屏黑底），视频区保持黑底
     expect(flat(u.getByTestId("player-skeleton").props.style).backgroundColor).toBe(lightTokens.bg);
     expect(flat(u.getByTestId("player-skeleton-video").props.style).backgroundColor).toBe(lightTokens.playerBg);
-    // 失败页 A：顶栏透明（不叠底衬），无控制行，无 .78 失败遮罩；
-    // 海报压暗 .55 单层（原型 dim），不双层叠暗
+    // 第二批失败纯深色：顶栏透明、无控制行、无海报、无压暗/遮罩层
     expect(flat(u.getByTestId("player-skeleton-topbar").props.style).backgroundColor).toBe("transparent");
     expect(u.queryByTestId("player-skeleton-controls")).toBeNull();
+    expect(u.queryByTestId("player-skeleton-poster")).toBeNull();
     const videoStyles = descendants(u.getByTestId("player-skeleton-video")).map((n) => flat(n.props?.style));
-    expect(videoStyles.some((st) => st.backgroundColor === "rgba(0,0,0,0.78)")).toBe(false);
-    const posterStyles = descendants(u.getByTestId("player-skeleton-poster")).map((n) => flat(n.props?.style));
-    expect(posterStyles.filter((st) => st.backgroundColor === "rgba(0,0,0,0.55)")).toHaveLength(1);
+    expect(videoStyles.some((st) => ["rgba(0,0,0,0.78)", "rgba(0,0,0,0.55)"].includes(st.backgroundColor))).toBe(false);
     u.getByTestId("playback-failure-icon");
-    u.getByTestId("playback-failure-retry-gradient");
-    // loading 顶栏/控制行底衬 rgba(0,0,0,.35)（原型）保留，文字压海报可读
+    u.getByTestId("playback-failure-retry");
+    // loading 顶栏/控制行底衬 mediaShade token 保留，文字压海报可读
     const lu = await render(
       <ThemeContext.Provider value={lightTokens}>
         <PlayerSkeletonView
@@ -336,7 +340,7 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
         />
       </ThemeContext.Provider>,
     );
-    expect(flat(lu.getByTestId("player-skeleton-topbar").props.style).backgroundColor).toBe("rgba(0,0,0,0.35)");
+    expect(flat(lu.getByTestId("player-skeleton-topbar").props.style).backgroundColor).toBe(lightTokens.mediaShade);
     // 小退步①同步（CR-20261226-small-regressions）：控制行容器改
     // 透明底+顶部垫层 12，半透明底衬下移至 absolute 背景层
     // （top=垫层、bottom=0、pointerEvents none，视觉栏高不变）；
@@ -347,7 +351,7 @@ describe("UI 骨架控制行元素齐全/资源横屏可点", () => {
       if (n === controlsNode) return false;
       const st = flat(n.props?.style);
       return st.position === "absolute" && st.top === 12 && st.bottom === 0
-        && st.backgroundColor === "rgba(0,0,0,0.35)"
+        && st.backgroundColor === lightTokens.mediaShade
         && n.props?.pointerEvents === "none";
     });
     expect(bgLayers).toHaveLength(1);

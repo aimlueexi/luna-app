@@ -2,9 +2,9 @@
 // 并发 6、同词有结果不重查/全失败可重试、查全部源、不动 UI）。
 // 方案：~/workspace/proactivity/2026-12-22-search-budget/architect-scheme.md §7。
 // 只 QA 改用例，开发只改业务代码。断言即验收标准，不得降标：
-// ① 预算下限：已启动源 list 腿预算 ∈[3000,4000]ms（effective=6000 时
-//    listCap=clamp(6000-1500,3000,4000)=4000）；remain<4000 的源零请求、
-//    进 unchecked 落部分态，永不出现 400ms 级腿预算。
+// ① 预算下限（第二批 §2.13）：list 腿帽 clamp(effective-1500,2500,3000)，
+//    effective=6000 时 3000；首波 remain<4000 不启动，封顶内剩余>=2500
+//    自动续查一波未查源（waveMin 2500），永不出现 400ms 级腿预算。
 // ② 落态保证：fetch 永不落定（不响应 abort）时封顶 12s+0.5s 内落部分态
 //    +继续查找、loading 结束；迟到结果不回写。默认封顶 12000ms。
 // ③ 去重：历史点按+提交、填充+提交同词每源只查 1 次且结果不被清；
@@ -13,7 +13,7 @@
 //    且不显提示行（2026-12-23 方案 A，内部计数查日志见 search-head）；
 //    data 层合成 {msg,list:[]}；分类/详情/豆瓣正常 JSON 回归不受影响。
 // ⑤ 纯健康序+并发 6：健康序前 6 先启动，慢默认源不占首槽，在途 ≤6；
-//    先回先显+进度「已查 N/M」。
+//    先回先显、搜索零文案（无已查进度/部分横幅，有结果 partial 无续查钮）。
 // ⑥ 异常：全失败落失败态、全空落空态、源池空零请求+去配置、换词作废旧轮。
 // 性能/CI 稳定：deferred 门控逐个放行、假时钟推进预算、条件等待；
 // 无固定真实 sleep（仅 waitFor 超时上限），不靠 mock 延迟定预算数值。
@@ -151,7 +151,7 @@ describe("方案A：封顶与预算下限", () => {
     expect(__getSearchDeadlineMsForTest()).toBe(12000);
   });
 
-  it("B2 单源 list 腿预算 ∈[3000,4000]ms：3000 前不 abort、4000 内超时落态", async () => {
+  it("B2 单源 list 腿帽 ∈[2500,3000]ms：2500 前不 abort、3000 内超时落态", async () => {
     await seed([src(1, { isDefault: true })]);
     rule = (u, init) => (u.includes("wd=") ? hangUntilAbort(init) : defaultRule(u));
     const u = await render(<App />);
@@ -161,18 +161,18 @@ describe("方案A：封顶与预算下限", () => {
     await advance(0);
     expect(wdEntries()).toHaveLength(1);
     const entry = wdEntries()[0];
-    await advance(2999);
-    expect(entry.abortAt).toBeUndefined(); // list 腿下限 3000，未被切小
-    await advance(1001);
+    await advance(2499);
+    expect(entry.abortAt).toBeUndefined(); // list 腿帽下限 2500，未被切小
+    await advance(501);
     expect(entry.abortAt).toBeDefined();
-    expect(entry.abortAt! - entry.at).toBeGreaterThanOrEqual(3000);
-    expect(entry.abortAt! - entry.at).toBeLessThanOrEqual(4000);
-    // 超时即落态（部分态或失败态），不再转圈等满封顶
-    expect(u.queryByText(/部分源未查完/) || u.queryByText("视频源暂时不可用")).toBeTruthy();
-    expect(u.queryByText(/加载中/)).toBeNull();
+    expect(entry.abortAt! - entry.at).toBeGreaterThanOrEqual(2500);
+    expect(entry.abortAt! - entry.at).toBeLessThanOrEqual(3000);
+    // 超时即落态：零文案，只留继续查找钮，不再转圈等满封顶
+    u.getByText("继续查找");
+    expect(u.queryByText(/部分源未查完|已查|加载中/)).toBeNull();
   });
 
-  it("B3 13 源晚波 remain<4000 不启动进 unchecked，已启动腿预算全部 ≥3000", async () => {
+  it("B3 13 源首波晚落定自动续查第二波，剩余源进 unchecked、腿预算全部 ≥2500", async () => {
     const sources = Array.from({ length: 13 }, (_, i) => src(i + 1, i === 12 ? { isDefault: true } : {}));
     await seed(sources, {
       "luna-source-health": {
@@ -194,22 +194,26 @@ describe("方案A：封顶与预算下限", () => {
       wdEntries().forEach((e) => gateFor(e.u).resolve(res({ list: [vod(wdSourceOf(e.u), "预算片")] })));
     });
     await advance(0);
-    // 后排源零请求（不发注定超时的请求），不靠封顶 abort 兜底
-    expect(wdSources()).toEqual(started);
-    await advance(4000); // 越过封顶+0.5s
-    expect(wdSources()).toEqual(started);
-    u.getByText(/部分源未查完/);
-    u.getByText("继续查找");
-    // 已启动源 list 腿 abort 时刻距启动全部 ≥3000（无 400ms 级腿）
+    // 首波 remain=3500<4000 不在首波启动后排；首轮落定后剩余>=2500
+    // 自动续查第二波 6 源（7-12），第 13 源仍 unchecked
+    expect(started).toEqual(new Set([1, 2, 3, 4, 5, 6]));
+    expect(wdSources()).toEqual(new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]));
+    await advance(4000); // 越过封顶+0.5s，第二波在途被封顶 abort
+    expect(wdSources()).toEqual(new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]));
+    // 有结果 partial 零文案、无继续查找钮（方案取舍，见 QA 报告）
+    u.getByText("预算片");
+    expect(u.queryByText(/部分源未查完|已查|加载中/)).toBeNull();
+    expect(u.queryByText("继续查找")).toBeNull();
+    // 已启动源 abort 时刻距启动全部 ≥2500（无 400ms 级腿）
     wdEntries().forEach((e) => {
       expect(e.abortAt).toBeDefined();
-      expect(e.abortAt! - e.at).toBeGreaterThanOrEqual(3000);
+      expect(e.abortAt! - e.at).toBeGreaterThanOrEqual(2500);
     });
   });
 });
 
 describe("方案A：落态保证", () => {
-  it("B4 fetch 永不落定：封顶+0.5s 内落部分态，迟到结果不回写", async () => {
+  it("B4 fetch 永不落定：封顶+0.5s 内落态零文案，迟到结果不回写", async () => {
     await seed([src(1, { isDefault: true }), src(2), src(3)]);
     rule = (u) => {
       if (!u.includes("wd=")) return defaultRule(u);
@@ -224,14 +228,15 @@ describe("方案A：落态保证", () => {
     await advance(0);
     u.getByText("落态片"); // 先回结果已上屏
     await advance(12500); // 封顶 12000 + 0.5s
-    u.getByText(/部分源未查完/);
-    u.getByText("继续查找");
-    expect(u.queryByText(/加载中/)).toBeNull();
-    // 迟到 resolve 不回写界面、不改进度
+    // 有结果 partial：零文案、无继续查找钮、loading 结束
+    expect(u.queryByText(/部分源未查完|已查|加载中/)).toBeNull();
+    expect(u.queryByText("继续查找")).toBeNull();
+    expect(u.queryByText(/\d+ 个结果|\d+ 个源/)).toBeNull(); // 零计数文案
+    u.getByText("落态片");
+    // 迟到 resolve 不回写界面
     await act(async () => { resolveAllGates(res({ list: [vod(202, "落态片迟到")] })); });
     await advance(100);
     expect(u.queryByText("落态片迟到")).toBeNull();
-    u.getByText(/部分源未查完/);
     u.getByText("落态片");
   });
 });
@@ -274,8 +279,8 @@ describe("方案A：提交去重", () => {
     const u = await render(<App />);
     const input = await openPanel(u);
     await fireEvent.changeText(input, "失败片");
-    await waitFor(() => u.getByText(/部分源未查完/), { timeout: 4000 });
-    u.getByText("继续查找");
+    await waitFor(() => u.getByText("继续查找"), { timeout: 4000 });
+    expect(u.queryByText(/部分源未查完|已查/)).toBeNull();
     expect(u.queryByText("视频源暂时不可用")).toBeNull(); // 不落死胡同
     expect(u.queryByText("没有找到匹配结果")).toBeNull();
     expect(wdCountFrom(1)).toBe(1);
@@ -283,7 +288,7 @@ describe("方案A：提交去重", () => {
     await fireEvent.press(u.getByText("继续查找")); // 续查集=两可重试失败源
     await waitFor(() => expect(wdCountFrom(1)).toBe(2), { timeout: 4000 });
     await waitFor(() => expect(wdCountFrom(2)).toBe(2), { timeout: 4000 });
-    await waitFor(() => u.getByText(/部分源未查完/), { timeout: 4000 });
+    await waitFor(() => u.getByText("继续查找"), { timeout: 4000 });
   });
 
   it("B7 继续查找只查 unchecked+熔断源，已查源不重查", async () => {
@@ -301,19 +306,24 @@ describe("方案A：提交去重", () => {
     await advance(0);
     const started = wdSources();
     expect(started.has(8)).toBe(false); // 熔断源首轮跳过
-    await advance(8500); // 首波迟到落定，remain<4000 后排不启动
+    await advance(8500); // 首波迟到落定（成功空），remain=3500
     await act(async () => {
-      wdEntries().forEach((e) => gateFor(e.u).resolve(res({ list: [vod(wdSourceOf(e.u), "续查片")] })));
+      wdEntries().forEach((e) => gateFor(e.u).resolve(res({ list: [] })));
     });
     await advance(0);
-    expect(wdSources()).toEqual(started);
-    await advance(4000);
-    u.getByText(/部分源未查完/);
+    // 自动续查第二波只启动 unchecked 源7（熔断源8 不在自动波内）
+    expect(wdSources()).toEqual(new Set([...started, 7]));
+    expect(wdCountFrom(8)).toBe(0);
+    await advance(4000); // 源7 在途被封顶 abort，total=0 partial 只留继续查找钮
+    u.getByText("继续查找");
+    expect(u.queryByText(/部分源未查完|已查|加载中/)).toBeNull();
     const before = new Map([...started].map((n) => [n, wdCountFrom(n)]));
     await actFire(() => fireEvent.press(u.getByText("继续查找")));
     await advance(0);
-    // 只新查 unchecked(7)+熔断(8)，已查源计数不变
+    // 手动继续查找只查可重试未知(7 在途超时)+熔断(8)，成功空已查源不重查
     expect(wdSources()).toEqual(new Set([...started, 7, 8]));
+    expect(wdCountFrom(7)).toBe(2);
+    expect(wdCountFrom(8)).toBe(1);
     before.forEach((c, n) => expect(wdCountFrom(n)).toBe(c));
     await act(async () => {
       wdEntries()
@@ -324,7 +334,8 @@ describe("方案A：提交去重", () => {
     await advance(0);
     u.getByText("续查片七");
     u.getByText("续查片八");
-    expect(u.queryByText(/部分源未查完/)).toBeNull();
+    expect(u.queryByText(/部分源未查完|已查/)).toBeNull();
+    expect(u.queryByText("继续查找")).toBeNull();
   });
 });
 
@@ -409,7 +420,7 @@ describe("方案A：纯健康序/并发/先回先显", () => {
     expect(maxActive).toBe(6);
   });
 
-  it("B11 先回先显：进度已查 1/3，首结果不等其余源即上屏", async () => {
+  it("B11 先回先显零文案：首结果不等其余源即上屏，无已查进度", async () => {
     await seed([src(1, { isDefault: true }), src(2), src(3)]);
     rule = (u) => (u.includes("wd=") ? gateFor(u).promise : defaultRule(u));
     const u = await render(<App />);
@@ -423,7 +434,10 @@ describe("方案A：纯健康序/并发/先回先显", () => {
     await act(async () => {
       wdEntries().filter((e) => e.u.includes("ac=videolist")).forEach((e) => gateFor(e.u).resolve(res({ list: [] })));
     });
-    await waitFor(() => u.getByText(/已查 1\/3/), { timeout: 4000 });
+    // s1 已落定但零文案：无已查进度、无结果冒充落态
+    await act(async () => {});
+    expect(u.queryByText(/已查|部分源未查完|加载中/)).toBeNull();
+    expect(u.queryByText("先回片")).toBeNull();
     await act(async () => { gateFor(entryOf(2).u).resolve(res({ list: [vod(201, "先回片")] })); });
     await waitFor(() => u.getByText("先回片"), { timeout: 4000 });
     // s3 仍挂起：结果已上屏，无部分态/失败态冒充落态

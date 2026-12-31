@@ -367,13 +367,16 @@ describe("S13 旋转 pending 控件禁用（全屏 toggle 除外）", () => {
     await fireEvent.press(utils.getByLabelText("全屏"));
     await flush();
     // pending 期控件禁用（属性口径）
-    for (const label of ["暂停", "下一集", "字幕", "画质", "倍速", "选集", "资源", "锁定", "返回"]) {
+    for (const label of ["暂停", "选集", "资源", "倍速", "字幕", "更多", "返回"]) {
       expect(isDisabled(utils.getByLabelText(label))).toBe(true);
     }
-    // 点按无效（行为口径）：暂停不暂停、下一集不切集
+    for (const label of ["上一集", "下一集", "画质", "音量", "锁定"]) {
+      expect(utils.queryByLabelText(label)).toBeNull(); // 假控件删/锁屏进抽屉
+    }
+    // 点按无效（行为口径）：暂停不暂停、选集不切集不开抽屉
     mockPlayer.pause.mockClear();
     await fireEvent.press(utils.getByLabelText("暂停"));
-    await fireEvent.press(utils.getByLabelText("下一集"));
+    await fireEvent.press(utils.getByLabelText("选集"));
     await flush();
     expect(mockPlayer.pause).not.toHaveBeenCalled();
     expect(cur.ep).toBe(1);
@@ -430,7 +433,8 @@ describe("S13 旋转 pending 控件禁用（全屏 toggle 除外）", () => {
     await fireEvent.press(utils.getByLabelText("退出全屏"));
     await flush();
     expect(isDisabled(utils.getByLabelText("暂停"))).toBe(true);
-    expect(isDisabled(utils.getByLabelText("锁定"))).toBe(true);
+    expect(isDisabled(utils.getByLabelText("更多"))).toBe(true); // 锁屏入口随更多禁用
+    expect(utils.queryByLabelText("锁定")).toBeNull();
     mockPlayer.pause.mockClear();
     await fireEvent.press(utils.getByLabelText("暂停"));
     await flush();
@@ -445,7 +449,7 @@ describe("S17 直播边缘恢复（断流重连/边缘追赶，暂停不自动�
   const replaceUris = () =>
     mockPlayer.replace.mock.calls.map((c: any[]) => String(c[0]?.uri || c[0] || ""));
   const failureVisible = (utils: any) =>
-    utils.queryAllByText(/播放失败|无法获取播放地址/).length > 0;
+    utils.queryAllByText(/播放失败|播放失败/).length > 0;
 
   it("S17a 直播断流自动重连同一流，恢复后错误层不残留", async () => {
     const { utils } = await renderPlayer({ live: true });
@@ -561,11 +565,16 @@ describe("S17 直播边缘恢复（断流重连/边缘追赶，暂停不自动�
 
 // ================= 锁屏会话级 =================
 describe("锁屏会话级（切集/切源不解锁，换片/退出重进解锁）", () => {
+  const lockViaMore = async (utils: any) => {
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await flush();
+    await fireEvent.press(utils.getByLabelText("锁定"));
+    await flush();
+  };
   it("锁屏后切集不解锁（守护）", async () => {
     const { utils, rerenderWith } = await renderPlayer();
     await emit("statusChange", { status: "readyToPlay" });
-    await fireEvent.press(utils.getByLabelText("锁定"));
-    await flush();
+    await lockViaMore(utils);
     expect(utils.queryByLabelText("锁定")).toBeNull();
     await rerenderWith({ ep: 2 });
     await flush();
@@ -576,28 +585,33 @@ describe("锁屏会话级（切集/切源不解锁，换片/退出重进解锁�
   it("锁屏后切源不解锁、换片解锁（守护）", async () => {
     const { utils, rerenderWith } = await renderPlayer();
     await emit("statusChange", { status: "readyToPlay" });
-    await fireEvent.press(utils.getByLabelText("锁定"));
-    await flush();
+    await lockViaMore(utils);
     await rerenderWith({ sourceApi: SOURCES[1].api });
     await flush();
     expect(utils.queryAllByLabelText("暂停")).toHaveLength(0);
     await rerenderWith({ itemId: "cms-999", title: "另一部剧", launchTick: 1 });
     await flush();
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
+    expect(utils.queryByLabelText("锁定")).toBeNull(); // 未开抽屉不常驻
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await flush();
     utils.getByLabelText("锁定");
   });
 
   it("退出播放器重进同一片解锁，不残留锁屏（守护）", async () => {
     const first = await renderPlayer();
     await emit("statusChange", { status: "readyToPlay" });
-    await fireEvent.press(first.utils.getByLabelText("锁定"));
-    await flush();
+    await lockViaMore(first.utils);
     expect(first.utils.queryByLabelText("锁定")).toBeNull();
     await act(async () => { first.utils.unmount(); });
     // App 退出后重进同一片：组件重挂 + launchTick 递增
     const second = await renderPlayer({ launchTick: 1 });
     await flush();
+    expect(second.utils.queryByLabelText("锁定")).toBeNull();
+    await fireEvent.press(second.utils.getByLabelText("更多"));
+    await flush();
     second.utils.getByLabelText("锁定");
+    await fireEvent.press(second.utils.getAllByLabelText("关闭").at(-1)!);
     expect(second.utils.getAllByLabelText("暂停")).toHaveLength(1);
     expect(second.utils.queryByTestId("player-bottom-bar")).not.toBeNull();
   });

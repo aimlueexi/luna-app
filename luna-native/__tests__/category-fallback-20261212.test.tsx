@@ -153,7 +153,8 @@ describe("分类兜底方案A（2026-12-12）", () => {
     // CI 间隔 >2.4s 过期必超时。故进页后立即新鲜捕获 Toast（2.4s 窗口内，
     // 证明进页兜底切换到乙源），再点具体签；具体签换源由「乙动作」+
     // t=66 + 无 t=6 证明，断言不弱化（Toast 还收紧到乙源）。
-    await waitFor(() => expect(u.queryByText(/已切换数据源：乙源/)).not.toBeNull(), { timeout: 8000 });
+    await waitFor(() => u.getByText("乙全部"), { timeout: 8000 }); // 进页兜底切乙源上屏
+    expect(u.queryByText(/已切换数据源/)).toBeNull(); // 第二批删数据源 toast
     await waitFor(() => u.getByLabelText("动作片"));
     requested = [];
     await fireEvent.press(u.getByLabelText("动作片"));
@@ -162,15 +163,14 @@ describe("分类兜底方案A（2026-12-12）", () => {
     expect(requested.some((x) => x.startsWith(B) && x.includes("t=66"))).toBe(true);
   });
 
-  it("具体签：新源无同名签→回全部并提示", async () => {
+  it("具体签：新源无同名签→回全部（无 toast）", async () => {
     scenario = "no-same";
     await seed(srcAB);
     const u = await render(<App />);
     await fireEvent.press(u.getByLabelText("分类"));
     await waitFor(() => u.getByLabelText("动作片"));
     await fireEvent.press(u.getByLabelText("动作片"));
-    // Toast 同上：先单独捕获 Toast，再等列表/分类签稳定标记
-    await waitFor(() => expect(u.queryByText(/已切换数据源/)).not.toBeNull(), { timeout: 8000 });
+    expect(u.queryByText(/已切换数据源/)).toBeNull(); // 删 toast，只看内容落定
     await waitFor(() => {
       u.getByText("乙全部");
       u.getByLabelText("喜剧片");

@@ -143,29 +143,32 @@ describe("边距白名单守卫：页面 16 / 网格 11+5 / 顶栏光学 8", () 
     }
   });
 
-  it("左右对页面边距 16：filterRow 左 16 / backdropInfo 左右 16 / Sheet body 16+inset", () => {
+  it("左右对页面边距 16：filterRow 左 16 / Detail 左置头图 header 左右 16 / Sheet body 16+inset", () => {
     expect(numProp(styleBlock("App.tsx", "filterRow"), "paddingLeft")).toBe(16);
-    const info = styleBlock("src/Detail.tsx", "backdropInfo");
-    expect(numProp(info, "left")).toBe(16);
-    expect(numProp(info, "right")).toBe(16);
+    // 第二批详情头图海报左置：backdropInfo 已删，header paddingHorizontal=16
+    const info = styleBlock("src/Detail.tsx", "header");
+    expect(numProp(info, "paddingHorizontal")).toBe(16);
     const sheetBody = styleBlock("src/Sheet.tsx", "body");
     expect(sheetBody).toMatch(/paddingLeft:\s*16\s*\+/);
     expect(sheetBody).toMatch(/paddingRight:\s*16\s*\+/);
   });
 
-  it("网格公式锁定 11+5=16（gridWrap/doubanGrid 禁止顺手改 16）", () => {
-    expect(numProp(styleBlock("App.tsx", "gridWrap"), "paddingHorizontal")).toBe(11);
-    expect(numProp(styleBlock("App.tsx", "doubanGrid"), "paddingHorizontal")).toBe(11);
+  it("网格边距：分类骨架 11+5=16，豆瓣横滚/搜索行/分类行恒 16", () => {
+    // 第二批豆瓣改横滚（rowContent 16）、搜索改行列表（searchRow 16）、
+    // 分类改 FlatList（gridRow 16，PAGE16 已锁）；11 只剩分类骨架格
+    expect(numProp(styleBlock("App.tsx", "categorySkeletonGrid"), "paddingHorizontal")).toBe(11);
+    expect(numProp(styleBlock("App.tsx", "rowContent"), "paddingHorizontal")).toBe(16);
+    expect(numProp(styleBlock("App.tsx", "searchRow"), "paddingHorizontal")).toBe(16);
+    const app = stripComments(read("App.tsx"));
+    expect(app).not.toMatch(/\bdoubanGrid:/);
+    expect(app).not.toMatch(/\bgridWrap:/);
   });
 
-  it("网格 cell 锁定 paddingHorizontal=5（11+5=16 公式另一半，四处同口径）", () => {
-    // gridCell: App 搜索/豆瓣格、Detail 相关推荐格、Player 相关推荐格；
-    // relatedCell: 骨架相关推荐格（同公式同值）
+  it("网格 cell 锁定 paddingHorizontal=5（11+5=16 公式另一半）", () => {
+    // gridCell 只剩 BelowSection 相关推荐格（详情/Player/骨架共用）；
+    // App 搜索已改行列表无 gridCell（searchRow 16 见上）
     const CELLS: [string, string][] = [
-      ["App.tsx", "gridCell"],
-      ["src/Detail.tsx", "gridCell"],
-      ["src/Player.tsx", "gridCell"],
-      ["src/PlaybackFailure.tsx", "relatedCell"],
+      ["src/BelowSection.tsx", "gridCell"],
     ];
     for (const [f, name] of CELLS) {
       expect([f, name, numProp(styleBlock(f, name), "paddingHorizontal")])

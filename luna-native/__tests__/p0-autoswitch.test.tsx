@@ -266,19 +266,20 @@ const settleProbes = async (utils: any) => {
   await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
   await waitFor(() => expect(utils.queryByText("资源与测速")).toBeNull(), { timeout: 15000 });
 };
-// Toast 2.4s 过期：报错 emit 经 act 同步 flush 后立即断言，不用 waitFor 轮询碰运气（规范7.3）
-const emitErrorExpectToast = async (utils: any, toast: string) => {
+// 第二批换源无 toast：报错后源名直接更新为胜出源，且无自动切换文案
+const emitErrorExpectSource = async (utils: any, sourceName: string) => {
   await emit("statusChange", { status: "error" });
-  utils.getByText(toast);
+  expect(utils.queryByText(/已自动切换/)).toBeNull();
+  expect(utils.getAllByText(sourceName).length).toBeGreaterThanOrEqual(1);
 };
 
 describe("P0：播放失败自动切源", () => {
-  it("P0-1.1 播放报错后探活选最快其他源自动切并 Toast（C 快于 B，不回切当前 A）", async () => {
+  it("P0-1.1 播放报错后探活选最快其他源自动切、源名更新无 toast（C 快于 B，不回切当前 A）", async () => {
     const utils = await renderApp();
     await openPlayer(utils);
     await settleProbes(utils);
     expect(replacedUris().some((u: string) => u.includes("a.com"))).toBe(true);
-    await emitErrorExpectToast(utils, "播放失败，已自动切换到源C");
+    await emitErrorExpectSource(utils, "源C");
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("c.com"))).toBe(true), { timeout: 15000 });
     expect(replacedUris().some((u: string) => u.includes("b.com"))).toBe(false);
   }, 40000);
@@ -287,9 +288,9 @@ describe("P0：播放失败自动切源", () => {
     const utils = await renderApp();
     await openPlayer(utils);
     await settleProbes(utils);
-    await emitErrorExpectToast(utils, "播放失败，已自动切换到源C");
+    await emitErrorExpectSource(utils, "源C");
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("c.com"))).toBe(true), { timeout: 15000 });
-    await emitErrorExpectToast(utils, "播放失败，已自动切换到源B");
+    await emitErrorExpectSource(utils, "源B");
     await waitFor(() => expect(replacedUris().some((u: string) => u.includes("b.com"))).toBe(true), { timeout: 15000 });
   }, 40000);
 
@@ -330,11 +331,13 @@ describe("P0：出画面后 15 秒中途缓冲超时切源", () => {
     await emit("statusChange", { status: "loading" });
     await advance(14900);
     expect(replacedUris().some((u: string) => u.includes("c.com"))).toBe(false);
-    expect(utils.queryByText("播放失败，已自动切换到源C")).toBeNull();
+    expect(utils.queryByText(/已自动切换/)).toBeNull();
+    expect(utils.queryAllByText("源C")).toHaveLength(0);
     await advance(200);
     await flushUntil(() => replacedUris().some((u: string) => u.includes("c.com")), "replace 到 c.com");
-    // Toast 在假时钟下未过期，同步断言；replace 为持久证据
-    utils.getByText("播放失败，已自动切换到源C");
+    // 无 toast，源名直接更新；replace 为持久证据
+    expect(utils.queryByText(/已自动切换/)).toBeNull();
+    expect(utils.getAllByText("源C").length).toBeGreaterThanOrEqual(1);
     expect(replacedUris().some((u: string) => u.includes("c.com"))).toBe(true);
   }, 40000);
 
@@ -436,13 +439,15 @@ beforeEach(async () => {
     utils.getByText("湖南卫视");
   });
 
-  it("P0-4.2 点频道进入直播播放（隐藏选集、replace 频道流、记最近）", async () => {
+  it("P0-4.2 点频道进入直播播放（选集/资源置灰、replace 频道流、记最近）", async () => {
     const utils = await renderApp();
     await waitFor(() => utils.getByText("CCTV-1 综合"), { timeout: 15000 });
     await fireEvent.press(utils.getByLabelText("CCTV-1 综合"));
     await waitFor(() => utils.getByLabelText("暂停"), { timeout: 15000 });
     expect(replacedUris().some((u: string) => u.includes("cctv1.m3u8"))).toBe(true);
-    expect(utils.queryByLabelText("选集")).toBeNull();
+    // 五项恒定版式：直播选集/资源在场但 disabled，不可点
+    expect(utils.getByLabelText("选集").props.accessibilityState?.disabled).toBe(true);
+    expect(utils.getByLabelText("资源").props.accessibilityState?.disabled).toBe(true);
     await waitFor(async () => {
       const recent = JSON.parse((await AsyncStorage.getItem("luna-live-recent")) || "[]");
       expect(recent.some((r: any) => r.name === "CCTV-1 综合")).toBe(true);

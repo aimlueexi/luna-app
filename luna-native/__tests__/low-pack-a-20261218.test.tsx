@@ -132,7 +132,7 @@ const openFailure = async (utils: any) => {
   expect(utils.getAllByLabelText("重试")).toHaveLength(1);
   expect(utils.getAllByLabelText("返回")).toHaveLength(1);
   utils.getByTestId("playback-failure-icon");
-  utils.getByTestId("playback-failure-retry-gradient");
+  utils.getByTestId("playback-failure-retry");
 };
 const flat = (s: any) => (StyleSheet.flatten(typeof s === "function" ? s({ pressed: false }) : s) as any) ?? {};
 const fakeTimers = () => jest.useFakeTimers({ doNotFake: ["requestAnimationFrame", "cancelAnimationFrame", "setImmediate", "clearImmediate", "queueMicrotask", "nextTick", "performance", "hrtime"] as any });
@@ -141,7 +141,7 @@ describe("包A L1 统一失败/返回语义", () => {
   it("Player报错进池切源（M1），池败落骨架失败页 A，无自有资源幽灵钮", async () => {
     // 基线更新（2026-12-21 五问题整改 M1）：播放器报错不再停在 Player
     // 错误层，先进 resolver 换源池（排除当前源）；池无赢家落骨架失败态
-    // （标题「无法获取播放地址」），三按钮/单返回/无幽灵钮断言不变，
+    // （标题「播放失败」），三按钮/单返回/无幽灵钮断言不变，
     // 并加严断言池确实按名查了 B/C 两源、未查当前源 A。
     aMode = "ok";
     switchMode = "empty"; // 池内 B/C 搜索全空，快速落失败态
@@ -150,7 +150,7 @@ describe("包A L1 统一失败/返回语义", () => {
     await waitFor(() => utils.getByTestId("player-video-view"), { timeout: 6000 });
     const mark = searchRequests.length;
     await emit("statusChange", { status: "error" });
-    await waitFor(() => utils.getByText("无法获取播放地址"), { timeout: 6000 });
+    await waitFor(() => utils.getByText("播放失败"), { timeout: 6000 });
     utils.getByTestId("player-skeleton");
     const poolHosts = searchRequests.slice(mark)
       .filter((r) => r.url.includes("ac=list") && r.url.includes("wd="))
@@ -162,7 +162,7 @@ describe("包A L1 统一失败/返回语义", () => {
     expect(utils.queryByLabelText("切换最快源")).toBeNull();
     expect(utils.queryByText(/当前源无法播放|没有其他可用源/)).toBeNull();
     utils.getByTestId("playback-failure-icon");
-    utils.getByTestId("playback-failure-retry-gradient");
+    utils.getByTestId("playback-failure-retry");
     expect(utils.queryByTestId("player-skeleton-controls")).toBeNull();
     // 返回只有一个（顶栏单返回，不与失败区重复）
     expect(utils.getAllByLabelText("返回")).toHaveLength(1);
@@ -331,23 +331,29 @@ describe("包A L5-L10,L12 骨架UI", () => {
     // 此处锁定骨架顶栏返回 role，防回退
     expect(back.props.accessibilityRole).toBe("button");
     expect(back.props.accessibilityState?.disabled).toBeFalsy();
-    // 无切换钮；重试为唯一主钮：渐变填充+紫底 220×48 胶囊
+    // 双钮：重试实色主钮 min128×48 + 切换资源描边钮（池空置灰）
     expect(utils.queryByLabelText("切换最快源")).toBeNull();
-    utils.getByTestId("playback-failure-retry-gradient");
+    utils.getByTestId("playback-failure-retry");
+    utils.getByTestId("playback-failure-switch");
     utils.getByTestId("playback-failure-icon");
     expect(flat(retry.props.style).backgroundColor).toBe("#7A3BFF");
-    expect(flat(retry.props.style).width).toBe(220);
+    expect(flat(retry.props.style).minWidth).toBe(128);
     expect(flat(retry.props.style).minHeight).toBe(48);
     expect(flat(retry.props.style).borderRadius).toBe(999);
-    // 顶栏返回透明底（海报压暗单层，不叠底衬）
+    const sw = utils.getByLabelText("切换资源");
+    expect(flat(sw.props.style).minWidth).toBe(128);
+    expect(flat(sw.props.style).borderWidth).toBe(1);
+    // 顶栏返回透明底（纯深色失败，无海报压暗）
     expect(flat(back.props.style).backgroundColor ?? "transparent").toBe("transparent");
     expect(flat(utils.getByTestId("player-skeleton-topbar").props.style).backgroundColor).toBe("transparent");
+    expect(utils.queryByTestId("player-skeleton-poster")).toBeNull();
     // pressed 反馈见单元组件用例（pressIn 实测）
     // 失败标题 liveRegion 播报
-    const title = utils.getByText("无法获取播放地址");
+    const title = utils.getByText("播放失败");
     expect(title.props.accessibilityLiveRegion).toBe("polite");
-    // 海报区有片名 label
-    expect(utils.getByTestId("player-skeleton-poster").props.accessibilityLabel).toContain("骨架测试剧");
+    // 顶栏/下方区片名在场，副文案在场
+    expect(utils.getAllByText(/骨架测试剧/).length).toBeGreaterThan(0);
+    utils.getByText("当前源不可用");
     // 顶栏单返回实测可点退出骨架
     await fireEvent.press(back);
     await waitFor(() => expect(utils.queryByTestId("player-skeleton")).toBeNull(), { timeout: 6000 });
@@ -365,7 +371,8 @@ describe("包A L5-L10,L12 骨架UI", () => {
     await waitFor(() => utils.getByTestId("player-skeleton-spinner"), { timeout: 6000 });
     utils.getByTestId("player-skeleton-scroll");
     expect(flat(utils.getByTestId("player-skeleton").props.style).backgroundColor).toBe("#000000");
-    expect(flat(utils.getByTestId("player-skeleton-poster").props.style).aspectRatio).toBeCloseTo(16 / 9, 2);
+    expect(utils.queryByTestId("player-skeleton-poster")).toBeNull(); // 无海报舞台
+    expect(flat(utils.getByTestId("player-skeleton-video").props.style).aspectRatio).toBeCloseTo(16 / 9, 2);
     const loadingH = flat(utils.getByTestId("player-skeleton-actions").props.style).minHeight;
     expect(typeof loadingH).toBe("number");
     await act(async () => { aGate.resolve(jsonRes({ list: [] })); });
@@ -392,7 +399,7 @@ describe("包A L5-L10,L12 骨架UI", () => {
     expect(flat(utils.getByTestId("player-skeleton-content").props.style).flexDirection).toBe("row");
     await fireEvent.press(utils.getByLabelText("返回"));
   });
-  it("L10 海报缺失显首字+源名，片名2行，集数未知显第1集", async () => {
+  it("L10 无海报纯深色骨架：源名在场，片名2行，集数未知显第1集", async () => {
     const longTitle = "这是一个非常非常长的片名用来验证截断行为骨架测试剧场版";
     await AsyncStorage.setItem("luna-watch-history", JSON.stringify([{
       ...histItem, title: longTitle, poster: "", currentEpisode: 1, episodes: undefined,
@@ -401,7 +408,7 @@ describe("包A L5-L10,L12 骨架UI", () => {
     const utils = await renderHome();
     await fireEvent.press(utils.getByLabelText("继续播"));
     await waitFor(() => utils.getByTestId("player-skeleton-spinner"), { timeout: 6000 });
-    utils.getByText("这");
+    expect(utils.queryByTestId("player-skeleton-poster")).toBeNull();
     expect(utils.getAllByText(/测试源A/).length).toBeGreaterThan(0);
     const titleNodes = utils.getAllByText(longTitle);
     expect(titleNodes.some((n: any) => n.props.numberOfLines === 2)).toBe(true);

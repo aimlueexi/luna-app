@@ -78,14 +78,15 @@ describe("搜索页（批次 2）", () => {
     getByText("豆瓣热片二");
   });
 
-  it("多源并行搜索去重合并并显「N 个源 · 年份」", async () => {
-    const { getByLabelText, getByText, getAllByText } = await render(<App />);
+  it("多源并行搜索去重合并，副行年份·类别（无源数文案）", async () => {
+    const { getByLabelText, getByText, getAllByText, queryByText } = await render(<App />);
     await fireEvent.press(getByLabelText("搜索"));
     const input = getByLabelText("搜索片名、演员或热播剧...");
     await fireEvent.changeText(input, "片");
     await waitFor(() => getByText("同名片"), { timeout: 4000 });
     expect(getAllByText("同名片")).toHaveLength(1);
-    getByText("2 个源 · 2024");
+    getByText("2024 · 电影");
+    expect(queryByText(/个源/)).toBeNull();
     getByText("独一片");
     getByText("另一片");
   });
@@ -116,7 +117,8 @@ describe("搜索页（批次 2）", () => {
     await fireEvent.press(getByLabelText("搜索"));
     const input = getByLabelText("搜索片名、演员或热播剧...");
     await fireEvent.changeText(input, "片");
-    await waitFor(() => getByText(/部分源未查完/), { timeout: 4000 });
+    await waitFor(() => getByText("继续查找"), { timeout: 4000 });
+    expect(queryByText(/部分源未查完/)).toBeNull();
     getByText("继续查找");
     expect(queryByText("视频源暂时不可用")).toBeNull();
   });

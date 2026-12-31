@@ -199,7 +199,7 @@ describe("1 超时分级：搜索 listCap 上限 4000ms（方案A）、详情 8 
   // B 方案「5 秒内仍成功」口径作废）；2026-12-30 起全源可重试
   // 失败落 partial+继续查找，不落不可用死胡同、更非空态；
   // 迟到响应不得上屏。断言强度不弱于旧基线：partial 三件套全断。
-  it("1a 搜索慢源 4.6 秒超 listCap 4000ms：可重试失败落partial，迟到结果不上屏", async () => {
+  it("1a 搜索慢源 4.6 秒超 listCap（收紧至≤3000ms）：可重试失败落partial，迟到结果不上屏", async () => {
     fetchRule = (u, init) => {
       if (u.includes("wd=")) return delayedRes(4600, { list: [vod(11, "长征慢源片")] }, init);
       return homeRule([vod(901, "首页片")])(u);
@@ -210,10 +210,10 @@ describe("1 超时分级：搜索 listCap 上限 4000ms（方案A）、详情 8 
     await fireEvent.changeText(u.getByLabelText(/搜索片名/), "长征");
     // 终态等待：失败态或（错误地）出结果任一落定即断言，红得快且明确
     await waitFor(
-      () => expect(u.queryByText("长征慢源片") || u.queryByText(/部分源未查完/)).toBeTruthy(),
+      () => expect(u.queryByText("长征慢源片") || u.queryByText("继续查找")).toBeTruthy(),
       { timeout: 9000 },
     );
-    expect(u.getByText(/部分源未查完/)).toBeTruthy();
+    expect(u.queryByText(/部分源未查完/)).toBeNull(); // 零文案
     expect(u.getByText("继续查找")).toBeTruthy(); // partial 保留续查入口
     expect(u.queryByText("视频源暂时不可用")).toBeNull(); // 不落死胡同
     expect(u.queryByText("长征慢源片")).toBeNull(); // 超 cap 迟到结果不上屏
@@ -393,17 +393,17 @@ describe("7 继续海报回填：历史无 poster 同名豆瓣/最新回填", ()
       return jsonRes({ subjects: [] });
     };
     const u = await render(<App />);
-    // 条件等待：最新与豆瓣同名条目都已上屏后，继续卡应已回填
-    await waitFor(() => expect(u.getAllByText("两京十五日").length).toBeGreaterThanOrEqual(3), { timeout: 6000 });
+    // 跨区去重（第二批）：同名只在继续区出现一次；回填仍取豆瓣/最新池
     await waitFor(
       () => expect(continueCardImageUris(u, "cms-777").some((uri) => /(douban|latest)\.jpg/.test(uri))).toBe(true),
-      { timeout: 1500 },
+      { timeout: 6000 },
     );
+    expect(u.getAllByText("两京十五日")).toHaveLength(1);
   });
 });
 
-describe("8 心形描边：圆底带 border", () => {
-  it("PosterCard 与 Hub 追剧卡心形圆底均有非透明描边", async () => {
+describe("8 已追标记/Hub取消钮可见性", () => {
+  it("PosterCard 已追标记在场不可点，Hub 取消钮行内图标触控达标", async () => {
     const item: any = {
       id: "cms-1", title: "暗海报片", poster: "https://img.example.com/dark.jpg",
       category: "电影", episodes: 1, currentEpisode: 1,
@@ -412,14 +412,18 @@ describe("8 心形描边：圆底带 border", () => {
     const card = await render(
       <PosterCard item={item} onPress={() => {}} isWatchlisted onToggleWatchlist={() => {}} toggleLabel="取消追剧" />,
     );
-    const cardHeart = flattenStyle(card.getByLabelText("取消追剧").props.style);
+    const marker = card.getByTestId("watchlist-marker", { includeHiddenElements: true }); // 装饰标记对读屏隐藏，卡 selected 态表意
+    expect(marker.props.pointerEvents).toBe("none");
+    const cardHeart = flattenStyle(marker.props.style);
     const hub = await render(
       <HubPage ctx={makeCtx({ myWatchlist: ["cms-1"] })} pool={[item]} freshPool={[]} />,
     );
     const hubHeart = flattenStyle(hub.getByLabelText("取消追剧").props.style);
-    const hasBorder = (s: any) =>
-      (s.borderWidth || 0) >= 1 && !!s.borderColor && s.borderColor !== "transparent";
-    expect({ card: hasBorder(cardHeart), hub: hasBorder(hubHeart) }).toEqual({ card: true, hub: true });
+    expect(cardHeart.backgroundColor).toBeTruthy(); // 标记有底色可辨
+    // 第二批 Hub 改行列表：取消钮不在海报上，无圆底描边，
+    // 以 40x44 触控区（+hitSlop4）守可点性
+    expect(hubHeart.width).toBeGreaterThanOrEqual(40);
+    expect(hubHeart.height).toBeGreaterThanOrEqual(44);
   });
 });
 

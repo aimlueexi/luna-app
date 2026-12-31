@@ -1384,7 +1384,7 @@ export function mapDoubanSubject(s: any, displayType: "movie" | "tv" = "movie"):
     id: `douban-${s.id}`,
     title: s.title || "",
     poster: typeof s.cover === "string" ? s.cover.replace(/^http:\/\//, "https://").replace(/(https?:)\/\/img\d+\.doubanio\.com/, "$1//img2.doubanio.com") : "",
-    rating: "",
+    rating: s.rate != null && String(s.rate).trim() && Number(s.rate) > 0 ? String(s.rate) : "",
     year: s.year ? String(s.year) : "",
     category: displayType === "tv" ? "电视剧" : "电影",
     description: "",
@@ -2110,4 +2110,523 @@ export function parseEpgXml(xml: string, now: number = Date.now()): EpgProgram[]
   }
   programs.sort((a, b) => a.start - b.start);
   return programs.slice(0, 30);
+}
+
+// ---------------------------------------------------------------------------
+// 第二批体验界面（CR-20261231-experience-batch2）纯函数层：相关相似度、
+// 首页跨区去重、最新增量合并、继续观看过滤、搜索历史、分类保旧去重、
+// 豆瓣横滚、追剧查集。身份键=片名归一（去空格标点、保留季数）+年份，
+// 全仓统一，不新增第二套归一；异年同名不误去重，年份未知与已知兼容
+// 时只在同名唯一已知年份时合并（防未知桥梁误合异年版，同历史合并口径）。
+// ---------------------------------------------------------------------------
+type LooseItem = { [k: string]: unknown };
+export function identityTitleKey(title: unknown): string {
+  return String(title ?? "").toLowerCase().replace(/[\s·・:：\-—_.,，。!！?？'"“”‘’()（）[\]【】]/g, "");
+}
+export function normalizeIdentityYear(raw: unknown): string {
+  const m = /(?:19|20)\d{2}/.exec(String(raw ?? ""));
+  return m ? m[0] : "";
+}
+const identityYearOf = (item: LooseItem | null | undefined): string =>
+  normalizeIdentityYear(item?.year);
+// 未知年份防桥梁误杀：同名存在多个已知年份时，未知年份条目自成一组，
+// 不得把异年版桥接合并；只有一个已知年份时才与该组兼容合并。
+export function identityGroupKeys(items: LooseItem[]): string[] {
+  const yearsByTitle = new Map<string, Set<string>>();
+  for (const it of items) {
+    const k = identityTitleKey(it?.title);
+    const y = identityYearOf(it);
+    if (!k || !y) continue;
+    if (!yearsByTitle.has(k)) yearsByTitle.set(k, new Set());
+    yearsByTitle.get(k)!.add(y);
+  }
+  return items.map((it) => {
+    const k = identityTitleKey(it?.title);
+    if (!k) return "";
+    const y = identityYearOf(it);
+    if (y) return `${k}|${y}`;
+    const years = yearsByTitle.get(k);
+    return years && years.size === 1 ? `${k}|${[...years][0]}` : `${k}|?`;
+  });
+}
+function dedupeByIdentity(items: LooseItem[], preferPoster = false): VideoItem[] {
+  const list = (Array.isArray(items) ? items : []).filter((x) => x && typeof x === "object");
+  const keys = identityGroupKeys(list);
+  const out: VideoItem[] = [];
+  const atByKey = new Map<string, number>();
+  list.forEach((item, i) => {
+    const k = keys[i];
+    if (!k) { out.push(item as VideoItem); return; }
+    const at = atByKey.get(k);
+    if (at === undefined) { atByKey.set(k, out.length); out.push(item as VideoItem); return; }
+    if (preferPoster && !out[at].poster && item.poster) out[at] = item as VideoItem;
+  });
+  return out;
+}
+// 同片判定：片名归一相同且年份兼容（任一未知或相等）
+export function sameIdentity(a: LooseItem | null | undefined, b: LooseItem | null | undefined): boolean {
+  const ka = identityTitleKey(a?.title);
+  if (!ka || ka !== identityTitleKey(b?.title)) return false;
+  const ya = identityYearOf(a);
+  const yb = identityYearOf(b);
+  return !ya || !yb || ya === yb;
+}
+export function splitGenreList(raw: unknown): string[] {
+  const parts = (Array.isArray(raw) ? raw : raw ? [raw] : [])
+    .filter((g: unknown): g is string => typeof g === "string")
+    .flatMap((g) => g.split(/[,，/、|·・\s]+/))
+    .map((g) => g.trim())
+    .filter(Boolean);
+  return [...new Set(parts)];
+}
+const genreList = (item: LooseItem | null | undefined): string[] => splitGenreList(item?.genre);
+const AREA_ALIASES: Record<string, string> = {
+  中国大陆: "大陆", 内地: "大陆", 中国内地: "大陆", 大陆: "大陆",
+  中国香港: "香港", 香港: "香港", 中国台湾: "台湾", 台湾: "台湾",
+  美国: "美国", 美利坚: "美国", 英国: "英国", 韩国: "韩国", 日本: "日本",
+};
+export function normalizeAreaList(raw: unknown): string[] {
+  return [...new Set(String(raw ?? "").split(/[,，/、|·・\s]+/).map((x) => x.trim()).filter(Boolean)
+    .map((x) => AREA_ALIASES[x] || x))];
+}
+const normalizeCategory = (raw: unknown): string => {
+  const c = String(raw ?? "").trim();
+  if (/电视剧|剧集|连续剧/.test(c)) return "电视剧";
+  if (/电影|影片/.test(c)) return "电影";
+  if (/动漫|动画/.test(c)) return "动漫";
+  if (/综艺/.test(c)) return "综艺";
+  return c;
+};
+const yearNum = (item: LooseItem | null | undefined): number => {
+  const n = parseInt(String(item?.year ?? ""), 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
+// 相关推荐真相似：同题材>同地区>同年份段(±2)>同大类（词典序），
+// 入选只认同题材/同地区，年份段与同大类只作排序不单独入选
+// （整改轮4：同年份海量新片不算真相似）；凑不满少显、0 条返回 []
+// 整区不渲染；排除当前片与已看完。
+export function relatedBySimilarity(current: LooseItem | null | undefined, pool: LooseItem[], limit = 6): VideoItem[] {
+  if (!current || typeof current !== "object" || !Array.isArray(pool)) return [];
+  const curGenres = new Set(genreList(current));
+  const curYear = yearNum(current);
+  const scored: Array<{ item: LooseItem; key: [number, number, number, number]; idx: number }> = [];
+  pool.forEach((item, idx) => {
+    if (!item || typeof item !== "object") return;
+    if (current.id && item.id && item.id === current.id) return;
+    if (sameIdentity(current, item)) return;
+    if (typeof item.progress === "number" && item.progress >= 100) return;
+    const genreHits = genreList(item).filter((g) => curGenres.has(g)).length;
+    const curAreas = new Set(normalizeAreaList(current.area));
+    const areaHit = normalizeAreaList(item.area).some((a) => curAreas.has(a)) ? 1 : 0;
+    const y = yearNum(item);
+    const yearHit = curYear > 0 && y > 0 && Math.abs(y - curYear) <= 2 ? 1 : 0;
+    const catHit = normalizeCategory(current.category) && normalizeCategory(current.category) === normalizeCategory(item.category) ? 1 : 0;
+    // 年份段/同大类只作排序加分，不单独入选
+    if (genreHits + areaHit === 0) return;
+    scored.push({ item, key: [genreHits, areaHit, yearHit, catHit], idx });
+  });
+  scored.sort((a, b) => {
+    for (let i = 0; i < 4; i++) if (b.key[i] !== a.key[i]) return b.key[i] - a.key[i];
+    return a.idx - b.idx;
+  });
+  return dedupeByIdentity(scored.map((x) => x.item)).slice(0, Math.max(0, limit));
+}
+
+// 首页三区跨区去重：优先级继续>豆瓣>最新，同片只出现一次（区内亦去重）。
+// 未知年份在三区口径下作通配收敛（整改轮4）：已入选的未知年份条目
+// 挡后续同名（继续区未知年份挡豆瓣/最新同名，不再三区同现）；后续
+// 未知年份条目与任一已入选同名相撞亦剔除。已知异年仍不误杀。
+// 注：通配只限首页三区，identityGroupKeys 的防桥梁口径（历史合并等）不变。
+export function dedupeHomeSections(sections: {
+  continueItems?: LooseItem[]; doubanItems?: LooseItem[]; latestItems?: LooseItem[];
+}): { continueItems: VideoItem[]; doubanItems: VideoItem[]; latestItems: VideoItem[] } {
+  const groups = [sections?.continueItems, sections?.doubanItems, sections?.latestItems]
+    .map((g) => (Array.isArray(g) ? g.filter((x) => x && typeof x === "object") : []));
+  const keys = identityGroupKeys(groups.flat());
+  const seen = new Set<string>();
+  const seenTitles = new Set<string>();
+  const unknownYearTitles = new Set<string>();
+  let offset = 0;
+  const take = (items: LooseItem[]): VideoItem[] => {
+    const out: VideoItem[] = [];
+    items.forEach((item, i) => {
+      const k = keys[offset + i];
+      const titleKey = identityTitleKey(item?.title);
+      if (k && seen.has(k)) return;
+      if (titleKey && unknownYearTitles.has(titleKey)) return;
+      if (titleKey && !identityYearOf(item) && seenTitles.has(titleKey)) return;
+      if (k) seen.add(k);
+      if (titleKey) {
+        seenTitles.add(titleKey);
+        if (!identityYearOf(item)) unknownYearTitles.add(titleKey);
+      }
+      out.push(item as VideoItem);
+    });
+    offset += items.length;
+    return out;
+  };
+  return {
+    continueItems: take(groups[0]),
+    doubanItems: take(groups[1]),
+    latestItems: take(groups[2]),
+  };
+}
+
+// 最新上映增量合并：已显条目保留原位，新条目按 winner 顺序补尾，
+// 去重截 limit；暂定为空时 winner 整组上屏（同此函数自然成立）。
+export function mergeLatestIncremental(shown: LooseItem[], winner: LooseItem[], limit = 12): VideoItem[] {
+  return dedupeByIdentity([
+    ...(Array.isArray(shown) ? shown : []),
+    ...(Array.isArray(winner) ? winner : []),
+  ]).slice(0, Math.max(0, limit));
+}
+
+// 继续观看展示过滤：只显 progress>0||lastPositionSeconds>0 且未看完，
+// watchedAt 距 now 超 30 天移出（历史保留不删）；缺 watchedAt 不误杀。
+export const CONTINUE_WATCHING_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
+export function continueWatchingItems(history: LooseItem[] | null | undefined, now: number = Date.now()): VideoItem[] {
+  if (!Array.isArray(history)) return [];
+  return history.filter((item): item is VideoItem => {
+    if (!item || typeof item !== "object") return false;
+    const progress = typeof item.progress === "number" && Number.isFinite(item.progress) ? item.progress : 0;
+    const pos = typeof item.lastPositionSeconds === "number" && Number.isFinite(item.lastPositionSeconds)
+      ? item.lastPositionSeconds : 0;
+    if (progress >= 100) return false;
+    if (!(progress > 0 || pos > 0)) return false;
+    const watchedAt = typeof item.watchedAt === "number" && Number.isFinite(item.watchedAt) && item.watchedAt > 0
+      ? item.watchedAt : 0;
+    // 未来时间戳：7 天内按时钟偏差保留，远未来视为脏数据不进继续区
+    if (watchedAt > now + 7 * 24 * 3600 * 1000) return false;
+    if (watchedAt > 0 && now - watchedAt > CONTINUE_WATCHING_MAX_AGE_MS) return false;
+    return true;
+  });
+}
+
+// 搜索历史：无结果不记；同词归一（空格/标点/大小写）合并最近在前；封顶 20
+export const SEARCH_HISTORY_LIMIT = 20;
+export type SearchHistoryEntry = { keyword: string; searchedAt: number };
+export function sanitizeSearchHistory(raw: unknown): SearchHistoryEntry[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const seen = new Set<string>();
+  const out: SearchHistoryEntry[] = [];
+  for (const x of list) {
+    const rec = x && typeof x === "object" ? x as Record<string, unknown> : null;
+    const kw = typeof x === "string" ? x.trim()
+      : rec && typeof rec.keyword === "string" ? rec.keyword.trim() : "";
+    const key = identityTitleKey(kw);
+    if (!kw || !key || seen.has(key)) continue;
+    seen.add(key);
+    const at = rec && typeof rec.searchedAt === "number" && Number.isFinite(rec.searchedAt)
+      ? rec.searchedAt : 0;
+    out.push({ keyword: kw, searchedAt: at });
+    if (out.length >= SEARCH_HISTORY_LIMIT) break;
+  }
+  return out;
+}
+export function nextSearchHistory(
+  list: SearchHistoryEntry[],
+  keyword: string,
+  opts: { hasResult: boolean; now?: number },
+): SearchHistoryEntry[] {
+  const base = sanitizeSearchHistory(list);
+  const kw = String(keyword ?? "").trim();
+  if (!kw || !opts?.hasResult) return base;
+  const key = identityTitleKey(kw);
+  if (!key) return base;
+  const rest = base.filter((x) => x && identityTitleKey(x.keyword) !== key);
+  return [{ keyword: kw, searchedAt: typeof opts.now === "number" ? opts.now : Date.now() }, ...rest]
+    .slice(0, SEARCH_HISTORY_LIMIT);
+}
+
+// 分类单签/聚合统一去重：身份键去重，保留首条位置、海报非空条胜出
+export function dedupeCategoryItems(items: LooseItem[]): VideoItem[] {
+  return dedupeByIdentity(Array.isArray(items) ? items : [], true);
+}
+
+// 分类切换保旧：loading/failed 且有旧内容时显旧内容不空白（SWR 口径）
+export type CategoryDisplayIdentity = {
+  categoryKey?: string; sourceApi?: string; adultFilter?: boolean; hideAdultSource?: boolean;
+};
+export function categoryDisplayItems(opts: {
+  previous?: LooseItem[]; items?: LooseItem[]; loading?: boolean; failed?: boolean;
+  previousIdentity?: CategoryDisplayIdentity; currentIdentity?: CategoryDisplayIdentity;
+}): VideoItem[] {
+  const previous = Array.isArray(opts?.previous) ? opts.previous : [];
+  const items = Array.isArray(opts?.items) ? opts.items : [];
+  if (!(opts?.loading || opts?.failed) || previous.length === 0 || items.length > 0) return items as VideoItem[];
+  const prev = opts.previousIdentity;
+  const cur = opts.currentIdentity;
+  if (prev && cur) {
+    // 源/成人过滤口径变化：旧内容一律不保留，防成人/跨源串内容
+    if ((prev.sourceApi || "") !== (cur.sourceApi || "")) return items as VideoItem[];
+    if (!!prev.adultFilter !== !!cur.adultFilter) return items as VideoItem[];
+    if (!!prev.hideAdultSource !== !!cur.hideAdultSource) return items as VideoItem[];
+    // 切换中可显上一类（原型），失败落态只保留同分类旧内容不串类
+    if (opts.failed && !opts.loading && (prev.categoryKey || "") !== (cur.categoryKey || "")) return items as VideoItem[];
+  }
+  return previous as VideoItem[];
+}
+
+// 豆瓣横滚：12 条全显（不再 slice 6），行高固定含标题行（原型 146）
+export const DOUBAN_ROW_HEIGHT = 146;
+export function doubanRowItems(items: LooseItem[]): VideoItem[] {
+  return (Array.isArray(items) ? items : []).slice(0, 12) as VideoItem[];
+}
+
+// 追剧有新集判定：基准=max(加入快照,看到集数)；快照未知(0)首次查集
+// 只建基准不报（整改轮4：看到集数>0 也建基准，存量条目加入时集数
+// 未知、现集数高于看到集数不算新集证据）；查失败保留上次状态。
+export type WatchlistEntryLike = {
+  id: string; title?: string; year?: string; snapshotEpisodes?: number; addedAt?: number;
+  sourceApi?: string; lastKnownEpisodes?: number; lastHasUpdate?: boolean;
+};
+export function watchlistUpdateState(
+  entry: WatchlistEntryLike,
+  opts: { currentEpisodes: number; historyEpisode?: number; checkOk: boolean },
+): { hasUpdate: boolean; baseline: number; currentEpisodes: number } {
+  const snapshot = Math.max(0, Math.floor(entry?.snapshotEpisodes || 0));
+  const seen = Math.max(0, Math.floor(opts?.historyEpisode || 0));
+  const baseline = Math.max(snapshot, seen);
+  if (!opts?.checkOk) {
+    return {
+      hasUpdate: entry?.lastHasUpdate === true,
+      baseline,
+      currentEpisodes: Math.max(0, Math.floor(entry?.lastKnownEpisodes || 0)),
+    };
+  }
+  const current = Math.max(0, Math.floor(opts.currentEpisodes || 0));
+  // 存量快照未知：首次查集只建基准（baseline=current）不报假更新，
+  // seen>0 同样建基准（调用方把 baseline 落为快照后次轮才比新集）
+  if (snapshot === 0) return { hasUpdate: false, baseline: current, currentEpisodes: current };
+  return { hasUpdate: current > baseline, baseline, currentEpisodes: current };
+}
+
+// 追剧副行：集数单一口径（更新至/全N集）+看到第几集/还没开始看；
+// 电影（总集数<=1）不写集数，调用方回落年份/类型副行
+export function watchlistSubtitle(opts: {
+  currentEpisodes?: number; totalEpisodes?: number; finished?: boolean; historyEpisode?: number;
+  lang?: LangCode;
+}): string {
+  const lang = opts?.lang || "zh-CN";
+  const current = Math.max(0, Math.floor(opts?.currentEpisodes || 0));
+  const total = Math.max(0, Math.floor(opts?.totalEpisodes || 0));
+  const seen = Math.max(0, Math.floor(opts?.historyEpisode || 0));
+  if (total === 1 || (current <= 1 && total <= 1)) return "";
+  const head = opts?.finished && total > 1
+    ? trf(lang, "epTotalAll", { v0: total })
+    : current > 1 ? trf(lang, "epUpdatedTo", { v0: current }) : "";
+  const tail = seen > 0 ? trf(lang, "watchlistSeenEp", { v0: seen }) : tr(lang, "watchlistNotStarted");
+  return head ? `${head} · ${tail}` : tail;
+}
+
+// 季数归一（整改轮4）：第二季/第2季/Season 2/Season Two/S02 同季。
+// 中文数字（一..九十九等）、英文数字词（one..ninety-nine）、阿拉伯
+// 数字统一成「第N季」后再比片名，防查集因季数写法不同误判无匹配/跨季。
+const CN_DIGITS: Record<string, number> = {
+  零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5,
+  六: 6, 七: 7, 八: 8, 九: 9,
+};
+function parseCnNumeral(raw: string): number {
+  let total = 0;
+  let digit = 0;
+  let seen = false;
+  for (const ch of raw) {
+    if (ch in CN_DIGITS) { digit = CN_DIGITS[ch]; seen = true; continue; }
+    const unit = ch === "十" ? 10 : ch === "百" ? 100 : ch === "千" ? 1000 : 0;
+    if (!unit) return 0;
+    total += (digit || 1) * unit;
+    digit = 0;
+    seen = true;
+  }
+  return seen ? total + digit : 0;
+}
+const EN_NUMBERS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
+  eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13,
+  fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18,
+  nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50,
+  sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+};
+function parseSeasonNumber(raw: string): number {
+  const s = String(raw || "").trim().toLowerCase();
+  if (/^\d+$/.test(s)) return parseInt(s, 10);
+  if (/^[零〇一二两三四五六七八九十百千]+$/.test(s)) return parseCnNumeral(s);
+  const parts = s.split(/[-\s]+/).filter(Boolean);
+  if (parts.length === 1) return EN_NUMBERS[parts[0]] || 0;
+  if (parts.length === 2 && EN_NUMBERS[parts[0]] >= 20 && EN_NUMBERS[parts[1]] < 10) {
+    return EN_NUMBERS[parts[0]] + (EN_NUMBERS[parts[1]] || 0);
+  }
+  return 0;
+}
+const EN_NUMBER_WORDS = Object.keys(EN_NUMBERS).join("|");
+export function normalizeTitleSeason(title: unknown): string {
+  return String(title ?? "")
+    .replace(/第\s*([0-9]+|[零〇一二两三四五六七八九十百千]+)\s*季/g, (m, n: string) => {
+      const v = parseSeasonNumber(n);
+      return v > 0 ? `第${v}季` : m;
+    })
+    .replace(new RegExp(`\\bseason\\s*[-#]?\\s*([0-9]+|(?:${EN_NUMBER_WORDS})(?:[-\\s](?:${EN_NUMBER_WORDS}))?)\\b`, "gi"), (m, n: string) => {
+      const v = parseSeasonNumber(n);
+      return v > 0 ? `第${v}季` : m;
+    })
+    .replace(/\bs\s*0*([0-9]+)\b/gi, (m, n: string) => {
+      const v = parseInt(n, 10);
+      return v > 0 ? `第${v}季` : m;
+    });
+}
+export function seasonNormalizedTitleKey(title: unknown): string {
+  return identityTitleKey(normalizeTitleSeason(title));
+}
+function seasonNumberOf(title: unknown): string {
+  const m = /第([0-9]+)季/.exec(normalizeTitleSeason(title));
+  return m ? m[1] : "";
+}
+function titleKeyWithoutSeason(title: unknown): string {
+  return identityTitleKey(normalizeTitleSeason(title).replace(/第[0-9]+季/g, ""));
+}
+
+// 追剧逐部主动查集：原源 detail 优先，失败/无原源按标题搜索兜底
+// （精确>归一精确>包含）；并发封顶 4；单部失败保留旧集数并分因。
+export type WatchlistCheckResult = { id: string; checkOk: boolean; currentEpisodes: number; reason?: string };
+export const WATCHLIST_CHECK_DETAIL_TIMEOUT_MS = 4000;
+export const WATCHLIST_CHECK_SEARCH_TIMEOUT_MS = 3000;
+export const WATCHLIST_CHECK_SEARCH_MAX_SOURCES = 3;
+export const WATCHLIST_CHECK_ENTRY_TIMEOUT_MS = 9000;
+export async function checkWatchlistEpisodes(
+  entries: WatchlistEntryLike[],
+  deps: {
+    fetchDetail: (entry: WatchlistEntryLike) => Promise<LooseItem | null>;
+    searchByTitle: (title: string, entry: WatchlistEntryLike) => Promise<LooseItem[]>;
+    concurrency?: number;
+    entryTimeoutMs?: number;
+    validSourceApis?: string[];
+  },
+): Promise<WatchlistCheckResult[]> {
+  const list = Array.isArray(entries) ? entries : [];
+  const out: WatchlistCheckResult[] = new Array(list.length);
+  const episodesOf = (x: LooseItem | null | undefined): number => {
+    const n = typeof x?.episodes === "number" ? x.episodes
+      : Array.isArray(x?.episodeUrls) ? x.episodeUrls.filter(Boolean).length : 0;
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  };
+  const pickByTitle = (title: string, hits: LooseItem[], entry?: WatchlistEntryLike): LooseItem | null => {
+    const pool = (Array.isArray(hits) ? hits : []).filter((x) => x && typeof x === "object" && x.title);
+    const wantSeason = seasonNumberOf(title);
+    const exact = pool.filter((x) =>
+      String(x.title).trim() === title.trim()
+      || seasonNormalizedTitleKey(x.title) === seasonNormalizedTitleKey(title));
+    // 搜索兜底只认精确/归一精确（季数中英文数字归一后比），
+    // 包含匹配不采信（防外传/跨季误配）
+    const seasonOk = exact.filter((x) => !wantSeason || seasonNumberOf(x.title) === wantSeason);
+    const entryYear = normalizeIdentityYear(entry?.year);
+    const yearOk = seasonOk.filter((x) => {
+      const y = normalizeIdentityYear(x.year);
+      return !entryYear || !y || y === entryYear;
+    });
+    return yearOk[0] || null;
+  };
+  const withTimeout = async <T,>(p: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        p,
+        new Promise<T>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error("watchlist-check-timeout")), ms);
+        }),
+      ]);
+    } finally { if (timer) clearTimeout(timer); }
+  };
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < list.length) {
+      const idx = cursor++;
+      const entry = list[idx];
+      const old = Math.max(0, Math.floor(entry?.lastKnownEpisodes || 0));
+      let reason = "no-source";
+      const entryDeadline = Date.now() + Math.max(1000, deps.entryTimeoutMs || WATCHLIST_CHECK_ENTRY_TIMEOUT_MS);
+      const remainMs = () => Math.max(0, entryDeadline - Date.now());
+      try {
+        const sourceValid = !deps.validSourceApis
+          || (!!entry?.sourceApi && deps.validSourceApis.some((a) => a === entry.sourceApi));
+        if (entry?.sourceApi && sourceValid) {
+          try {
+            const detail = await withTimeout(deps.fetchDetail(entry), Math.min(WATCHLIST_CHECK_DETAIL_TIMEOUT_MS, remainMs() || 1));
+            // 回验（整改轮4）：条目源与 entry 原源不一致、或详情片名
+            // 与 entry 片名不符（季数归一后比；一侧无季数时基名同可
+            // 接受，两侧季数不同不接受）、或年份双已知不一致时，
+            // 不采信该详情集数（同 cmsId 跨源串条目防线），落搜索兜底。
+            // 详情未带源/片名（旧调用方）不因此拒绝。
+            const detailSource = String(detail?.cmsSourceApi || detail?.sourceApi || "");
+            const sourceMismatch = !!detailSource && detailSource !== entry.sourceApi;
+            let titleMismatch = false;
+            if (detail?.title && entry?.title) {
+              const sameFull = seasonNormalizedTitleKey(detail.title) === seasonNormalizedTitleKey(entry.title);
+              const sameBase = titleKeyWithoutSeason(detail.title) === titleKeyWithoutSeason(entry.title)
+                && (!seasonNumberOf(detail.title) || !seasonNumberOf(entry.title));
+              const detailYear = normalizeIdentityYear(detail.year);
+              const entryYear = normalizeIdentityYear(entry.year);
+              titleMismatch = !(sameFull || sameBase)
+                || (!!detailYear && !!entryYear && detailYear !== entryYear);
+            }
+            const eps = episodesOf(detail);
+            if (!sourceMismatch && !titleMismatch && eps > 0) {
+              out[idx] = { id: entry.id, checkOk: true, currentEpisodes: eps }; continue;
+            }
+            reason = sourceMismatch || titleMismatch ? "detail-mismatch" : "detail-empty";
+          } catch { reason = "detail-failed"; }
+        } else if (entry?.sourceApi && !sourceValid) reason = "source-invalid";
+        const title = String(entry?.title || "").trim();
+        if (title && remainMs() > 0) {
+          try {
+            const hit = pickByTitle(title, await withTimeout(deps.searchByTitle(title, entry), remainMs()), entry);
+            const eps = hit ? episodesOf(hit) : 0;
+            if (eps > 0) { out[idx] = { id: entry.id, checkOk: true, currentEpisodes: eps }; continue; }
+            reason = hit ? "search-empty" : "no-match";
+          } catch { reason = "search-failed"; }
+        }
+      } catch { reason = "check-failed"; }
+      out[idx] = { id: entry.id, checkOk: false, currentEpisodes: old, reason };
+    }
+  };
+  const conc = Math.max(1, Math.min(4, Math.floor(deps?.concurrency || 4)));
+  await Promise.all(Array.from({ length: Math.min(conc, list.length) }, () => worker()));
+  return out;
+}
+
+// 搜索首轮覆盖调度（方案§2.13，参数不变单源6s/封顶12s/并发6）：
+// list 腿帽收紧 clamp(effective-1500,2500,3000)，慢源不占满槽；
+// 帽不得超过有效预算本身（整改轮4：effective<2500 时帽=effective，
+// 地板 2500 不得把帽抬过预算；effective<=0/非法返回 0）。
+// 封顶内有未查源且剩余预算>=2500 时首轮自动续查一轮。
+export function searchListCapMs(effectiveMs: number): number {
+  const eff = typeof effectiveMs === "number" && Number.isFinite(effectiveMs) ? effectiveMs : 0;
+  if (eff <= 0) return 0;
+  return Math.min(3000, Math.max(2500, eff - 1500), eff);
+}
+export function shouldAutoContinueSearch(opts: {
+  uncheckedCount: number; remainMs: number; checkedCount?: number;
+}): boolean {
+  return (opts?.uncheckedCount || 0) > 0 && (opts?.remainMs || 0) >= 2500;
+}
+
+// 追剧列表展示排序：有更新置顶，组内最近观看倒序（缺失排后），不改入参
+export function sortWatchlistForDisplay<T extends { hasUpdate?: boolean; watchedAt?: number }>(items: T[]): T[] {
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const ua = a.item?.hasUpdate ? 1 : 0;
+      const ub = b.item?.hasUpdate ? 1 : 0;
+      if (ub !== ua) return ub - ua;
+      const wa = typeof a.item?.watchedAt === "number" && Number.isFinite(a.item.watchedAt) ? a.item.watchedAt : -1;
+      const wb = typeof b.item?.watchedAt === "number" && Number.isFinite(b.item.watchedAt) ? b.item.watchedAt : -1;
+      return wb - wa || a.idx - b.idx;
+    })
+    .map(({ item }) => item);
+}
+// 底栏追剧角标数=有新集部数
+export function watchlistUpdateCount(states: Array<{ hasUpdate?: boolean } | null | undefined> | null | undefined): number {
+  if (!Array.isArray(states)) return 0;
+  return states.filter((x) => x && x.hasUpdate === true).length;
 }

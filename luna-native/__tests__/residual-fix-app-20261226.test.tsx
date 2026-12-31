@@ -746,7 +746,7 @@ describe("A4 豆瓣/直播高度预留（区高不塌）", () => {
   const minHeights = (u: any) =>
     walkAll(u).map((n) => flat(n.props?.style).minHeight).filter((v) => typeof v === "number" && v > 200);
 
-  it("豆瓣 loading/ok 不足 6 条/fail 三态共用同一 minHeight 预留", async () => {
+  it("豆瓣 loading/ok 不足 6 条/fail 三态共用同一 minHeight 预留（横滚行高146）", async () => {
     await seed([src(1)]);
     let mode: "gate" | "ok3" | "fail" = "gate";
     rule = (u) => {
@@ -758,14 +758,21 @@ describe("A4 豆瓣/直播高度预留（区高不塌）", () => {
       return cmsBase(true)(u);
     };
     const u = await render(<App />);
-    await waitFor(() => expect(u.queryAllByTestId("home-skeleton-douban", { includeHiddenElements: true }).length).toBeGreaterThanOrEqual(1), { timeout: 6000 });
+    // 第二批豆瓣骨架无 testID 纯 View 80x114 共 12 张（观察项），以尺寸识别；
+    // 区预留 minHeight=标题46+chips54+横滚行高146=246
+    const doubanSkeletons = () => walkAll(u).filter((n) => {
+      const st = flat(n.props?.style);
+      return st.width === 80 && st.height === 114 && st.borderRadius === 14 && !(n.children || []).length;
+    });
+    await waitFor(() => expect(doubanSkeletons()).toHaveLength(12), { timeout: 6000 });
     const loadingHeights = minHeights(u);
-    expect(loadingHeights.length).toBeGreaterThanOrEqual(1);
-    const reserved = Math.max(...loadingHeights);
+    expect(loadingHeights).toContain(246);
+    const reserved = 246;
     mode = "ok3";
     await act(async () => { gates.forEach((g) => resolveGate(g, res({ subjects: [1, 2, 3].map((i) => ({ id: `d${i}`, title: `豆瓣片${i}`, cover: "", year: 2024 })) }))); });
     await waitFor(() => u.getByText("豆瓣片1"), { timeout: 6000 });
     expect(minHeights(u)).toContain(reserved);
+    u.getByTestId("douban-row");
   });
 
   it("直播 pending 预留区（标题+高度），有频道填充区高差 0 的预留证据", async () => {

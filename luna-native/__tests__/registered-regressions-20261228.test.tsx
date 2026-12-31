@@ -440,12 +440,8 @@ const walkAll = (utils: any): any[] => {
   return out;
 };
 const flat = (style: any) => StyleSheet.flatten(style) || {};
-const centerSpinner = (utils: any) =>
-  walkAll(utils).filter(
-    (n) =>
-      (typeof n.type === "string" ? n.type : n.type?.name) === "ActivityIndicator" &&
-      typeof n.props?.size === "number",
-  );
+const bufferSpinner = (utils: any) =>
+  walkAll(utils).filter((n) => n.props?.testID === "player-buffer-spinner");
 const SOURCES = [
   { id: "s1", name: "源A", api: "https://cms-a.example.com/api", enabled: true, isDefault: true },
 ];
@@ -517,18 +513,21 @@ afterEach(async () => {
   __resetOrientationControllerForTest();
 });
 
-describe("Player 渲染消费 geo（转圈size/字幕字号）", () => {
-  it("320 fs1.3 首帧前：中心转圈 size=64、盒64x64、translateY=0，字幕11/14", async () => {
+describe("Player 独立缓冲转圈 + 字幕字号消费 geo", () => {
+  it("320 fs1.3 首帧前：独立小转圈右上角不挡暂停，字幕11/14", async () => {
     setWindow(320, 640, 1.3);
     const utils = await renderPlayer();
-    const spin = centerSpinner(utils);
+    const spin = bufferSpinner(utils);
     expect(spin).toHaveLength(1);
-    expect(spin[0].props.size).toBe(64);
+    expect(spin[0].props.size).toBe("small");
     expect(spin[0].props.pointerEvents).toBe("none");
     const st = flat(spin[0].props.style);
-    expect(st.width).toBe(64);
-    expect(st.height).toBe(64);
-    expect(st.transform).toEqual([{ translateY: -0 }]);
+    expect(st.position).toBe("absolute");
+    expect(typeof st.top).toBe("number");
+    expect(st.top).toBeGreaterThanOrEqual(0);
+    expect(st.right).toBe(16);
+    expect(st.transform).toBeUndefined();
+    utils.getByLabelText("暂停");
     await emit("statusChange", { status: "readyToPlay" });
     await emit("timeUpdate", { currentTime: 1, bufferedPosition: 6 });
     await flush();
@@ -537,17 +536,20 @@ describe("Player 渲染消费 geo（转圈size/字幕字号）", () => {
     expect(flat(cue.props.style).lineHeight).toBe(14);
   });
 
-  it("390 fs1.3 首帧前守护：中心转圈 size=72、盒72x72、translateY=-4，字幕12/16", async () => {
+  it("390 fs1.3 首帧前守护：独立小转圈右上角不挡暂停，字幕12/16", async () => {
     setWindow(390, 844, 1.3);
     const utils = await renderPlayer();
-    const spin = centerSpinner(utils);
+    const spin = bufferSpinner(utils);
     expect(spin).toHaveLength(1);
-    expect(spin[0].props.size).toBe(72);
+    expect(spin[0].props.size).toBe("small");
     expect(spin[0].props.pointerEvents).toBe("none");
     const st = flat(spin[0].props.style);
-    expect(st.width).toBe(72);
-    expect(st.height).toBe(72);
-    expect(st.transform).toEqual([{ translateY: -4 }]);
+    expect(st.position).toBe("absolute");
+    expect(typeof st.top).toBe("number");
+    expect(st.top).toBeGreaterThanOrEqual(0);
+    expect(st.right).toBe(16);
+    expect(st.transform).toBeUndefined();
+    utils.getByLabelText("暂停");
     await emit("statusChange", { status: "readyToPlay" });
     await emit("timeUpdate", { currentTime: 1, bufferedPosition: 6 });
     await flush();

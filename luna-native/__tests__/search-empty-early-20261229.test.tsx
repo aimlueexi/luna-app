@@ -93,6 +93,12 @@ async function seed(circuitNs: number[] = []) {
 }
 
 const wdEntries = () => requested.filter((e) => e.u.includes("wd="));
+const spinners = (u: any) => {
+  const out: any[] = [];
+  const walk = (n: any) => { if (!n || typeof n !== "object") return; out.push(n); (n.children || []).forEach(walk); };
+  walk(u.container);
+  return out.filter((n) => (typeof n.type === "string" ? n.type : n.type?.name) === "ActivityIndicator");
+};
 const wdSourceOf = (u: string) => Number(/s(\d+)\.example/.exec(u)?.[1]);
 const listEntryOf = (n: number) =>
   wdEntries().find((e) => wdSourceOf(e.u) === n && e.u.includes("ac=list"));
@@ -170,7 +176,8 @@ describe("批次②：搜索空结果先出空态", () => {
     await resolveEmpty(2);
     await resolveEmpty(3);
     await resolveEmpty(4);
-    u.getByText(/已查 3\/6/);
+    expect(u.queryByText(/已查/)).toBeNull(); // 零文案
+    expect(spinners(u).length).toBeGreaterThan(0); // 只转圈
     expect(u.queryByText("没有找到匹配结果")).toBeNull();
     // 已查 4/6（过半）全空，s1/s6 仍挂起：先出空态，不等全部源
     await resolveEmpty(5);
@@ -251,7 +258,8 @@ describe("批次②：搜索空结果先出空态", () => {
     await resolveEmpty(4);
     expect(u.queryByText("没有找到匹配结果")).toBeNull();
     expect(u.queryByText("换个关键词")).toBeNull();
-    expect(u.queryByText(/加载中/)).toBeTruthy(); // 仍在查（s1 挂起）
+    expect(u.queryByText(/加载中/)).toBeNull(); // 零文案
+    expect(spinners(u).length).toBeGreaterThan(0); // 仍在查（s1 挂起）只转圈
     expect(u.queryByText("继续查找")).toBeNull();
     // 熔断源全程零 wd 请求
     expect(new Set(wdEntries().map((e) => wdSourceOf(e.u)))).toEqual(new Set([1, 2, 3, 4]));
@@ -259,7 +267,7 @@ describe("批次②：搜索空结果先出空态", () => {
     // 查找，不下「没有找到」完整结论
     await resolveEmpty(1);
     expect(u.queryByText("没有找到匹配结果")).toBeNull();
-    expect(u.queryByText(/部分源未查完/)).toBeTruthy();
+    expect(u.queryByText(/部分源未查完/)).toBeNull(); // 零文案只留钮
     u.getByText("继续查找");
     expect(new Set(wdEntries().map((e) => wdSourceOf(e.u)))).toEqual(new Set([1, 2, 3, 4]));
   });

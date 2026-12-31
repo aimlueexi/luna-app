@@ -280,33 +280,33 @@ describe("UI Medium① Player 失败态手势失效", () => {
   });
 });
 
-describe("UI Medium② Player 失败层海报压暗背景（与骨架一致）", () => {
-  it("失败层含海报图 + rgba(0,0,0,0.55) 压暗层", async () => {
-    const { utils } = await renderPlayer();
+describe("UI Medium② Player 失败层纯深色（与骨架一致）", () => {
+  it("失败层无海报图无压暗层，图标/标题/副文案/双钮（多源）", async () => {
+    const { utils } = await renderPlayer({ videoSources: [
+      { id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true, isDefault: true },
+      { id: "s2", name: "备源", api: "https://cms-b.example.com/api", enabled: true },
+    ] });
     await emitError();
-    const poster = utils.getByTestId("player-failure-poster");
-    const nodes = descendants(poster);
-    const imgs = nodes.filter((n) => n.props?.source?.uri === POSTER);
-    expect(imgs.length).toBeGreaterThanOrEqual(1);
-    const shades = nodes.map((n) => StyleSheet.flatten(n.props?.style) as any)
-      .filter((s) => s?.backgroundColor === "rgba(0,0,0,0.55)");
-    expect(shades.length).toBeGreaterThanOrEqual(1);
-    // 失败页 A 结构不回退：图标+标题+重试单钮+顶栏单返回
+    expect(utils.queryByTestId("player-failure-poster")).toBeNull();
+    const shades = descendants(utils.container).map((n) => StyleSheet.flatten(n.props?.style) as any)
+      .filter((s) => ["rgba(0,0,0,0.55)", "rgba(0,0,0,0.78)"].includes(s?.backgroundColor));
+    expect(shades).toHaveLength(0);
     utils.getByTestId("playback-failure-icon");
     utils.getByText("播放失败");
+    utils.getByText("当前源不可用");
     expect(utils.getAllByLabelText("重试")).toHaveLength(1);
+    expect(utils.getAllByLabelText("切换资源")).toHaveLength(1);
     expect(utils.getAllByLabelText("返回")).toHaveLength(1);
   });
 
-  it("异常：无海报时 fallback 首字+源名+压暗层，不崩", async () => {
+  it("异常：无海报单源纯深色重试单钮（切换隐藏），不崩", async () => {
     const { utils } = await renderPlayer({ item: { poster: "" } });
     await emitError();
-    const poster = utils.getByTestId("player-failure-poster");
-    const shades = descendants(poster).map((n) => StyleSheet.flatten(n.props?.style) as any)
-      .filter((s) => s?.backgroundColor === "rgba(0,0,0,0.55)");
-    expect(shades.length).toBeGreaterThanOrEqual(1);
-    expect(descendants(poster).some((n) => n.children?.includes("整"))).toBe(true);
-    expect(descendants(poster).some((n) => n.children?.includes("测试源"))).toBe(true);
+    expect(utils.queryByTestId("player-failure-poster")).toBeNull();
+    utils.getByText("播放失败");
+    utils.getByText("当前源不可用");
+    expect(utils.getAllByLabelText("重试")).toHaveLength(1);
+    expect(utils.queryByLabelText("切换资源")).toBeNull(); // 单源隐藏切换
   });
 });
 
@@ -325,12 +325,12 @@ describe("Low 失败播报单通道", () => {
     const announce = jest.spyOn(AccessibilityInfo, "announceForAccessibility")
       .mockImplementation(() => {});
     const u = await renderSkeleton();
-    const title = u.getByText("无法获取播放地址");
+    const title = u.getByText("播放失败");
     const channels = (announce.mock.calls.length > 0 ? 1 : 0)
       + (title.props.accessibilityLiveRegion ? 1 : 0);
     expect(channels).toBe(1);
     if (announce.mock.calls.length > 0) {
-      expect(announce.mock.calls).toEqual([["无法获取播放地址"]]);
+      expect(announce.mock.calls).toEqual([["播放失败"]]);
     }
   });
 

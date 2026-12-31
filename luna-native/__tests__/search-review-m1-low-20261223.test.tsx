@@ -112,17 +112,6 @@ const wdRule = (byHost: Record<string, any[]>) => (u: string) => {
 const skipLogs = () =>
   getFeedbackLogs().map((e) => e.message).filter((m) => m.includes("搜索") && m.includes("跳过"));
 
-// 渲染树遍历（网格结构断言）
-const flatText = (node: any): string => {
-  if (node === null || node === undefined) return "";
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  return (node.children || []).map(flatText).join("");
-};
-const flatStyle = (node: any): Record<string, any> => {
-  const s = node?.props?.style;
-  if (Array.isArray(s)) return Object.assign({}, ...s.filter(Boolean));
-  return s && typeof s === "object" ? s : {};
-};
 // 原文文本（RNTL getByText 会归一化空白、查不出双空格，Low2 须走渲染树原文）
 const rawTexts = (u: any): string[] => {
   const out: string[] = [];
@@ -141,18 +130,6 @@ const expectRaw = (u: any, text: string) => expect(rawTexts(u)).toContain(text);
 const expectNoRawMatch = (u: any, re: RegExp) =>
   expect(rawTexts(u).filter((t) => re.test(t))).toEqual([]);
 
-const wrapContainersWith = (u: any, titles: string[]) => {
-  const out: any[] = [];
-  const walk = (node: any) => {
-    if (!node || typeof node !== "object") return;
-    const text = flatText(node);
-    if (flatStyle(node).flexWrap === "wrap" && titles.some((t) => text.includes(t))) out.push(node);
-    (node.children || []).forEach(walk);
-  };
-  walk(u.container);
-  return out;
-};
-
 beforeEach(async () => {
   __setSearchDebounceMsForTest(0);
   requested = [];
@@ -168,8 +145,8 @@ afterEach(async () => {
   await act(async () => { cleanup(); });
 });
 
-describe("UI-M1 本地+源站单连续网格（不得双网格断行）", () => {
-  it("本地1+源站3：单个 wrap 网格、cell 依次本地→源站补满首行", async () => {
+describe("UI-M1 本地+源站单连续行列表（第二批搜索行）", () => {
+  it("本地1+源站3：行依次本地→源站、零计数文案", async () => {
     await seed({ history: [histLocal("local-1", "长征本地片")] });
     rule = wdRule({
       a: [vod(701, "长征甲", 2016), vod(702, "长征乙", 2023)],
@@ -177,33 +154,32 @@ describe("UI-M1 本地+源站单连续网格（不得双网格断行）", () => 
     });
     const u = await render(<App />);
     await openSearch(u, "长征");
-    await waitFor(() => u.getByText("4 个结果 · 2 个源"), { timeout: 6000 });
+    await waitFor(() => u.getByText("长征丙"), { timeout: 6000 });
     const titles = ["长征本地片", "长征甲", "长征乙", "长征丙"];
     titles.forEach((t) => u.getByText(t));
-    const grids = wrapContainersWith(u, titles);
-    // 双网格（本地一格+源站一格）时此处为 2，修后须为 1
-    expect(grids).toHaveLength(1);
-    const cells = (grids[0].children || []).filter((c: any) => c && typeof c === "object");
-    expect(cells).toHaveLength(4);
-    cells.forEach((cell: any, i: number) => {
-      expect(flatText(cell)).toContain(titles[i]);
-      titles.forEach((t, j) => { if (j !== i) expect(flatText(cell)).not.toContain(t); });
-      expect(flatStyle(cell).width).toBe("33.333%");
+    // 行列表顺序：本地在前、源站紧跟（search-row 树序）
+    const rows = u.getAllByTestId(/^search-row-/);
+    expect(rows).toHaveLength(4);
+    rows.forEach((row: any, i: number) => {
+      expect(row.props.accessibilityLabel).toContain(titles[i]);
     });
-    // 副行区分照常（方案 A 不回退）
-    u.getByText("本地 · 2016");
-    u.getByText("1 个源 · 2023");
+    expect(u.queryByText(/\d+ 个结果|\d+ 个源/)).toBeNull(); // 零计数
+    // 副行区分照常：年份·类别·本地
+    u.getByText("2016 · 电影 · 本地");
+    u.getByText("2023 · 电影");
   });
 
-  it("仅本地2张：单网格照常（回归守卫）", async () => {
+  it("仅本地2张：行列表照常（回归守卫）", async () => {
     await seed({ history: [histLocal("local-1", "长征本地甲"), histLocal("local-2", "长征本地乙")] });
     rule = wdRule({});
     const u = await render(<App />);
     await openSearch(u, "长征");
-    await waitFor(() => u.getByText("2 个结果"), { timeout: 6000 });
-    const grids = wrapContainersWith(u, ["长征本地甲", "长征本地乙"]);
-    expect(grids).toHaveLength(1);
-    expect((grids[0].children || []).filter((c: any) => c && typeof c === "object")).toHaveLength(2);
+    await waitFor(() => u.getByText("长征本地乙"), { timeout: 6000 });
+    const rows = u.getAllByTestId(/^search-row-/);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].props.accessibilityLabel).toContain("长征本地甲");
+    expect(rows[1].props.accessibilityLabel).toContain("长征本地乙");
+    expect(u.queryByText(/\d+ 个结果|\d+ 个源/)).toBeNull();
   });
 });
 
@@ -218,7 +194,8 @@ describe("审查-M1 全源不支持搜索（不得 0/0、不得误报没找到�
     // 防抖/搜索中：不得出现已查 0/0
     expect(u.queryByText(/已查 0\/0/)).toBeNull();
     expect(u.queryByText("没有找到匹配结果")).toBeNull();
-    await waitFor(() => u.getByText("0 个结果"), { timeout: 6000 });
+    await waitFor(() => u.getByText("视频源暂时不可用"), { timeout: 6000 });
+    expect(u.queryByText(/\d+ 个结果|\d+ 个源/)).toBeNull(); // 零计数
     expect(u.queryByText(/已查 0\/0/)).toBeNull();
     expect(u.queryByText("没有找到匹配结果")).toBeNull();
     u.getByText("视频源暂时不可用");
@@ -247,7 +224,8 @@ describe("审查-M1 全源不支持搜索（不得 0/0、不得误报没找到�
     rule = wdRule({});
     const u = await render(<App />);
     await openSearch(u, "长征");
-    await waitFor(() => u.getByText("1 个结果"), { timeout: 6000 });
+    await waitFor(() => u.getByText("长征本地片"), { timeout: 6000 });
+    expect(u.queryByText(/\d+ 个结果|\d+ 个源/)).toBeNull(); // 零计数
     u.getByText("长征本地片");
     expect(u.queryByText(/已查 0\/0/)).toBeNull();
     expect(u.queryByText("没有找到匹配结果")).toBeNull();
@@ -283,26 +261,27 @@ describe("Low1 跳过日志不得防抖前逐键记", () => {
   });
 });
 
-describe("Low2 英文区头/副行单空格与单复数", () => {
+describe("Low2 英文零计数/副行单空格", () => {
   const openSearchEn = async (u: any, q: string) => {
     await fireEvent.press(u.getByLabelText("Search"));
     await fireEvent.changeText(u.getByLabelText(/Search titles/), q);
   };
 
-  it("1结果1源：1 result · 1 source，副行 1 source · 年份，无双空格", async () => {
+  it("1结果：零计数，副行年份·类别，无源数文案/双空格", async () => {
     await seed({ lang: "en", sources: [src("a", { isDefault: true })] });
     rule = wdRule({ a: [vod(701, "Alpha One", 2016)] });
     const u = await render(<App />);
     await openSearchEn(u, "Alpha");
     await waitFor(() => u.getByText("Alpha One"), { timeout: 6000 });
     await waitFor(() => expect(u.queryByText(/Checked \d+\/\d+/)).toBeNull(), { timeout: 6000 });
-    expectRaw(u, "1 result · 1 source");
-    expectRaw(u, "1 source · 2016");
+    expectNoRawMatch(u, /\d+ results?\b/); // 零计数
+    expectRaw(u, "2016 · 电影");
+    expectNoRawMatch(u, /\bsources?\b/);
     expectNoRawMatch(u, /\d {2}(results?|sources?)/);
     expectNoRawMatch(u, /\b1 (results|sources)\b/);
   });
 
-  it("2结果2源：2 results · 2 sources，合并卡副行 2 sources · 年份", async () => {
+  it("2结果：零计数，合并卡副行年份·类别，无源数文案", async () => {
     await seed({ lang: "en", sources: [src("a", { isDefault: true }), src("b")] });
     rule = wdRule({
       a: [vod(701, "Alpha One", 2016), vod(702, "Alpha Two", 2023)],
@@ -312,44 +291,46 @@ describe("Low2 英文区头/副行单空格与单复数", () => {
     await openSearchEn(u, "Alpha");
     await waitFor(() => u.getByText("Alpha Two"), { timeout: 6000 });
     await waitFor(() => expect(u.queryByText(/Checked \d+\/\d+/)).toBeNull(), { timeout: 6000 });
-    expectRaw(u, "2 results · 2 sources");
-    expectRaw(u, "2 sources · 2016");
-    expectRaw(u, "1 source · 2023");
+    expectNoRawMatch(u, /\d+ results?\b/); // 零计数
+    expectRaw(u, "2016 · 电影");
+    expectRaw(u, "2023 · 电影");
+    expectNoRawMatch(u, /\bsources?\b/);
     expectNoRawMatch(u, /\d {2}(results?|sources?)/);
     expectNoRawMatch(u, /\b1 (results|sources)\b/);
   });
 
-  it("仅本地1张：1 result（无 · 0 sources），副行 Local · 年份", async () => {
+  it("仅本地1张：零计数，副行年份·类别·Local", async () => {
     await seed({ lang: "en", history: [histLocal("local-1", "Alpha Local")] });
     rule = wdRule({});
     const u = await render(<App />);
     await openSearchEn(u, "Alpha");
     await waitFor(() => u.getByText("Alpha Local"), { timeout: 6000 });
     await waitFor(() => expect(u.queryByText(/Checked \d+\/\d+/)).toBeNull(), { timeout: 6000 });
-    expectRaw(u, "1 result");
-    expectRaw(u, "Local · 2016");
+    expectNoRawMatch(u, /\d+ results?\b/); // 零计数
+    expectRaw(u, "2016 · 电影 · Local");
     expectNoRawMatch(u, /0 sources/);
     expectNoRawMatch(u, /\d {2}(results?|sources?)/);
   });
 
-  it("搜索中1源+空结果：Checked 0/1 source… 单数，落定 0 results 单空格", async () => {
+  it("搜索中1源+空结果：零文案无 Checked/计数，落定空态", async () => {
     await seed({ lang: "en", sources: [src("a", { isDefault: true })] });
     const gate = deferred<any>();
     rule = (u, init) => (u.includes("wd=") ? gated(gate, init) : undefined);
     const u = await render(<App />);
     await openSearchEn(u, "Alpha");
-    await waitFor(() => u.getByText(/Checked 0\/1/), { timeout: 6000 });
-    expect(u.queryAllByText("Checked 0/1 source…")).toHaveLength(1);
-    expect(u.queryByText(/Checked 0\/1 sources/)).toBeNull();
+    await waitFor(() => expect(wdReqs().length).toBeGreaterThanOrEqual(1), { timeout: 6000 });
+    await act(async () => {});
+    expect(u.queryByText(/Checked/)).toBeNull();
+    expect(u.queryByText(/0 results/)).toBeNull();
     await act(async () => { gate.resolve(res({ list: [] })); });
     await waitFor(() => u.getByText("No matching results found"), { timeout: 6000 });
-    expectRaw(u, "0 results");
+    expectNoRawMatch(u, /\d+ results?\b/); // 零计数
     expectNoRawMatch(u, /\d {2}(results?|sources?)/);
   });
 });
 
-describe("Low3 仅本地+源站全可重试失败须partial提示+续查", () => {
-  it("本地上屏+partial提示+继续查找；续查成功源站上屏提示消失", async () => {
+describe("Low3 仅本地+源站全可重试失败：零文案无横幅（第二批覆盖旧守卫）", () => {
+  it("本地上屏+无部分源横幅/无继续查找（有结果零文案），不落不可用死胡同文案", async () => {
     await seed({ history: [histLocal("local-1", "长征本地片")] });
     let fail = true;
     rule = (u) => {
@@ -359,19 +340,16 @@ describe("Low3 仅本地+源站全可重试失败须partial提示+续查", () =>
     };
     const u = await render(<App />);
     await openSearch(u, "长征");
-    await waitFor(() => u.getByText("1 个结果"), { timeout: 6000 });
+    await waitFor(() => u.getByText("长征本地片"), { timeout: 6000 });
+    expect(u.queryByText(/\d+ 个结果|\d+ 个源/)).toBeNull(); // 零计数
     u.getByText("长征本地片");
-    u.getByText("本地 · 2016");
-    // 持久 partial 提示+续查入口（全可重试失败不落不可用死胡同）
-    expect(u.queryByText(/部分源未查完/)).not.toBeNull();
-    expect(u.queryByText("继续查找")).not.toBeNull();
-    expect(u.queryByText(/视频源暂时不可用/)).toBeNull();
-    fail = false;
-    await fireEvent.press(u.getByText("继续查找"));
-    await waitFor(() => u.getByText("长征大会师"), { timeout: 6000 });
-    await waitFor(() => u.getByText("2 个结果 · 1 个源"), { timeout: 6000 });
+    u.getByText("2016 · 电影 · 本地");
+    // 第二批零文案：有结果（本地）时删部分源横幅与继续查找钮；
+    // 全可重试失败仍不冒充不可用/没找到，本地结果保留
     expect(u.queryByText(/部分源未查完/)).toBeNull();
+    expect(u.queryByText("继续查找")).toBeNull();
     expect(u.queryByText(/视频源暂时不可用/)).toBeNull();
+    expect(u.queryByText("没有找到匹配结果")).toBeNull();
     u.getByText("长征本地片");
   });
 });

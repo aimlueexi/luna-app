@@ -1,4 +1,4 @@
-# Luna TV 功能地图（路线级，2026-12-24 建，基线 71cf6c4；2026-12-30 归类清零：105 个用例文件全归类；2026-12-31 第一批播放链路 CR-20261231 归类 playback-chain-batch1-20261231 + 整改轮 playback-chain-batch1-remediation-20261231 + 整改轮2 playback-chain-batch1-remediation2-20261231 见全局守卫附录）
+# Luna TV 功能地图（路线级，2026-12-24 建，基线 71cf6c4；2026-12-30 归类清零：105 个用例文件全归类；2026-12-31 第一批播放链路 CR-20261231 归类 playback-chain-batch1-20261231 + 整改轮 playback-chain-batch1-remediation-20261231 + 整改轮2 playback-chain-batch1-remediation2-20261231 见全局守卫附录；2026-12-31 第二批体验界面 CR-20261231-experience-batch2 归类 experience-batch2-20261231 + experience-batch2-coverage-20261231 见全局守卫附录）
 
 用法：每批改动前查受影响路线，改完跑相关路线检查点+全量回归；交付附路线通过表（改善/退步/未验证按路线列）。
 跑法：A=jest 用例（自动） B=浏览器预览截图（AI 真点） C=真机录屏（Lu 抽查）
@@ -10,7 +10,7 @@
 |---|---|---|---|
 | 1.1 | 冷启首页渲染、底栏四页可达、骨架固定高不跳动 | A | app.test.tsx, bottom-nav-baseline.test.tsx, continue-skeleton-s6-20261226.test.tsx, skeleton-fixed-20261229.test.tsx |
 | 1.2 | 最新上映最快源上屏、默认兜底 | A | lag-baseline-20261214.test.tsx, five-problems-app-20261221.test.tsx |
-| 1.3 | 豆瓣热门区渲染、关开关整区消失、失败可重试 | A | five-problems-remediation1-douban-20261221.test.tsx, five-problems-remediation2-douban-20261221.test.tsx, douban-four-20261225.test.tsx |
+| 1.3 | 豆瓣热门横滚12带评分行高固定、关开关整区消失、失败可重试；首页跨区去重、最新增量合并、继续0%/30天过滤 | A | five-problems-remediation1-douban-20261221.test.tsx, five-problems-remediation2-douban-20261221.test.tsx, douban-four-20261225.test.tsx |
 | 1.4 | 首页完整一屏外观与基线一致 | B | 预览截图 vs ui-baseline（图库待填） |
 | 1.5 | 真机首页出内容速度 | C | Lu 录屏 |
 
@@ -44,7 +44,7 @@
 | # | 检查点 | 跑法 | 证据 |
 |---|---|---|---|
 | 5.1 | 取址选 .m3u8 组、双组源不取云播 | A | mainline-issues-unit-20261223.test.ts |
-| 5.2 | 换源池 8s 封顶、只转圈、失败页单重试钮；未出画面缓冲 8s 自动换源（中途 15s、上限 2 次、partial 门控不延期 slow 硬上限+2s）；赢家验可播 2.5s 三值、播放账与搜索账分离源+host 双记熔断 2-30min、retry 不回头、池候选路由双腿日志、list 腿地板 4000/对冲 1500 | A | failure-page-a-20261223.test.tsx, switch-progress-20261223.test.tsx, p0-autoswitch.test.tsx, buffer-timeout-switch-20261225.test.tsx, five-problems-remediation2-unit-20261221.test.tsx, five-problems-remediation3-unit-20261221.test.tsx, five-problems-remediation4-resolver-timers-20261221.test.tsx, low-pack-a-20261218.test.tsx, low-pack-a-unit-20261218.test.tsx, remediation-switch-log-m-20261223.test.tsx, remediation-ui-review-20261223.test.tsx, residual-fix-20261226.test.tsx, playback-chain-batch1-20261231.test.tsx |
+| 5.2 | 换源池 8s 封顶、只转圈、失败页纯深色双钮（重试+切换资源）下方删资源区留简介选集推荐；未出画面缓冲 8s 自动换源（中途 15s、上限 2 次、partial 门控不延期 slow 硬上限+2s）；赢家验可播 2.5s 三值、播放账与搜索账分离源+host 双记熔断 2-30min、retry 不回头、池候选路由双腿日志、list 腿地板 4000/对冲 1500 | A | failure-page-a-20261223.test.tsx, switch-progress-20261223.test.tsx, p0-autoswitch.test.tsx, buffer-timeout-switch-20261225.test.tsx, five-problems-remediation2-unit-20261221.test.tsx, five-problems-remediation3-unit-20261221.test.tsx, five-problems-remediation4-resolver-timers-20261221.test.tsx, low-pack-a-20261218.test.tsx, low-pack-a-unit-20261218.test.tsx, remediation-switch-log-m-20261223.test.tsx, remediation-ui-review-20261223.test.tsx, residual-fix-20261226.test.tsx, playback-chain-batch1-20261231.test.tsx |
 | 5.3 | 播放器骨架 1s 内到界面、横屏 fit 纯黑对称/比例记住、seek 立即执行拖动松手落位、位置意图跨换源保留 | A | player-skeleton-20261218.test.tsx, player-landscape-20261218.test.tsx, player.test.tsx, batch-c-player-s12-s13-s17-20261226.test.tsx, bottom-slim-20261226.test.tsx, five-problems-remediation1-unit-20261221.test.tsx, low-pack-b-20261218.test.tsx, low-pack-b-unit-20261218.test.tsx, regression-eliminate-20261226.test.tsx, residual-remediation-20261226.test.tsx, small-regressions-20261226.test.tsx, small-regressions-m1-scrubbing-20261226.test.tsx, subtitle-bar-20261226.test.tsx, registered-regressions-20261228.test.tsx, playback-chain-batch1-20261231.test.tsx |
 | 5.4 | 四入口播放（详情/继续看/记录/追剧）、播放进度回写不串条目（切条目/语言变后节流写与卸载回写走最新回调，喂继续看/记录）、同片不同源历史合并保留最大进度/最近条目 | A+C | mainline-issues-app-20261223.test.tsx, player-progress-closure-20261227.test.tsx, playback-chain-batch1-20261231.test.tsx + Lu 录屏 |
 | 5.5 | 真机出画面、播放流畅 | C | Lu 录屏（无自动化） |
@@ -52,7 +52,7 @@
 ## R6 追剧：追得上、不丢
 | # | 检查点 | 跑法 | 证据 |
 |---|---|---|---|
-| 6.1 | 心形切换追剧、取消可撤销 | A | interaction-baseline-20261212.test.tsx |
+| 6.1 | 已追小标记（心形全删）、长按/详情切换追剧、取消可撤销、进页主动查集快照迁移 | A | interaction-baseline-20261212.test.tsx |
 | 6.2 | 追剧列表、继续看入口播 | A | hub.test.tsx, mainline-issues-app-20261223.test.tsx, feature-map-gaps-20261224.test.ts（子函数边界补充） |
 | 6.3 | 追剧页外观/空态 | B | 预览截图 |
 | 6.4 | 覆盖升级追剧数据存活 | C | Lu 真机（G4 必验） |
@@ -76,6 +76,8 @@
 ## 全局守卫附录（跨路线/全局守卫/整批整改，不属单路线）
 | 文件 | 归全局理由 |
 |---|---|
+| experience-batch2-20261231.test.tsx | 第二批体验界面整批：首页/分类/搜索/详情/播放器/失败页/追剧跨 R1-R6 |
+| experience-batch2-coverage-20261231.test.tsx | 第二批覆盖审计补齐：搜索调度/追剧排序角标/选集置灰与各区 testID 跨 R1-R6 |
 | adb-fix-baseline-20261212.test.tsx | 整批基线：超时分级/竞速跨搜索 R3、详情 R4、首页 R1，另含返回导航与追剧 R6 |
 | app-icon.test.ts | 全局守卫：桌面图标配置与资产，不属任何用户路线 |
 | batch-a-fetch-s1-s5-20261226.test.tsx | 取源整批：探活/门控/重试跨播放 R5 与豆瓣点卡 R1/R4 |

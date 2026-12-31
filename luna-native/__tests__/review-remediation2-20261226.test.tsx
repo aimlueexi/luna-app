@@ -800,7 +800,7 @@ describe("UI L1/L2/M3 最新骨架总高/feedEnd/浅色对比", () => {
   });
 });
 
-describe("UI M2/L8 继续骨架靠上对齐+2副行+露边+圆点占位", () => {
+describe("UI M2/L8 继续骨架靠上对齐+1副行+露边+圆点占位", () => {
   const renderContinueSkeleton = async () => {
     await seed([src(1, { isDefault: true }), src(2)], {
       "luna-recommend-settings": { recommendOn: true, adultFilter: true, hideAdultSource: false },
@@ -819,7 +819,7 @@ describe("UI M2/L8 继续骨架靠上对齐+2副行+露边+圆点占位", () => 
     return u;
   };
 
-  it("M2 继续骨架内构靠上对齐真卡+2副行+第二卡露边", async () => {
+  it("M2 继续骨架内构靠上对齐真卡+1副行+第二卡露边", async () => {
     const u = await renderContinueSkeleton();
     const cards = u.queryAllByTestId("home-skeleton-continue", { includeHiddenElements: true });
     // 露边：第二张同宽骨架卡在场
@@ -841,15 +841,16 @@ describe("UI M2/L8 继续骨架靠上对齐+2副行+露边+圆点占位", () => 
     expect(inner).toBeTruthy();
     const is = flat(inner);
     expect(is.justifyContent === undefined || is.justifyContent === "flex-start").toBe(true);
-    // 标题+2副行+进度+按钮 >=5 块；副行 2 条（高12-24、宽<=60%）
+    // 第二批真卡删观看时间行，骨架同步：标题+1副行+进度+按钮
+    // 恰 4 块；副行恰 1 条（高12-24、宽<=60%），防旧 2 副行回退
     const blocks = blocksOf(first);
-    expect(blocks.length).toBeGreaterThanOrEqual(5);
+    expect(blocks.length).toBe(4);
     const subs = blocks.filter((n) => {
       const s = flat(n);
       const w = typeof s.width === "string" && s.width.endsWith("%") ? parseFloat(s.width) : 100;
       return s.height >= 12 && s.height <= 24 && w <= 60;
     });
-    expect(subs.length).toBeGreaterThanOrEqual(2);
+    expect(subs.length).toBe(1);
     expect(blocks.some((n) => flat(n).height >= 44)).toBe(true); // 继续播按钮占位
     expect(blocks.some((n) => flat(n).height <= 8)).toBe(true); // 进度条占位
   });

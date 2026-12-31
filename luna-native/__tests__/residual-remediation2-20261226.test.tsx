@@ -474,7 +474,8 @@ describe("M新2 DataPage partial 禁导入导出清除 + 单键失败追剧不�
 describe("M新3/R2 骨架源卡与 Player 同高、无慢态行", () => {
   beforeEach(() => { useFake(); });
   const cardStyleOf = (utils: any) => {
-    const name = utils.getByText("源A");
+    // 源名顶栏+下方源卡各一处，取下方源卡那处（树后段）
+    const name = utils.getAllByText("源A").at(-1);
     const card = ancestors(name).map((n) => flat(n.props?.style))
       .find((st) => st.borderRadius === 14 && typeof st.marginTop === "number");
     return card;

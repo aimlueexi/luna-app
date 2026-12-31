@@ -605,11 +605,12 @@ const expectClickableTouch44 = (scope: any, labels: Array<string | RegExp>) => {
   });
   expectButtonsTouch44(buttons, labels);
 };
-const VOD_LABELS = ["上一集", "下一集", "字幕", "画质", "倍速", "选集", "资源", "全屏"];
-const LIVE_LABELS = ["字幕", "画质", "倍速", "全屏"];
-const LAND_LABELS: Array<string | RegExp> = [
-  "上一集", "下一集", "字幕", "画质", "倍速", "选集", "资源", /适应\/填充/, "退出全屏",
-];
+// 第二批底栏五项：选集/资源/倍速/字幕/全屏（直播 Player/骨架
+// 五项恒定同构，选集/资源 disabled 置灰不隐藏，整改轮1已补齐）
+const VOD_LABELS = ["选集", "资源", "倍速", "字幕", "全屏"];
+const LIVE_LABELS = ["选集", "资源", "倍速", "字幕", "全屏"];
+const LIVE_SKELETON_LABELS = ["选集", "资源", "倍速", "字幕", "全屏"];
+const LAND_LABELS: Array<string | RegExp> = ["选集", "资源", "倍速", "字幕", "退出全屏"];
 const bottomOf = (node: any): number => {
   const b = flat(node?.props?.style).bottom;
   if (typeof b === "number") return b;
@@ -618,7 +619,7 @@ const bottomOf = (node: any): number => {
 };
 
 describe("A1 Player 组件：实测栏高=metrics、逐钮 hitSlop 触摸44", () => {
-  it("竖点播390/ib34：段高20+36+4=60=metrics、8钮逐钮36+hitSlop4/4=44、字幕锚66、中心上移40", async () => {
+  it("竖点播390/ib34：段高20+36+4=60=metrics、5钮逐钮36+hitSlop4/4=44、字幕锚66、中心上移40", async () => {
     Object.assign(mockInsets, { top: 0, left: 0, bottom: 34, right: 0 });
     const utils = await renderPlayer();
     await showCue();
@@ -638,7 +639,7 @@ describe("A1 Player 组件：实测栏高=metrics、逐钮 hitSlop 触摸44", ()
     expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(40, 9);
   });
 
-  it("竖直播390：无进度行、段高36+4=40=metrics、4钮逐钮触摸44、字幕锚46、中心上移22.3125", async () => {
+  it("竖直播390：无进度行、段高36+4=40=metrics、5钮逐钮触摸44、字幕锚46、中心上移22.3125", async () => {
     const utils = await renderPlayer({ live: true });
     await showCue();
     const bar = utils.getByTestId("player-bottom-bar");
@@ -651,7 +652,7 @@ describe("A1 Player 组件：实测栏高=metrics、逐钮 hitSlop 触摸44", ()
     expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(22.3125, 9);
   });
 
-  it("横点播844x390/ib21：段高20+36+25=81=metrics、9钮（含适应/填充）逐钮触摸44、字幕锚87、中心不上移", async () => {
+  it("横点播844x390/ib21：段高20+36+25=81=metrics、5钮逐钮触摸44、字幕锚87、中心不上移", async () => {
     setWindow(844, 390);
     Object.assign(mockInsets, { top: 0, left: 47, right: 47, bottom: 21 });
     const utils = await renderPlayer();
@@ -669,7 +670,7 @@ describe("A1 Player 组件：实测栏高=metrics、逐钮 hitSlop 触摸44", ()
     expect(shiftUpOf(utils.getByLabelText("暂停"))).toBe(0);
   });
 
-  it("竖窄屏320紧凑档：8钮视觉高36+hitSlop4/4触摸44不因紧凑档缩水、段高60", async () => {
+  it("竖窄屏320紧凑档：5钮视觉高36+hitSlop4/4触摸44不因紧凑档缩水、段高60", async () => {
     setWindow(320, 844);
     const utils = await renderPlayer();
     await showCue();
@@ -731,23 +732,26 @@ describe("A1 骨架同构：骨架栏高=Player 栏高=metrics", () => {
     expect(barSegments(bar, within(bar), VOD_LABELS, false).total).toBe(seg.total);
   });
 
-  it("竖直播骨架：无进度行、段高36+4=40、可点钮全屏hitSlop触摸44、中央区下预留40", async () => {
+  it("竖直播骨架：无进度行、五项同构资源在场置灰、段高36+4=40、可点钮全屏hitSlop触摸44、中央区下预留40", async () => {
     const sk = await renderSkeleton({ live: true });
-    const { controls, seg } = skeletonSegments(sk, LIVE_LABELS, true);
+    const { controls, seg } = skeletonSegments(sk, LIVE_SKELETON_LABELS, true);
     expectClickableTouch44(within(controls), ["全屏"]);
+    // 直播资源钮在场置灰不隐藏（同 Player），防五项缺位交接跳动
+    const liveSources = within(controls).getByLabelText("资源");
+    expect(liveSources.props.accessibilityState?.disabled).toBe(true);
     expect(seg.pad).toBe(4);
-    expect(seg.btnHeights).toEqual(LIVE_LABELS.map(() => 36));
+    expect(seg.btnHeights).toEqual(LIVE_SKELETON_LABELS.map(() => 36));
     expect(seg.total).toBe(40);
     expect(flat(sk.getByTestId("player-skeleton-actions").props.style).bottom).toBe(40);
   });
 
-  it("横点播844x390/ib21 骨架：段高20+36+25=81、9钮高36、可点钮资源/适应填充/退出全屏hitSlop触摸44、中央区下预留81", async () => {
+  it("横点播844x390/ib21 骨架：段高20+36+25=81、5钮高36、可点钮资源/退出全屏hitSlop触摸44、中央区下预留81", async () => {
     setWindow(844, 390);
     Object.assign(mockInsets, { top: 0, left: 47, right: 47, bottom: 21 });
     const sk = await renderSkeleton();
     const { controls, seg } = skeletonSegments(sk, LAND_LABELS.map((l) =>
       l === "退出全屏" ? "退出全屏" : l), false);
-    expectClickableTouch44(within(controls), ["资源", /适应\/填充/, "退出全屏"]);
+    expectClickableTouch44(within(controls), ["资源", "退出全屏"]);
     expect(seg.rowH).toBe(44);
     expect(seg.trackH).toBe(20);
     expect(seg.pad).toBe(25);
@@ -793,22 +797,36 @@ describe("A1 骨架同构：骨架栏高=Player 栏高=metrics", () => {
     await flush();
     const bar = utils.getByTestId("player-bottom-bar");
     const playerGeo = geometryOf(bar, within(bar));
-    // 一致性：骨架与 Player 逐钮同几何（任一侧单改紧凑判定即红）
-    expect(skGeo).toEqual(playerGeo);
+    // 一致性：骨架图标钮/Player 文字钮形态不同，逐钮有效宽
+    // （width ?? minWidth）与高须一致，交接不横跳；容器衬一致。
+    expect(skGeo.paddingLeft).toBe(playerGeo.paddingLeft);
+    expect(skGeo.paddingRight).toBe(playerGeo.paddingRight);
+    for (const label of LAND_LABELS) {
+      const a = skGeo.buttons[String(label)], b = playerGeo.buttons[String(label)];
+      expect(a.width ?? a.minWidth).toBe(b.width ?? b.minWidth);
+      expect(a.height).toBe(b.height);
+    }
     // 紧凑档锚点：防两侧同退非紧凑档（380 窄窗必溢出）假绿
     for (const geo of [skGeo, playerGeo]) {
       expect(geo.paddingLeft).toBe(6);
       expect(geo.paddingRight).toBe(6);
-      expect(geo.buttons["上一集"].width).toBe(36);
-      expect(geo.buttons["资源"].width).toBe(36);
       expect(geo.buttons["退出全屏"].width).toBe(40);
-      for (const label of ["字幕", "画质", "倍速", String(/适应\/填充/)]) {
-        expect(geo.buttons[label].minWidth).toBe(36);
-        expect(geo.buttons[label].paddingHorizontal).toBe(1);
-        expect(geo.buttons[label].fontSize).toBe(12);
+      for (const label of ["选集", "资源", "倍速", "字幕"]) {
+        expect(geo.buttons[label].width ?? geo.buttons[label].minWidth).toBe(36);
       }
       for (const label of LAND_LABELS)
         expect(geo.buttons[String(label)].height).toBe(36);
+    }
+    // Player 文字钮紧凑锚点：min36+衬1+字12（骨架选集/资源为图标钮）
+    for (const label of ["选集", "资源", "倍速", "字幕"]) {
+      expect(playerGeo.buttons[label].minWidth).toBe(36);
+      expect(playerGeo.buttons[label].paddingHorizontal).toBe(1);
+      expect(playerGeo.buttons[label].fontSize).toBe(12);
+    }
+    for (const label of ["倍速", "字幕"]) {
+      expect(skGeo.buttons[label].minWidth).toBe(36);
+      expect(skGeo.buttons[label].paddingHorizontal).toBe(1);
+      expect(skGeo.buttons[label].fontSize).toBe(12);
     }
   });
 
@@ -895,10 +913,10 @@ describe("审查残留 pointerEvents：progressRow box-none、展示/间隔/trac
     checkPe(failures, "Player ctlSpacer", spacerOf(bar), "none", 1);
     checkPe(failures, "Player trackBuffered",
       byStyle((s) => s.position === "absolute" && s.height === 4 &&
-        s.backgroundColor === "rgba(255,255,255,0.45)"), "none", 1);
+        s.backgroundColor === "rgba(255,255,255,0.35)"), "none", 1); // mediaTrack token
     checkPe(failures, "Player trackPlayed",
       byStyle((s) => s.position === "absolute" && s.height === 4 &&
-        s.backgroundColor !== "rgba(255,255,255,0.45)"), "none", 1);
+        s.backgroundColor !== "rgba(255,255,255,0.35)"), "none", 1);
     checkPe(failures, "Player trackThumb",
       byStyle((s) => s.position === "absolute" && s.width === 14 &&
         s.height === 14 && s.marginLeft === -7), "none", 1);

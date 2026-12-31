@@ -14,3 +14,18 @@ export function verticalGestureDelta(dy: number, zoneHeight: number): number {
   const denom = zoneHeight > 0 ? Math.max(160, Math.min(300, zoneHeight * 0.8)) : 300;
   return dy / denom;
 }
+
+// 手势分区仲裁（第二批，保留既有 PanResponder 单一仲裁）：位移未过
+// 24dp 阈值判 tap；水平占优判 seek；垂直占优按手势起点半屏分
+// 左亮度/右音量（滑动中跨中线不切换对象，一次手势只取一类）。
+export function classifyGesture(opts: {
+  dx: number; dy: number; startX: number; zoneW: number;
+}): "seek" | "brightness" | "volume" | "tap" {
+  const dx = Number.isFinite(opts?.dx) ? opts.dx : 0;
+  const dy = Number.isFinite(opts?.dy) ? opts.dy : 0;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return "tap";
+  if (Math.abs(dx) > Math.abs(dy)) return "seek";
+  const zoneW = opts?.zoneW > 0 ? opts.zoneW : 0;
+  const startX = Number.isFinite(opts?.startX) ? opts.startX : 0;
+  return zoneW > 0 && startX >= zoneW / 2 ? "volume" : "brightness";
+}

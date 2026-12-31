@@ -246,61 +246,73 @@ describe("P4 分类表规范化保留 type_pid", () => {
   });
 });
 
-const labels = { retry: "重试", switchFastest: "切换最快源", back: "返回", noOtherSource: "没有其他可用源可切换" };
+const labels = { retry: "重试", switchFastest: "切换资源", back: "返回", noOtherSource: "没有其他可用源可切换" };
 
-describe("P3 失败页 A 重试单钮受控 busy（不锁死，2026-12-23 新口径）", () => {
+describe("P3 失败双钮受控 busy（不锁死，第二批）", () => {
   it("点击回调 onAction 动作名；busyAction 清零后同组件恢复可点（早退不锁死）", async () => {
     const onAction = jest.fn();
     const u = await render(
       <PlaybackFailureActions {...({ labels, switchDisabled: false, busyAction: null, onAction } as any)} />,
     );
-    // 失败页 A：只渲染渐变重试单钮，无切换/返回/无其他源提示
+    // 第二批双钮：重试+切换资源，无返回/无其他源提示
     expect(u.getAllByLabelText("重试")).toHaveLength(1);
-    expect(u.queryByLabelText("切换最快源")).toBeNull();
+    expect(u.getAllByLabelText("切换资源")).toHaveLength(1);
     expect(u.queryByLabelText("返回")).toBeNull();
     expect(u.queryByText("没有其他可用源可切换")).toBeNull();
-    u.getByTestId("playback-failure-retry-gradient");
+    u.getByTestId("playback-failure-retry");
+    u.getByTestId("playback-failure-switch");
+    await fireEvent.press(u.getByLabelText("切换资源"));
+    expect(onAction).toHaveBeenCalledWith("switch");
     await fireEvent.press(u.getByLabelText("重试"));
-    expect(onAction).toHaveBeenCalledTimes(1);
-    expect(onAction).toHaveBeenCalledWith("retry");
+    expect(onAction).toHaveBeenCalledTimes(2);
+    expect(onAction).toHaveBeenLastCalledWith("retry");
     // App 受理置 busy → 落定清零；组件不卸载也必须恢复（旧实现 busy 永不复位）
     await u.rerender(
       <PlaybackFailureActions {...({ labels, switchDisabled: false, busyAction: "retry", onAction } as any)} />,
     );
     expect(u.getByLabelText("重试").props.accessibilityState?.disabled).toBe(true);
-    expect(u.queryByLabelText("切换最快源")).toBeNull();
+    expect(u.getByLabelText("切换资源").props.accessibilityState?.disabled).toBe(true);
     await u.rerender(
       <PlaybackFailureActions {...({ labels, switchDisabled: false, busyAction: null, onAction } as any)} />,
     );
     expect(u.getByLabelText("重试").props.accessibilityState?.disabled).toBeFalsy();
     await fireEvent.press(u.getByLabelText("重试"));
-    expect(onAction).toHaveBeenCalledTimes(2);
+    expect(onAction).toHaveBeenCalledTimes(3);
     expect(onAction).toHaveBeenLastCalledWith("retry");
   });
 
-  it("busy 中重试禁用（busyAction=switch 同样锁重试），清零恢复；返回逃生口在骨架顶栏", async () => {
+  it("busy 中双钮禁用（busyAction=switch 同样锁重试），清零恢复；返回逃生口在骨架顶栏", async () => {
     const onAction = jest.fn();
     const u = await render(
       <PlaybackFailureActions {...({ labels, switchDisabled: false, busyAction: "switch", onAction } as any)} />,
     );
     expect(u.getByLabelText("重试").props.accessibilityState?.disabled).toBe(true);
+    expect(u.getByLabelText("切换资源").props.accessibilityState?.disabled).toBe(true);
     await fireEvent.press(u.getByLabelText("重试"));
+    await fireEvent.press(u.getByLabelText("切换资源"));
     expect(onAction).not.toHaveBeenCalled();
     expect(u.queryByLabelText("返回")).toBeNull();
   });
 
-  it("无其他源（switchDisabled）：无切换钮/提示文案，重试单钮仍可用", async () => {
+  it("无其他源（switchDisabled）：切换钮置灰不隐藏、无提示文案，重试仍可用；switchHidden 才隐藏", async () => {
     const onAction = jest.fn();
     const u = await render(
       <PlaybackFailureActions {...({ labels, switchDisabled: true, busyAction: null, onAction } as any)} />,
     );
-    expect(u.queryByLabelText("切换最快源")).toBeNull();
+    expect(u.getByLabelText("切换资源").props.accessibilityState?.disabled).toBe(true);
     expect(u.queryByText("没有其他可用源可切换")).toBeNull();
     expect(u.queryByLabelText("返回")).toBeNull();
     expect(u.getAllByLabelText("重试")).toHaveLength(1);
     expect(u.getByLabelText("重试").props.accessibilityState?.disabled).toBeFalsy();
+    await fireEvent.press(u.getByLabelText("切换资源"));
+    expect(onAction).not.toHaveBeenCalled();
     await fireEvent.press(u.getByLabelText("重试"));
     expect(onAction).toHaveBeenCalledWith("retry");
+    // Player 单源 switchHidden：切换钮整钮隐藏
+    await u.rerender(
+      <PlaybackFailureActions {...({ labels, switchDisabled: true, switchHidden: true, busyAction: null, onAction } as any)} />,
+    );
+    expect(u.queryByLabelText("切换资源")).toBeNull();
   });
 });
 
@@ -328,8 +340,9 @@ const renderSkeleton = (status: "loading" | "failed", extra: any = {}) =>
   );
 
 describe("P5 骨架统一播放器界面（原型：顶栏+控制行保留置灰）", () => {
-  it("loading：视频区/顶栏/控制行/下方区齐全，假控件置灰、返回可用、无切换钮（D4）", async () => {
-    const u = await renderSkeleton("loading");
+  it("loading：视频区/顶栏/五项控制行/下方区齐全，假控件全删、更多为真入口、返回可用", async () => {
+    const onToggleAspect = jest.fn();
+    const u = await renderSkeleton("loading", { onToggleAspect });
     u.getByTestId("player-skeleton");
     u.getByTestId("player-skeleton-video");
     u.getByTestId("player-skeleton-topbar");
@@ -340,19 +353,34 @@ describe("P5 骨架统一播放器界面（原型：顶栏+控制行保留置灰
     expect(u.getAllByText(/骨架测试剧/).length).toBeGreaterThan(0);
     expect(u.getAllByText(/第2集/).length).toBeGreaterThan(0);
     expect(u.getAllByText(/测试源A/).length).toBeGreaterThan(0);
-    // 返回真可用；音量/字幕等取址期不可用控件置灰不消失
+    // 返回真可用；五项中选集/倍速/字幕取址期置灰，假控件全删
     expect(u.getByLabelText("返回").props.accessibilityState?.disabled).toBeFalsy();
-    for (const label of ["音量", "字幕"]) {
+    for (const label of ["选集", "倍速", "字幕"]) {
       expect(u.getByLabelText(label).props.accessibilityState?.disabled).toBe(true);
     }
-    // D4：auto 池已在跑，loading 不另设切换最快源钮
+    for (const label of ["上一集", "下一集", "画质", "音量", "锁定", "画中画", "投屏"]) {
+      expect(u.queryByLabelText(label)).toBeNull();
+    }
+    // 第二批整改口径：「更多」非假控件——顶栏真入口，点开抽屉
+    // 只有可调的画面比例，无投屏/锁屏/画中画假项，点比例真回调
+    expect(u.getAllByLabelText("更多")).toHaveLength(1);
+    expect(u.getByLabelText("更多").props.accessibilityState?.disabled).toBeFalsy();
+    expect(u.queryByTestId("skeleton-more-drawer")).toBeNull();
+    await fireEvent.press(u.getByLabelText("更多"));
+    u.getByTestId("skeleton-more-drawer");
+    expect(u.getAllByLabelText("适应")).toHaveLength(1);
+    for (const label of ["音量", "锁定", "画中画", "投屏"]) {
+      expect(u.queryByLabelText(label)).toBeNull();
+    }
+    await fireEvent.press(u.getByLabelText("适应"));
+    expect(onToggleAspect).toHaveBeenCalledTimes(1);
     expect(u.queryByLabelText("切换最快源")).toBeNull();
     expect(u.queryByLabelText("重试")).toBeNull();
     // 2026-12-23 新口径：loading 只转圈，无取址/慢提示/进度文字
     expect(u.queryByText(/正在从|正在切换|源站较慢|已查 \d+\/\d+/)).toBeNull();
   });
 
-  it("failed（失败页 A）：顶栏单返回+图标标题+渐变重试单钮，控件全隐藏、无提示词，busy 返回永不禁用", async () => {
+  it("failed：顶栏返回+图标标题副文案+双钮，控件全隐藏、无旧提示词，busy 返回永不禁用", async () => {
     const onRetry = jest.fn();
     const onSwitchFastest = jest.fn();
     const onBack = jest.fn();
@@ -362,18 +390,20 @@ describe("P5 骨架统一播放器界面（原型：顶栏+控制行保留置灰
     u.getByTestId("player-skeleton-below");
     expect(u.queryByTestId("player-skeleton-controls")).toBeNull();
     expect(u.queryByTestId("player-skeleton-spinner")).toBeNull();
-    u.getByText("无法获取播放地址");
+    u.getByText("播放失败");
     u.getByTestId("playback-failure-icon");
-    u.getByTestId("playback-failure-retry-gradient");
+    u.getByTestId("playback-failure-retry");
     // 播放控件全隐藏（控制行/锁屏/音量/画中画），只留顶栏返回
     for (const label of ["播放", "上一集", "下一集", "字幕", "画质", "倍速", "选集", "资源", "全屏", "锁定", "音量", "画中画"]) {
       expect(u.queryByLabelText(label)).toBeNull();
     }
     expect(u.queryByLabelText("切换最快源")).toBeNull();
+    u.getByText("当前源不可用");
+    expect(u.getAllByLabelText("切换资源")).toHaveLength(1);
     for (const txt of ["当前源无法播放，可重试或切换到其他源。", "没有其他可用源可切换"]) {
       expect(u.queryByText(txt)).toBeNull();
     }
-    // 顶栏唯一返回真可用且回调 onBack；重试单钮回调 onRetry
+    // 顶栏唯一返回真可用且回调 onBack；重试回调 onRetry
     expect(u.getAllByLabelText("返回")).toHaveLength(1);
     expect(u.getAllByLabelText("重试")).toHaveLength(1);
     await fireEvent.press(u.getByLabelText("重试"));
@@ -384,6 +414,7 @@ describe("P5 骨架统一播放器界面（原型：顶栏+控制行保留置灰
     // busy 时重试禁用、顶栏返回永不禁用（逃生口）且照常回调
     const busy = await renderSkeleton("failed", { onRetry, onSwitchFastest, onBack, busyAction: "retry" });
     expect(busy.getByLabelText("重试").props.accessibilityState?.disabled).toBe(true);
+    expect(busy.getByLabelText("切换资源").props.accessibilityState?.disabled).toBe(true);
     expect(busy.getAllByLabelText("返回")).toHaveLength(1);
     expect(busy.getByLabelText("返回").props.accessibilityState?.disabled).toBeFalsy();
     await fireEvent.press(busy.getByLabelText("返回"));

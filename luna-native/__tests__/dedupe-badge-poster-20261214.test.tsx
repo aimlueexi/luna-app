@@ -106,17 +106,19 @@ beforeEach(() => {
 afterEach(() => __setSearchDebounceMsForTest(500));
 
 describe("问题1 重复卡去重合并", () => {
-  it("D1 本地历史+源站同片名同年份不同 id 只显一张，计数1", async () => {
+  it("D1 本地历史+源站同片名同年份不同 id 只显一行，零计数", async () => {
     await seed({ history: [hist()] });
     rule = searchRule({ "cms0.example.com": [vod(777, "两京十五日")] });
     const u = await render(<App />);
     await openSearch(u, "两京十五日");
-    await waitFor(() => u.getByText("1 个源 · 2026"), { timeout: 4000 });
+    await waitFor(() => u.getByText("2026 · 电视剧"), { timeout: 4000 });
     expect(u.getAllByText("两京十五日")).toHaveLength(1);
-    u.getByText("1 个结果 · 1 个源"); // 方案 A 单行头：总数·贡献源数
+    expect(u.getAllByTestId(/^search-row-/)).toHaveLength(1);
+    expect(u.queryByText(/\d+ 个结果/)).toBeNull(); // 零计数
+    expect(u.queryByText(/个源/)).toBeNull();
   });
 
-  it("D2 两源+本地合并一张，徽标只数源站「2 个源」", async () => {
+  it("D2 两源+本地合并一张，副行年份·类别无源数", async () => {
     await seed({ history: [hist()], sources: 2 });
     rule = searchRule({
       "cms0.example.com": [vod(777, "两京十五日")],
@@ -124,7 +126,7 @@ describe("问题1 重复卡去重合并", () => {
     });
     const u = await render(<App />);
     await openSearch(u, "两京十五日");
-    await waitFor(() => u.getByText("2 个源 · 2026"), { timeout: 4000 });
+    await waitFor(() => u.getByText("2026 · 电视剧"), { timeout: 4000 });
     expect(u.getAllByText("两京十五日")).toHaveLength(1);
   });
 
@@ -133,7 +135,7 @@ describe("问题1 重复卡去重合并", () => {
     rule = searchRule({ "cms0.example.com": [vod(777, "两京十五日", { vod_year: 2026 })] });
     const u = await render(<App />);
     await openSearch(u, "两京十五日");
-    await waitFor(() => u.getByText("1 个源 · 2026"), { timeout: 4000 });
+    await waitFor(() => u.getByText("2026 · 电视剧"), { timeout: 4000 });
     expect(u.getAllByText("两京十五日")).toHaveLength(2);
   });
 
@@ -151,29 +153,31 @@ describe("问题1 重复卡去重合并", () => {
     rule = searchRule({ "cms0.example.com": [vod(777, "两京十五日")] });
     const u = await render(<App />);
     await openSearch(u, "两京十五日");
-    await waitFor(() => u.getByText("1 个源 · 2026"), { timeout: 4000 });
+    await waitFor(() => u.getByText("2026 · 电视剧"), { timeout: 4000 });
     expect(u.getAllByText("两京十五日")).toHaveLength(1);
   });
 });
 
 describe("问题4 徽标统一", () => {
-  it("D6 纯本地卡徽标「本地 · 年份」，不显源名", async () => {
+  it("D6 纯本地行副行「年份 · 类别 · 本地」，不显源名", async () => {
     await seed({ history: [hist({ cmsSourceName: "暴风" })] });
     rule = searchRule({ "cms0.example.com": [] });
     const u = await render(<App />);
     await openSearch(u, "两京十五日");
-    await waitFor(() => u.getByText("本地 · 2026"), { timeout: 4000 });
+    await waitFor(() => u.getByText(/2026 · 电视剧.*本地/), { timeout: 4000 });
     expect(u.getAllByText("两京十五日")).toHaveLength(1);
     expect(u.queryByText("暴风")).toBeNull();
   });
 
-  it("D7 纯本地无年份徽标「本地」无尾随分隔符；源站无年份「1 个源」", async () => {
+  it("D7 纯本地无年份副行「类别 · 本地」无尾随分隔符；源站无年份只显类别", async () => {
     await seed({ history: [hist({ title: "本地无年片", year: "" })] });
     rule = searchRule({ "cms0.example.com": [vod(779, "源站无年片", { vod_year: "" })] });
     const u = await render(<App />);
     await openSearch(u, "无年片");
-    await waitFor(() => u.getByText("1 个源"), { timeout: 4000 });
-    u.getByText("本地");
+    await waitFor(() => u.getByText("源站无年片"), { timeout: 4000 });
+    u.getByText("电视剧");
+    expect(u.queryByText(/个源/)).toBeNull();
+    u.getByText("电视剧 · 10 集 · 本地"); // 年份缺失不留空段
     expect(u.queryByText(/·\s*$/)).toBeNull();
   });
 });

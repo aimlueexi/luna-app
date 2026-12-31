@@ -1,14 +1,10 @@
-// 播放失败/骨架统一状态机 UI：
-// - 失败页 A（2026-12-23，Lu 确认原型）：海报压暗单层 .55 做背景 +
-//   居中图标 + 标题 + 渐变重试单钮（220×48 胶囊）；顶栏只留一个
-//   返回（+标题），无切换最快源、无提示词、播放控件全隐藏；
-//   busy 时重试禁用、返回永不禁用。PlaybackFailureActions 同口径
-//   只渲染重试单钮（播放器错误层共用，返回由播放器顶栏承接）。
-// - 换源/取址 loading 只转圈：无取址文案/慢提示/进度文字，换源
-//   进度（已查 N/M）进诊断日志（App resolver 记录）。
-// - 骨架下方内容区（标题/元信息/源卡/简介/选集/相关推荐）两态
-//   保留真实数据与控件；安全区同 Player（视频贴顶全宽，inset 只
-//   垫顶栏/控制层）；根底随主题（浅色不整屏黑底）。
+// 播放失败/骨架统一状态机 UI（第二批极简）：
+// - 失败态纯深色底无海报、细线图标、标题+一行副文案、双钮
+//   重试（实色）+切换资源（描边，打开资源抽屉）；顶栏只留返回+片名，
+//   播放控件全隐藏；busy 时双钮禁用、返回永不禁用。
+// - 换源/取址 loading 只转圈：无取址文案/慢提示/进度文字。
+// - 下方区 BelowSection 三处同构；失败态下方资源整区不显示，
+//   简介/选集/相关推荐保留（belowSectionsForPhase）。
 import { useMemo, useState } from "react";
 import {
   ActivityIndicator,
@@ -20,13 +16,12 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { Feather } from "@expo/vector-icons";
-import { isPictureInPictureSupported } from "expo-video";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { episodeRangeLabel, getEpisodePage, type VideoItem } from "./data";
-import { GradientFill } from "./GradientFill";
-import { PosterCard, PosterImage } from "./PosterCard";
+import { type VideoItem } from "./data";
+import { BelowSection, type BelowSectionKind } from "./BelowSection";
+import { Sheet } from "./Sheet";
 import { lightTokens, useThemeTokens, type ThemeTokens } from "./theme";
-import { bottomBarMetrics, playerGeometry } from "./landscapeLayout";
+import { bottomBarMetrics } from "./landscapeLayout";
 import { buildPlayerMeta } from "./playerMeta";
 export { buildPlayerMeta };
 
@@ -35,22 +30,34 @@ export const playerLayout = {
   videoAspect: 16 / 9,
   topbarMinHeight: 44,
   errorMaxWidth: 420,
-  // 失败页 A 内容高（2026-12-23）：图标 64 + 间隔 14 + 标题 20 +
-  // 间隔 14 + 渐变重试钮 48 + 上下呼吸 12 = 172（无提示词/无切换钮，
-  // 控件全隐藏，顶栏之外预留）
-  failedContentH: 172,
+  // 失败内容高（第二批双钮横排）：图标 64 + 间隔 14 + 标题 20 +
+  // 间隔 8 + 副文案 18 + 间隔 14 + 双钮 48 + 上下呼吸 14 = 200
+  failedContentH: 200,
 };
 
-/** 失败内容预留高随系统字体放大：固定段图标/钮/间隔 152，
- *  可缩放段标题 20；fontScale=1 时 = playerLayout.failedContentH（172） */
-export const failedContentHeight = (fontScale?: number): number =>
-  Math.round(152 + 20 * Math.max(1, fontScale || 1));
+/** 失败内容预留高随系统字体放大：固定段图标/钮/间隔 162，
+ *  可缩放段标题 20+副文案 18；fontScale=1 时 = failedContentH（200） */
+export const failedContentHeight = (fontScale?: number, width?: number): number => {
+  const fs = Math.max(1, fontScale || 1);
+  // 320 大字体双钮换行：两钮横排装不下时按双行高预留
+  const wraps = (width === undefined || width <= 340) && fs >= 1.3;
+  return Math.round(162 + 38 * fs + (wraps ? 58 : 0));
+};
+
+// 失败态下方分区：资源整区不显示，简介/选集/相关保留；
+// 播放/取址态含源卡（同屏切换资源只在失败区出现一次）
+export function belowSectionsForPhase(phase: string): BelowSectionKind[] {
+  return phase === "failed"
+    ? ["intro", "episodes", "related"]
+    : ["intro", "source", "episodes", "related"];
+}
 
 export type PlaybackFailureLabels = {
   retry: string;
   switchFastest: string;
   back: string;
   noOtherSource: string;
+  failedSub?: string;
 };
 export type PlaybackFailureAction = "retry" | "switch" | "back";
 export type PlaybackBusyAction = "retry" | "switch" | null;
@@ -58,14 +65,13 @@ export type PlaybackBusyAction = "retry" | "switch" | null;
 export function PlaybackFailureActions({
   labels,
   busyAction,
+  switchDisabled,
+  switchHidden,
   onAction,
   onRetry,
+  onSwitchFastest,
 }: {
   labels: PlaybackFailureLabels;
-  // 失败页 A（2026-12-23）：只渲染渐变重试单钮，无切换最快源/返回/
-  // 无其他源提示（返回只留顶栏一个，由骨架/播放器顶栏承接）。
-  // switchDisabled/switchHidden/layout/onSwitchFastest/onBack 保留
-  // 签名兼容旧调用方，不再渲染对应控件。
   switchDisabled: boolean;
   switchHidden?: boolean;
   busyAction?: PlaybackBusyAction;
@@ -77,37 +83,45 @@ export function PlaybackFailureActions({
 }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
-  // 兼容旧调用方（无 onAction）：本地连点禁用；新受控路径不自持 busy
   const [legacyBusy, setLegacyBusy] = useState(false);
   const controlled = typeof onAction === "function";
   const busy = controlled ? busyAction != null : legacyBusy;
-  const pressRetry = () => {
+  const press = (action: "retry" | "switch") => {
     if (busy) return;
-    if (controlled) onAction!("retry");
-    else {
-      setLegacyBusy(true);
-      onRetry?.();
-    }
+    if (action === "switch" && switchDisabled) return;
+    if (controlled) onAction!(action);
+    else if (action === "retry") { setLegacyBusy(true); onRetry?.(); }
+    else onSwitchFastest?.();
   };
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={labels.retry}
-      accessibilityState={{ disabled: busy }}
-      disabled={busy}
-      onPress={pressRetry}
-      style={({ pressed }) => [
-        styles.retryBtn,
-        busy ? styles.btnDisabled : null,
-        pressed && !busy ? styles.btnPressed : null,
-      ]}
-    >
-      <View testID="playback-failure-retry-gradient" pointerEvents="none" style={styles.retryGradient}>
-        <GradientFill />
-      </View>
-      <Feather name="refresh-cw" size={17} color={C.onPurple} />
-      <Text style={styles.btnText} numberOfLines={1}>{labels.retry}</Text>
-    </Pressable>
+    <View style={styles.failureActions}>
+      <Pressable
+        testID="playback-failure-retry"
+        accessibilityRole="button"
+        accessibilityLabel={labels.retry}
+        accessibilityState={{ disabled: busy }}
+        disabled={busy}
+        onPress={() => press("retry")}
+        style={({ pressed }) => [styles.retryBtn, busy ? styles.btnDisabled : null, pressed && !busy ? styles.btnPressed : null]}
+      >
+        <Feather name="refresh-cw" size={16} color={C.onPurple} />
+        <Text style={styles.btnText} numberOfLines={1} maxFontSizeMultiplier={1.3}>{labels.retry}</Text>
+      </Pressable>
+      {switchHidden ? null : (
+        <Pressable
+          testID="playback-failure-switch"
+          accessibilityRole="button"
+          accessibilityLabel={labels.switchFastest}
+          accessibilityState={{ disabled: busy || switchDisabled }}
+          disabled={busy || switchDisabled}
+          onPress={() => press("switch")}
+          style={({ pressed }) => [styles.switchBtn, busy || switchDisabled ? styles.btnDisabled : null, pressed && !busy ? styles.btnPressed : null]}
+        >
+          <Feather name="repeat" size={16} color={C.textOnMedia} />
+          <Text style={styles.switchBtnText} numberOfLines={1} maxFontSizeMultiplier={1.3}>{labels.switchFastest}</Text>
+        </Pressable>
+      )}
+    </View>
   );
 }
 
@@ -138,6 +152,8 @@ export function PlayerSkeletonView({
   enabledCount = 2,
   aspect = "fit",
   onToggleAspect,
+  myWatchlist,
+  onToggleWatchlist,
 }: {
   item: VideoItem;
   ep: number;
@@ -169,6 +185,8 @@ export function PlayerSkeletonView({
   enabledCount?: number;
   aspect?: "fit" | "fill";
   onToggleAspect?: () => void;
+  myWatchlist?: string[];
+  onToggleWatchlist?: (id: string, item?: VideoItem) => void;
 }) {
   const C = useThemeTokens();
   const insets = useSafeAreaInsets();
@@ -195,59 +213,41 @@ export function PlayerSkeletonView({
   const controlsH = barMetrics.totalH;
   void progressH;
   // 失败内容高随系统字体放大（2 行说明口径，见 failedContentHeight）
-  const failedContentH = failedContentHeight(fontScale);
-  const pip = pipSupported ?? (() => {
-    try {
-      return isPictureInPictureSupported();
-    } catch {
-      return false;
-    }
-  })();
+  const failedContentH = failedContentHeight(fontScale, width);
+  void pipSupported; // 骨架无视频画面，画中画不适用（更多抽屉只放比例）
   // 失败页 A 无提示词：failReason 只进诊断日志（App 侧），界面不渲染
   void failReason;
   // 失败播报单通道（整改 Low）：只走失败标题 accessibilityLiveRegion，
   // 不再 announceForAccessibility 双通道重复播报（同 Player 失败）
   const sourceName = isLive ? "" : item.cmsSourceName || t("localRecord");
-  const geo = playerGeometry({ w: width, h: height, landscape, insets, isLive, bottomBarHeight: controlsH, topbarH, controlsVisible: true });
   const episodesKnown = typeof item.episodes === "number" && item.episodes > 0;
   const totalEps = episodesKnown ? (item.episodes as number) : 0;
   const isDrama = totalEps > 1 || ep > 1;
   const showEp = ep > 1 || !episodesKnown || totalEps > 1;
-  const initial = Array.from(String(item.title || "?"))[0] || "?";
   const meta = buildPlayerMeta(item);
   const [descExpanded, setDescExpanded] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [episodeDesc, setEpisodeDesc] = useState(false);
   const [episodePage, setEpisodePage] = useState(() =>
     totalEps > 0 ? Math.floor(Math.max(0, ep - 1) / 30) : 0,
   );
-  const epPage = totalEps > 1 ? getEpisodePage(totalEps, episodePage, episodeDesc) : null;
-  const description = String(item.description || "");
   const dispatch = (action: PlaybackFailureAction) => {
+    // 切换资源打开资源抽屉选源（第二批）；无抽屉回调回落最快源
+    if (action === "switch" && onOpenSources) { onOpenSources(); return; }
     if (onAction) onAction(action);
     else if (action === "retry") onRetry();
     else if (action === "switch") onSwitchFastest();
     else onBack();
   };
-  const disabledIcon = (label: string, icon: any) => (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled: true }}
-      disabled
-      style={[styles.topIconBtn, styles.btnDisabled]}
-    >
-      <Feather name={icon} size={20} color={C.textOnMedia} />
-      {landscape ? null : <Text style={styles.topIconLabel} numberOfLines={1}>{label}</Text>}
-    </Pressable>
-  );
-  // 控制行按钮（尺寸同 Player：图标钮 38、文字钮 min44、全屏 44，
+  // 控制行按钮（尺寸同 Player：文字钮 min44、全屏图标钮 44，
   // 总宽不超屏宽）；置灰不消失，资源/全屏按态恢复可点
   const ctrlIcon = (
     label: string,
     icon: any,
-    opts: { disabled: boolean; onPress?: () => void; wide?: boolean },
+    opts: { disabled: boolean; onPress?: () => void; wide?: boolean; testID?: string },
   ) => (
     <Pressable
+      testID={opts.testID}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ disabled: opts.disabled }}
@@ -263,75 +263,56 @@ export function PlayerSkeletonView({
       <Feather name={icon} size={20} color={C.textOnMedia} />
     </Pressable>
   );
-  const ctrlText = (label: string, text: string) => (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled: true }}
-      disabled
-      style={[styles.ctrlTextBtn, compact ? styles.ctrlTextBtnCompact : null, styles.btnDisabled]}
-    >
-      <Text style={[styles.ctrlText, compact ? styles.ctrlTextCompact : null]} numberOfLines={1}>{text}</Text>
-    </Pressable>
-  );
+  // 底栏文字钮同 Player ctlTextBtn（min44/紧凑36、高36、衬4/1、
+  // 字13/12）；不可用置灰（Player 禁用文字 opacity .35 同口径，
+  // 此处整钮 .45 为骨架既有置灰量级），资源钮可点开抽屉
+  const ctrlText = (
+    label: string,
+    text: string,
+    testID?: string,
+    opts?: { disabled: boolean; onPress?: () => void },
+  ) => {
+    const disabled = opts?.disabled ?? true;
+    return (
+      <Pressable
+        testID={testID}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityState={{ disabled }}
+        disabled={disabled}
+        hitSlop={disabled ? undefined : { top: 4, bottom: 4 }}
+        onPress={opts?.onPress}
+        style={[styles.ctrlTextBtn, compact ? styles.ctrlTextBtnCompact : null, disabled ? styles.btnDisabled : null]}
+      >
+        <Text style={[styles.ctrlText, compact ? styles.ctrlTextCompact : null]} numberOfLines={1}>{text}</Text>
+      </Pressable>
+    );
+  };
   const failed = status === "failed";
   return (
     <View testID="player-skeleton" style={styles.root}>
       <ScrollView
         testID="player-skeleton-scroll"
-        // 视频贴顶全宽同 Player：滚动容器不垫 top/left/right（旧垫法
-        // 使骨架视频下移变窄、起播切换跳动）；inset 只垫顶栏/控制层
         contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
       >
         <View
           testID="player-skeleton-content"
           style={[styles.content, landscape ? styles.contentRow : styles.contentCol]}
         >
-          {/* 视频区：与播放器同几何（16:9/横屏撑满），海报暗化背景 */}
           <View
             testID="player-skeleton-video"
             style={[
               styles.video,
               landscape ? styles.videoLandscape : null,
-              // 失败态竖屏真实几何：16:9 高（390→219/360→203）容不下
-              // 顶栏+失败内容（标题/说明/三钮横排44/无其他源提示）+
-              // 控制层，保留两层前提下视频区扩高到三者之和（下方区
-              // 随之下移），三钮不被顶栏/控制层覆盖、不溢出
-              failed && !landscape
-                ? { minHeight: topbarH + failedContentH }
-                : null,
+              failed && !landscape ? { minHeight: topbarH + failedContentH } : null,
             ]}
           >
-            <View
-              testID="player-skeleton-poster"
-              accessible
-              accessibilityLabel={`${item.title} ${sourceName}`}
-              style={styles.poster}
-            >
-              <PosterImage
-                uri={item.poster}
-                sourceApi={item.cmsSourceApi}
-                style={styles.posterImg}
-                fallback={
-                  <View style={styles.posterFallback}>
-                    <Text style={styles.posterInitial}>{initial}</Text>
-                    </View>
-                }
-              />
-              <View style={styles.posterShade} />
-            </View>
-            {/* 顶栏：返回+标题两态保留（失败页 A 唯一返回）；音量/画中画
-                只在取址期置灰，失败态隐藏 */}
             <View
               testID="player-skeleton-topbar"
               style={[
                 styles.topbar,
                 failed ? styles.topbarFailed : null,
-                {
-                  paddingTop: topbarPadTop,
-                  paddingLeft: 6 + insets.left,
-                  paddingRight: 6 + insets.right,
-                },
+                { paddingTop: topbarPadTop, paddingLeft: 6 + insets.left, paddingRight: 6 + insets.right },
               ]}
             >
               <Pressable
@@ -346,57 +327,54 @@ export function PlayerSkeletonView({
                 {item.title}
                 {showEp ? tf("epSuffixDot", { v0: ep }) : ""}
               </Text>
-              {/* 失败页 A 控件全隐藏：音量/画中画只在取址期置灰保留 */}
-              {failed ? null : disabledIcon(t("volumeLabel"), "volume-2")}
-              {failed ? null : pip ? disabledIcon(t("pip"), "picture-in-picture") : null}
+              {!isLive && !failed && sourceName ? (
+                <View style={styles.topSourceWrap}>
+                  {status === "loading" ? <ActivityIndicator testID="source-switch-spinner" size="small" color={C.textOnMedia} /> : null}
+                  <Text style={styles.topSource} numberOfLines={1}>{sourceName}</Text>
+                </View>
+              ) : null}
+              {!failed ? (
+                <Pressable
+                  style={styles.topBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("moreOptions")}
+                  accessibilityState={{ disabled: !onToggleAspect }}
+                  disabled={!onToggleAspect}
+                  onPress={() => setMoreOpen(true)}
+                >
+                  <Feather name="more-horizontal" size={20} color={C.textOnMedia} />
+                </Pressable>
+              ) : null}
             </View>
-            {/* 锁屏钮右边缘（同播放器 36%），取址期置灰；失败页 A 隐藏 */}
-            {failed ? null : (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("lockBtn")}
-              accessibilityState={{ disabled: true }}
-              disabled
-              hitSlop={{ top: 2, bottom: 2, left: 2, right: 2 }}
-              style={[styles.lockBtn, { right: geo.lockPlacement.right, top: geo.lockPlacement.top as any }, styles.btnDisabled]}
-            >
-              <Feather name="lock" size={17} color={C.textOnMedia} />
-            </Pressable>
-            )}
-            {/* 中央状态：loading 只转圈；failed 图标+标题+渐变重试单钮
-                （海报压暗 .55 单层，无额外遮罩） */}
             <View
               testID="player-skeleton-actions"
-              // 内容区位于顶栏之下（loading 再避控制层）：上下偏移按
-              // 实际高真实预留，图标/标题/重试钮不被覆盖
               style={[
                 styles.actionArea,
-                {
-                  top: topbarH,
-                  bottom: failed ? 0 : controlsH,
-                  minHeight: failed ? failedContentH : 0,
-                },
+                { top: topbarH, bottom: failed ? 0 : controlsH, minHeight: failed ? failedContentH : 0 },
               ]}
             >
               {status === "loading" ? (
-                // 换源/取址只转圈：无取址文案/慢提示/进度文字（进度进诊断日志）
                 <View testID="source-switch-loading" style={styles.loadingWrap}>
                   <ActivityIndicator testID="player-skeleton-spinner" size="large" color={C.textOnMedia} accessibilityLabel={t("loading")} />
                 </View>
               ) : (
                 <View style={styles.failedWrap}>
                   <View testID="playback-failure-icon" style={styles.failedIcon}>
-                    <Feather name="alert-circle" size={30} color={C.textOnMedia} />
+                    <Feather name="play-circle" size={40} color={C.muted} />
                   </View>
-                  <Text style={styles.failedTitle} accessibilityLiveRegion="polite">{t("noPlayUrl")}</Text>
+                  <Text style={styles.failedTitle} accessibilityLiveRegion="polite">{t("playbackFailed")}</Text>
+                  <Text style={styles.failedSub}>{t("playbackFailedSub")}</Text>
                   <PlaybackFailureActions
                     labels={{
                       retry: t("retry"),
-                      switchFastest: t("switchFastestSource"),
+                      switchFastest: t("switchResource"),
                       back: t("back"),
                       noOtherSource: t("noOtherSource"),
                     }}
                     switchDisabled={switchDisabled}
+                    // 池空/单源隐藏切换钮，同 Player enabledCount<=1
+                    // 隐藏口径（此前骨架池空只置灰不隐藏）
+                    switchHidden={switchDisabled || enabledCount <= 1}
                     busyAction={busyAction}
                     layout="row"
                     onAction={dispatch}
@@ -404,7 +382,6 @@ export function PlayerSkeletonView({
                 </View>
               )}
             </View>
-            {/* 底部控制层只在取址期置灰保留；失败页 A 全隐藏 */}
             {failed ? null : (
             <View
               testID="player-skeleton-controls"
@@ -418,12 +395,10 @@ export function PlayerSkeletonView({
                 },
               ]}
             >
-              {/* 骨架同构：顶部透明垫层+背景层下移保
-                  视觉栏高同 Player，进度置灰不加 hitSlop 不虚设触摸 */}
               <View pointerEvents="none" style={[styles.controlsBg, { top: barMetrics.progressHitPadTop }]} />
               {isLive ? null : (
               <View style={[styles.progressRow, styles.btnDisabled]} pointerEvents="box-none">
-                <Text style={styles.ctrlTime} pointerEvents="none" maxFontSizeMultiplier={1.3}>00:00</Text>
+                <Text style={styles.ctrlTime} pointerEvents="none" maxFontSizeMultiplier={1.3}>{" "}</Text>
                 <View
                   style={styles.progressTrack}
                   accessibilityLabel={t("playbackProgress")}
@@ -434,172 +409,86 @@ export function PlayerSkeletonView({
                   <View style={styles.progressFill} pointerEvents="none" />
                   <View style={styles.progressThumb} pointerEvents="none" />
                 </View>
-                <Text style={styles.ctrlTime} pointerEvents="none" maxFontSizeMultiplier={1.3}>--:--</Text>
+                <Text style={styles.ctrlTime} pointerEvents="none" maxFontSizeMultiplier={1.3}>{" "}</Text>
               </View>
               )}
               <View style={styles.controls}>
-                {isDrama ? ctrlIcon(t("prevEp"), "skip-back", { disabled: true }) : null}
-                {isDrama ? ctrlIcon(t("nextEp"), "skip-forward", { disabled: true }) : null}
-                <View style={styles.ctrlSpacer} pointerEvents="none" />
-                {ctrlText(t("subtitleLabel"), t("subtitleLabel"))}
-                {ctrlText(t("quality"), t("qualityAuto"))}
-                {ctrlText(t("speed"), "1.0×")}
-                {isDrama ? ctrlIcon(t("episodes"), "list", { disabled: true }) : null}
-                {isLive ? null : ctrlIcon(t("sourcesBtn"), "repeat", {
-                  disabled: !onOpenSources,
-                  onPress: onOpenSources,
+                {/* 底栏五项同 Player：选集/资源/倍速/字幕文字钮+
+                    全屏图标钮；直播资源钮在场置灰不隐藏（同
+                    Player isLive 禁用口径），选集/倍速/字幕骨架期
+                    无抽屉置灰，资源可点开资源抽屉 */}
+                {ctrlText(t("episodes"), t("episodes"), "player-ctl-episodes")}
+                {ctrlText(t("sourcesBtn"), t("sourcesBtn"), "player-ctl-sources", {
+                  disabled: isLive || !onOpenSources, onPress: onOpenSources,
                 })}
-                {/* 横屏适应/填充（同 Player 横屏控制行）：切换 prefs
-                    即时生效于起播，无回调时置灰不做假控件 */}
-                {landscape ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`${t("aspectFit")}/${t("aspectFill")}: ${aspect === "fill" ? t("aspectFill") : t("aspectFit")}`}
-                    accessibilityState={{ disabled: !onToggleAspect, selected: aspect === "fill" }}
-                    disabled={!onToggleAspect}
-                    hitSlop={!onToggleAspect ? undefined : { top: 4, bottom: 4 }}
-                    onPress={onToggleAspect}
-                    style={[styles.ctrlTextBtn, compact ? styles.ctrlTextBtnCompact : null, !onToggleAspect ? styles.btnDisabled : null]}
-                  >
-                    <Text style={[styles.ctrlText, compact ? styles.ctrlTextCompact : null]} numberOfLines={1}>
-                      {aspect === "fill" ? t("aspectFill") : t("aspectFit")}
-                    </Text>
-                  </Pressable>
-                ) : null}
+                {ctrlText(t("speed"), t("speed"), "player-ctl-speed")}
+                {ctrlText(t("subtitleLabel"), t("subtitleLabel"), "player-ctl-subtitles")}
+                <View style={styles.ctrlSpacer} pointerEvents="none" />
                 {ctrlIcon(landscape ? t("exitFullscreen") : t("fullscreen"), landscape ? "minimize" : "maximize", {
-                  disabled: !onToggleLandscape,
-                  onPress: onToggleLandscape,
-                  wide: true,
+                  disabled: !onToggleLandscape, onPress: onToggleLandscape, wide: true, testID: "player-ctl-fullscreen",
                 })}
               </View>
             </View>
             )}
           </View>
-          {/* 下方内容区：真实已知数据+真实控件，不造假；横屏隐藏同播放器 */}
           {landscape ? (
             <View testID="player-skeleton-below" style={styles.belowHidden} />
           ) : (
             <View testID="player-skeleton-below" style={styles.below}>
               <Text style={styles.belowTitle} numberOfLines={2}>{item.title}</Text>
               <Text testID="player-meta" style={styles.belowMeta}>{meta}</Text>
-              {isLive || enabledCount === 0 ? null : (
-                <View style={styles.sourceCard}>
-                  <View style={styles.sourceCardTop}>
-                    <Feather name="grid" size={17} color={C.purpleBright} />
-                    <View style={styles.sourceMain}>
-                      <Text style={styles.sourceCardText} numberOfLines={1}>{sourceName}</Text>
-                    </View>
-                    {enabledCount > 1 ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t("switchResource")}
-                        accessibilityState={{ disabled: !onOpenSources }}
-                        disabled={!onOpenSources}
-                        onPress={onOpenSources}
-                        style={[styles.sourceSwitch, !onOpenSources ? styles.btnDisabled : null]}
-                      >
-                        <Feather name="repeat" size={14} color={C.onPurple} />
-                        <Text style={styles.sourceSwitchText} maxFontSizeMultiplier={1.3}>{t("switchResource")}</Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                </View>
-              )}
-              {description ? (
-                <View style={styles.synopsis}>
-                  <Text style={styles.belowDesc}>
-                    {descExpanded || description.length <= 80 ? description : `${description.slice(0, 80)}…`}
-                  </Text>
-                  {description.length > 80 ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={descExpanded ? t("descLess") : t("descMore")}
-                      onPress={() => setDescExpanded(!descExpanded)}
-                      style={styles.synopsisToggle}
-                    >
-                      <Text style={styles.synopsisToggleText}>
-                        {descExpanded ? t("descLess") : t("descMore")}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-              ) : null}
-              {epPage ? (
-                <View style={styles.epSection}>
-                  <View style={styles.episodesHead}>
-                    <View style={styles.sectionTitleRow} accessible accessibilityLabel={tf("episodesTotal", { v0: totalEps })}>
-                      <Text style={styles.sectionTitle}>{tf("episodesTotal", { v0: totalEps }).split(String(totalEps))[0]}</Text>
-                      <Text style={styles.sectionTitle}>{totalEps}</Text>
-                      <Text style={styles.sectionTitle}>{tf("episodesTotal", { v0: totalEps }).split(String(totalEps)).slice(1).join(String(totalEps))}</Text>
-                    </View>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={episodeDesc ? t("asc") : t("desc")}
-                      onPress={() => { setEpisodeDesc(!episodeDesc); setEpisodePage(0); }}
-                      style={styles.epOrderBtn}
-                    >
-                      <Text style={styles.epOrderText}>{episodeDesc ? t("desc") : t("asc")}</Text>
-                    </Pressable>
-                  </View>
-                  {epPage.pages > 1 ? (
-                    <ScrollView
-                      horizontal
-                      showsHorizontalScrollIndicator={false}
-                      contentContainerStyle={styles.rangeRow}
-                      accessibilityLabel={t("episodePagination")}
-                    >
-                      {Array.from({ length: epPage.pages }).map((_, pg) => (
-                        <Pressable
-                          key={pg}
-                          style={[styles.chip, pg === epPage.page ? styles.chipActive : null]}
-                          onPress={() => setEpisodePage(pg)}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: pg === epPage.page }}
-                          accessibilityLabel={tf("showEps", { v0: episodeRangeLabel(pg, totalEps, episodeDesc) })}
-                        >
-                          <Text style={[styles.chipText, pg === epPage.page ? styles.chipTextActive : null]}>
-                            {episodeRangeLabel(pg, totalEps, episodeDesc)}
-                            {t("epSuffix")}
-                          </Text>
-                        </Pressable>
-                      ))}
-                    </ScrollView>
-                  ) : null}
-                  <View style={styles.epRow}>
-                    {epPage.list.map((n) => (
-                      <Pressable
-                        key={n}
-                        accessibilityRole="button"
-                        accessibilityLabel={tf("epTitle", { v0: n })}
-                        accessibilityState={{ disabled: !onSelectEpisode, selected: n === ep }}
-                        disabled={!onSelectEpisode}
-                        onPress={() => onSelectEpisode?.(n)}
-                        style={[styles.epBtn, n === ep ? styles.epBtnCurrent : null]}
-                      >
-                        <Text style={[styles.epBtnText, n === ep ? styles.epBtnTextCurrent : null]}>{n}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                </View>
-              ) : null}
-              {/* 相关推荐海报格（原型/Player 下方区）：related 为空或
-                  无回调不渲染，不造假；点卡由 App 关骨架开详情 */}
-              {related && related.length > 0 && onOpenRelated ? (
-                <View style={styles.relatedSection}>
-                  <Text style={styles.relatedTitle}>{t("relatedTitle")}</Text>
-                  <View style={styles.relatedGrid}>
-                    {related.map((it) => (
-                      <View key={`skrel-${it.id}`} style={styles.relatedCell}>
-                        <PosterCard item={it} fluid onPress={() => onOpenRelated(it)} />
-                      </View>
-                    ))}
-                  </View>
-                </View>
-              ) : null}
+              <BelowSection
+                item={item}
+                t={t}
+                tf={tf}
+                sections={belowSectionsForPhase(failed ? "failed" : "playing")}
+                descExpanded={descExpanded}
+                onToggleDesc={() => setDescExpanded(!descExpanded)}
+                sourceName={!isLive && enabledCount > 0 ? sourceName : undefined}
+                onSwitchSource={enabledCount > 1 ? onOpenSources : undefined}
+                switchDisabled={!onOpenSources}
+                episodes={isDrama ? {
+                  total: totalEps,
+                  current: ep,
+                  onSelect: onSelectEpisode,
+                  desc: episodeDesc,
+                  onToggleDesc: () => { setEpisodeDesc(!episodeDesc); setEpisodePage(0); },
+                  page: episodePage,
+                  onPage: setEpisodePage,
+                  selectDisabled: !onSelectEpisode,
+                } : null}
+                related={related}
+                onOpenRelated={onOpenRelated}
+                showWatchlistShare={!isLive}
+                nowPlayingLabel={!isLive && !failed ? tf("nowPlayingEp", { v0: ep }) : undefined}
+                myWatchlist={myWatchlist}
+                onToggleWatchlist={onToggleWatchlist}
+              />
             </View>
           )}
         </View>
       </ScrollView>
+      {/* 更多抽屉（同 Player 入口/标题）：骨架期只有比例可调
+          （取址期切换起播生效），投屏/锁屏/画中画无画面不放假项；
+          条件挂载防关闭态 Modal 子树标签污染页面查询 */}
+      {moreOpen ? (
+        <Sheet visible title={t("moreOptions")} closeLabel={t("close")} onClose={() => setMoreOpen(false)}>
+          <View testID="skeleton-more-drawer">
+            <Pressable
+              style={styles.sheetOption}
+              accessibilityRole="button"
+              accessibilityLabel={aspect === "fill" ? t("aspectFill") : t("aspectFit")}
+              accessibilityState={{ selected: aspect === "fill", disabled: !onToggleAspect }}
+              disabled={!onToggleAspect}
+              onPress={onToggleAspect}
+            >
+              <Feather name="maximize-2" size={17} color={C.text2} />
+              <Text style={styles.sheetOptionText}>{aspect === "fill" ? t("aspectFill") : t("aspectFit")}</Text>
+              {aspect === "fill" ? <Feather name="check" size={17} color={C.purpleBright} /> : null}
+            </Pressable>
+          </View>
+        </Sheet>
+      ) : null}
     </View>
   );
 }
@@ -622,30 +511,16 @@ const makeStyles = (C: ThemeTokens) =>
       overflow: "hidden",
     },
     videoLandscape: { flex: 1, aspectRatio: undefined, minHeight: 320 },
-    poster: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0, aspectRatio: playerLayout.videoAspect },
-    posterImg: { width: "100%", height: "100%" },
-    posterFallback: { width: "100%", height: "100%", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 8 },
-    posterInitial: { color: C.textOnMedia, fontSize: 34, fontWeight: "700" },
-    // 海报压暗单层 .55（原型 dim），不与图片透明度双层叠暗
-    posterShade: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.55)" },
     topbar: {
       position: "absolute", left: 0, right: 0, top: 0, zIndex: 3,
       minHeight: playerLayout.topbarMinHeight,
       flexDirection: "row", alignItems: "center", gap: 0,
-      backgroundColor: "rgba(0,0,0,0.35)",
+      backgroundColor: C.mediaShade,
     },
     // 失败页 A 顶栏透明（海报压暗单层 .55，不叠顶栏底衬）
     topbarFailed: { backgroundColor: "transparent" },
     topBtn: { width: 40, height: 44, alignItems: "center", justifyContent: "center" },
     topTitle: { flex: 1, color: C.textOnMedia, fontSize: 15, fontWeight: "600" },
-    topIconBtn: { minWidth: 48, height: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 2 },
-    topIconLabel: { color: C.textOnMedia, fontSize: 11, marginTop: 1 },
-    lockBtn: {
-      position: "absolute", top: "36%", zIndex: 3,
-      width: 40, height: 40, borderRadius: 20,
-      backgroundColor: "rgba(0,0,0,0.5)",
-      alignItems: "center", justifyContent: "center",
-    },
     // 中央状态区在顶栏与控制层之间（top/bottom 按两层实际高动态
     // 预留，见渲染处）；失败遮罩负偏移铺满全视频区同播放器错误层
     actionArea: {
@@ -655,20 +530,25 @@ const makeStyles = (C: ThemeTokens) =>
     loadingWrap: { alignItems: "center", gap: 10 },
     failedWrap: { alignItems: "center", width: "100%", maxWidth: playerLayout.errorMaxWidth, gap: 14 },
     failedIcon: {
-      width: 64, height: 64, borderRadius: 32,
-      backgroundColor: "rgba(255,255,255,0.1)",
-      borderWidth: 1, borderColor: "rgba(255,255,255,0.18)",
-      alignItems: "center", justifyContent: "center",
+      width: 64, height: 64, alignItems: "center", justifyContent: "center",
     },
     failedTitle: { color: C.textOnMedia, fontSize: 17, lineHeight: 20, fontWeight: "700", textAlign: "center" },
-    // 渐变重试单钮（原型 A）：220×48 胶囊，GradientFill 铺满裁圆角
+    failureActions: { flexDirection: "row", gap: 10, alignItems: "center", justifyContent: "center", flexWrap: "wrap" },
     retryBtn: {
-      width: 220, maxWidth: "100%", minHeight: 48, borderRadius: 999,
-      overflow: "hidden", backgroundColor: C.purple,
+      minWidth: 128, minHeight: 48, borderRadius: 999, backgroundColor: C.purple, flexShrink: 1,
       flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
-      paddingHorizontal: 20,
+      paddingHorizontal: 22,
     },
-    retryGradient: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0 },
+    switchBtn: {
+      minWidth: 128, minHeight: 48, borderRadius: 999,
+      borderWidth: 1, borderColor: C.mediaBorder,
+      flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
+      paddingHorizontal: 18, flexShrink: 1,
+    },
+    switchBtnText: { color: C.textOnMedia, fontSize: 15, lineHeight: 18, fontWeight: "600" },
+    failedSub: { color: C.textOnMedia2, fontSize: 13, lineHeight: 18, textAlign: "center" },
+    topSourceWrap: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "38%" },
+  topSource: { color: C.textOnMedia2, fontSize: 13, flexShrink: 1 },
     btnDisabled: { opacity: 0.45 },
     btnPressed: { opacity: 0.72 },
     btnText: { color: C.onPurple, fontSize: 15, lineHeight: 18, fontWeight: "600", textAlign: "center" },
@@ -678,7 +558,7 @@ const makeStyles = (C: ThemeTokens) =>
     },
     controlsBg: {
       position: "absolute", left: 0, right: 0, bottom: 0,
-      backgroundColor: "rgba(0,0,0,0.35)",
+      backgroundColor: C.mediaShade,
     },
     // 骨架同构：track 视觉高 20 横竖一致，
     // ctrl* 高 36（可点钮 hitSlop 上下各 4 补触摸高 44 同 Player，
@@ -691,7 +571,7 @@ const makeStyles = (C: ThemeTokens) =>
     },
     progressRail: {
       position: "absolute", left: 0, right: 0, height: 4, borderRadius: 2,
-      backgroundColor: "rgba(255,255,255,0.45)",
+      backgroundColor: C.mediaTrack,
     },
     progressFill: { width: "0%", height: 4, borderRadius: 2, backgroundColor: C.purple },
     progressThumb: {
@@ -716,47 +596,10 @@ const makeStyles = (C: ThemeTokens) =>
     belowHidden: { width: 0, height: 0 },
     belowTitle: { color: C.text, fontSize: 17, fontWeight: "700" },
     belowMeta: { color: C.muted, fontSize: 13, marginTop: 5, minHeight: 18 },
-    sourceCard: {
-      flexDirection: "column", alignItems: "stretch", gap: 10, // M新3：同 Player 源卡 gap，交接不跳高
-      backgroundColor: C.surface, borderRadius: 14,
-      paddingHorizontal: 12, paddingVertical: 10, marginTop: 14,
+    sheetOption: {
+      flexDirection: "row", alignItems: "center", justifyContent: "space-between",
+      backgroundColor: C.surface2, borderRadius: 14,
+      paddingHorizontal: 14, paddingVertical: 13, marginBottom: 8, minHeight: 52,
     },
-    sourceCardTop: { flexDirection: "row", alignItems: "center", gap: 10 },
-    sourceMain: { flex: 1 },
-    sectionTitleRow: { flexDirection: "row", alignItems: "center" },
-    sourceCardText: { color: C.text, fontSize: 14, fontWeight: "600" },
-    sourceSwitch: {
-      backgroundColor: C.purple, borderRadius: 999,
-      paddingHorizontal: 12, paddingVertical: 8, minHeight: 44,
-      flexDirection: "row", alignItems: "center", gap: 5,
-    },
-    sourceSwitchText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
-    synopsis: { marginTop: 14 },
-    belowDesc: { color: C.text2, fontSize: 14, lineHeight: 21 },
-    synopsisToggle: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center" },
-    synopsisToggleText: { color: C.purpleBright, fontSize: 13 },
-    epSection: { marginTop: 18 },
-    episodesHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-    sectionTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10, minHeight: 18 },
-    epOrderBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 44, justifyContent: "center" },
-    epOrderText: { color: C.purpleBright, fontSize: 13 },
-    rangeRow: { gap: 8, flexDirection: "row", marginBottom: 10 },
-    chip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
-    chipActive: { backgroundColor: C.selected },
-    chipText: { color: C.text2, fontSize: 13 },
-    chipTextActive: { color: C.selectedText },
-    epRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-    epBtn: {
-      width: 52, height: 44, alignItems: "center", justifyContent: "center",
-      borderRadius: 14, backgroundColor: C.surface2,
-    },
-    epBtnCurrent: { backgroundColor: C.purple },
-    epBtnText: { color: C.text2, fontSize: 14 },
-    // 当前集紫底白字（浅色对比度），不拿正文色压紫底
-    epBtnTextCurrent: { color: C.onPurple, fontWeight: "700" },
-    // 相关推荐网格同 Player（3 列海报格）
-    relatedSection: { marginTop: 18 },
-    relatedTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
-    relatedGrid: { flexDirection: "row", flexWrap: "wrap", marginHorizontal: -5 },
-    relatedCell: { width: "33.333%", paddingHorizontal: 5, marginBottom: 14 },
+    sheetOptionText: { color: C.text, fontSize: 14 },
   });

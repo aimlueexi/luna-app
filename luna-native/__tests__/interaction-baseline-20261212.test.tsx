@@ -232,11 +232,13 @@ describe("高：Q1-Q3", () => {
     await waitFor(() => utils.getByText(/播放第1集/));
     await fireEvent.press(utils.getByText(/播放第1集/));
     await waitFor(() => utils.getByLabelText("暂停"));
-    await fireEvent.press(utils.getByLabelText("画质"));
-    await waitFor(() => utils.getByText("1080P"));
+    // 第二批删画质假控件：以倍速抽屉守同一返回层级
+    expect(utils.queryByLabelText("画质")).toBeNull();
+    await fireEvent.press(utils.getByLabelText("倍速"));
+    await waitFor(() => utils.getByLabelText("1.5×"));
     await pressBack();
     // 抽屉关、播放器未关（暂停钮仍在）
-    await waitFor(() => expect(utils.queryByText("1080P")).toBeNull());
+    await waitFor(() => expect(utils.queryByLabelText("1.5×")).toBeNull());
     utils.getByLabelText("暂停");
     await pressBack();
     await waitFor(() => expect(utils.queryAllByLabelText("暂停")).toHaveLength(0));
@@ -372,6 +374,8 @@ describe("中：Q4-Q12/Q16/Q19", () => {
 
   it("Q8 锁屏点按有双击解锁提示", async () => {
     const { utils, showToast } = await renderPlayer();
+    await waitFor(() => utils.getByLabelText("更多"));
+    await fireEvent.press(utils.getByLabelText("更多"));
     await waitFor(() => utils.getByLabelText("锁定"));
     await fireEvent.press(utils.getByLabelText("锁定"));
     showToast.mockClear();

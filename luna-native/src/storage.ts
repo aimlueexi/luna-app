@@ -538,3 +538,48 @@ export function sanitizeWatchlistIds(raw: unknown): string[] {
   }
   return out;
 }
+
+// 追剧条目（第二批）：加入时记集数快照+原源，旧 id 字符串数组兼容
+// 迁移（快照未知记 0、首次查集只建基准不报更新）；对象数组保字段；
+// 去重去脏；迁移结果仍可被 sanitizeWatchlistIds 读出 id（回滚不丢清单）。
+export type WatchlistEntry = {
+  id: string;
+  snapshotEpisodes: number;
+  addedAt: number;
+  sourceApi?: string;
+  lastKnownEpisodes?: number;
+  lastHasUpdate?: boolean;
+};
+export function sanitizeWatchlistEntries(raw: unknown): WatchlistEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: WatchlistEntry[] = [];
+  const nonNegInt = (v: unknown): number => {
+    const n = finiteNum(v);
+    return n === null || n < 0 ? 0 : Math.floor(n);
+  };
+  for (const entry of raw) {
+    if (typeof entry === "string") {
+      const id = entry.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, snapshotEpisodes: 0, addedAt: 0 });
+      continue;
+    }
+    if (!isRecord(entry)) continue;
+    const id = strField(entry.id);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const clean: WatchlistEntry = {
+      id,
+      snapshotEpisodes: nonNegInt(entry.snapshotEpisodes),
+      addedAt: nonNegInt(entry.addedAt),
+    };
+    const sourceApi = strField(entry.sourceApi);
+    if (sourceApi) clean.sourceApi = sourceApi;
+    if (finiteNum(entry.lastKnownEpisodes) !== null) clean.lastKnownEpisodes = nonNegInt(entry.lastKnownEpisodes);
+    if (typeof entry.lastHasUpdate === "boolean") clean.lastHasUpdate = entry.lastHasUpdate;
+    out.push(clean);
+  }
+  return out;
+}

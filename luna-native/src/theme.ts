@@ -83,6 +83,9 @@ export type ThemeTokens = {
   skeletonCover: string;
   skeletonBar: string;
   skeletonShimmer: string;
+  mediaBorder: string;
+  mediaShade: string;
+  mediaTrack: string;
 };
 
 export const darkTokens: ThemeTokens = {
@@ -145,6 +148,9 @@ export const darkTokens: ThemeTokens = {
   skeletonCover: "#1E293B",
   skeletonBar: "#334155",
   skeletonShimmer: "rgba(255,255,255,0.08)",
+  mediaBorder: "rgba(255,255,255,0.55)",
+  mediaShade: "rgba(0,0,0,0.55)",
+  mediaTrack: "rgba(255,255,255,0.35)",
 };
 
 export const lightTokens: ThemeTokens = {
@@ -212,6 +218,9 @@ export const lightTokens: ThemeTokens = {
   skeletonCover: "#D6D6DC",
   skeletonBar: "#B0B0B7",
   skeletonShimmer: "rgba(255,255,255,0.65)",
+  mediaBorder: "rgba(255,255,255,0.55)",
+  mediaShade: "rgba(0,0,0,0.55)",
+  mediaTrack: "rgba(255,255,255,0.35)",
 };
 
 // themeMode（存 luna-theme-mode）+ 系统外观 → 实际渲染主题；系统未知时回深色

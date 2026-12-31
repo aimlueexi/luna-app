@@ -77,7 +77,8 @@ describe("异常场景：fetch 直接抛错", () => {
     await fireEvent.press(getByLabelText("搜索"));
     const input = getByLabelText("搜索片名、演员或热播剧...");
     await fireEvent.changeText(input, "任意");
-    await waitFor(() => getByText(/部分源未查完/), { timeout: 8000 });
+    await waitFor(() => getByText("继续查找"), { timeout: 8000 });
+    expect(queryByText(/部分源未查完/)).toBeNull();
     getByText("继续查找");
     expect(queryByText("视频源暂时不可用")).toBeNull(); // 不落死胡同
     expect(queryByText("没有找到匹配结果")).toBeNull();
@@ -96,12 +97,12 @@ describe("异常场景：fetch 直接抛错", () => {
     // 详情页打开且不持续显示“加载中…”：标题与播放按钮可见即可判定加载态结束
     await waitFor(() => expect(getAllByText("可点剧").length).toBeGreaterThan(0));
     await waitFor(() => getByText("立即播放"));
-    expect(queryByText("无法获取播放地址")).toBeNull(); // 详情本身未报播放地址错误（仅取数失败）
+    expect(queryByText("播放失败")).toBeNull(); // 详情本身未报播放地址错误（仅取数失败）
   });
 });
 
 describe("异常场景：首页数据源失败自动切下一个源", () => {
-  it("2.1 默认源取数失败/空时自动回落下一个启用源，显示第二个源数据并提示切换", async () => {
+  it("2.1 默认源取数失败/空时自动回落下一个启用源，显示第二个源数据且无切换 toast", async () => {
     fetchRule = (u) => {
       if (u.includes("cms-a.example.com") && (u.includes("ac=list") || u.includes("ac=videolist"))) throw new TypeError("Network request failed");
       if (u.includes("cms-b.example.com") && (u.includes("ac=list") || u.includes("ac=videolist"))) {
@@ -114,12 +115,10 @@ describe("异常场景：首页数据源失败自动切下一个源", () => {
       }
       return { ok: true, status: 200, json: async () => ({ subjects: [{ id: "d1", title: "豆瓣热片一", cover: "", url: "https://movie.douban.com/subject/1" }] }), text: async () => "" };
     };
-    const { getByText } = await render(<App />);
-    // Toast 2.4s 过期（CR-20261220 整改 Low-2）：render 后立即单独等
-    // Toast（轮询始于窗口内），再等稳定列表标记；不要求同轮同时出现，
-    // 消除列表晚于 Toast >2.4s 时错过窗口的残留（预算保留 8s）
-    await waitFor(() => getByText("已切换到测试源B"), { timeout: 8000 });
+    const { getByText, queryByText } = await render(<App />);
+    // 第二批内部状态不上屏：换源无 toast，只以源B数据上屏为据
     await waitFor(() => getByText("源B片"), { timeout: 8000 });
+    expect(queryByText(/已切换到|已切换数据源/)).toBeNull();
   });
 });
 

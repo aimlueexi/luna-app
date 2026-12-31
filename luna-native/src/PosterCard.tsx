@@ -1,6 +1,6 @@
 // 海报卡片（首页/分类/搜索/详情相关推荐/播放器相关推荐共用）：
-// 点按开详情；右上角爱心追剧/取消追剧（对齐原型 .poster-heart）；继续观看行带进度条；
-// 无海报/加载失败时渐变占位。
+// 点按开详情；心形全删（第二批），已追只留小标记、未追不显，
+// 追剧操作在详情页（长按卡片作补充入口）；继续观看行带进度条。
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Animated, Image, Pressable, StyleSheet, Text, View, type ImageStyle, type StyleProp } from "react-native";
@@ -224,6 +224,8 @@ export function PosterCard({
   onPlayPress,
   playLabel,
   sourceBadge,
+  compact,
+  showRating,
 }: {
   item: VideoItem;
   showProgress?: boolean;
@@ -236,6 +238,8 @@ export function PosterCard({
   onPlayPress?: () => void;
   playLabel?: string;
   sourceBadge?: string;
+  compact?: boolean;
+  showRating?: boolean;
 }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
@@ -261,8 +265,16 @@ export function PosterCard({
     || (Array.isArray(item.genre) ? item.genre.filter((g: any) => typeof g === "string").join(" · ") : "")
     || (typeof item.year === "string" ? item.year : "");
   return (
-    <Pressable style={fluid ? styles.cardFluid : styles.card} onPress={onPress} accessibilityLabel={item.title}>
-      <View style={fluid ? styles.posterWrapFluid : styles.posterWrap}>
+    <Pressable
+      style={compact ? styles.cardCompact : fluid ? styles.cardFluid : styles.card}
+      onPress={onPress}
+      onLongPress={onToggleWatchlist ? () => onToggleWatchlist(item.id, item) : undefined}
+      accessibilityRole="button"
+      accessibilityLabel={item.title}
+      accessibilityState={{ selected: !!isWatchlisted }}
+      accessibilityHint={toggleLabel}
+    >
+      <View style={compact ? styles.posterWrapCompact : fluid ? styles.posterWrapFluid : styles.posterWrap}>
         {item.poster ? (
           <>
             {!imgLoaded ? <Animated.View style={[styles.poster, styles.posterSkeleton, { opacity: pulse }]} /> : null}
@@ -284,15 +296,15 @@ export function PosterCard({
             <Feather name="play" size={22} color={C.muted} />
           </View>
         )}
-        {onToggleWatchlist ? (
-          <Pressable
-            style={styles.heartBtn}
-            hitSlop={8}
-            accessibilityLabel={toggleLabel}
-            onPress={() => onToggleWatchlist(item.id, item)}
-          >
-            <Feather name="heart" size={16} color={isWatchlisted ? C.favorite : C.textOnMedia} fill={isWatchlisted ? C.favorite : "none"} />
-          </Pressable>
+        {isWatchlisted ? (
+          <View testID="watchlist-marker" pointerEvents="none" style={styles.watchlistMarker} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            <Feather name="check" size={11} color={C.textOnMedia} />
+          </View>
+        ) : null}
+        {showRating && item.rating ? (
+          <View pointerEvents="none" style={[styles.ratingBadge, isWatchlisted ? styles.ratingBadgeBelowMarker : null]}>
+            <Text style={styles.ratingBadgeText} numberOfLines={1}>{String(item.rating)}</Text>
+          </View>
         ) : null}
         {sourceBadge ? (
           <View style={styles.sourceBadge}>
@@ -302,7 +314,7 @@ export function PosterCard({
           </View>
         ) : null}
         {onPlayPress ? (
-          <Pressable style={styles.playBadge} hitSlop={8} accessibilityLabel={playLabel} onPress={onPlayPress}>
+          <Pressable style={styles.playBadge} hitSlop={8} accessibilityRole="button" accessibilityLabel={playLabel} onPress={onPlayPress}>
             <Feather name="play" size={14} color={C.textOnMedia} fill={C.textOnMedia} />
           </Pressable>
         ) : null}
@@ -315,9 +327,11 @@ export function PosterCard({
       <Text style={styles.cardTitle} numberOfLines={1}>
         {item.title}
       </Text>
-      <Text style={styles.cardSub} numberOfLines={1}>
-        {subText !== undefined ? subText : defaultSub}
-      </Text>
+      {compact ? null : (
+        <Text style={styles.cardSub} numberOfLines={1}>
+          {subText !== undefined ? subText : defaultSub}
+        </Text>
+      )}
     </Pressable>
   );
 }
@@ -325,12 +339,13 @@ export function PosterCard({
 const makeStyles = (C: ThemeTokens) =>
   StyleSheet.create({
   card: { width: 112 },
+  cardCompact: { width: 80 },
   cardFluid: { flex: 1 },
   posterWrap: { width: 112, height: 168, borderRadius: 14, overflow: "hidden", backgroundColor: C.surface2 },
   posterWrapFluid: { width: "100%", aspectRatio: 2 / 3, borderRadius: 14, overflow: "hidden", backgroundColor: C.surface2 },
+  posterWrapCompact: { width: 80, height: 114, borderRadius: 14, overflow: "hidden", backgroundColor: C.surface2 },
   poster: { width: "100%", height: "100%" },
   posterFallback: { alignItems: "center", justifyContent: "center", backgroundColor: C.surface2 },
-  posterFallbackText: { color: C.purpleBright, fontSize: 20 },
   posterSkeleton: { position: "absolute", left: 0, top: 0, backgroundColor: C.surface2 },
   playBadge: {
     position: "absolute",
@@ -339,7 +354,7 @@ const makeStyles = (C: ThemeTokens) =>
     width: 28,
     height: 28,
     borderRadius: 14,
-    backgroundColor: "rgba(0,0,0,0.55)",
+    backgroundColor: C.mediaShade,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -348,26 +363,23 @@ const makeStyles = (C: ThemeTokens) =>
     left: 6,
     top: 6,
     maxWidth: "60%",
-    backgroundColor: "rgba(0,0,0,0.55)",
+    backgroundColor: C.mediaShade,
     borderRadius: 999,
     paddingHorizontal: 7,
     paddingVertical: 2,
   },
   sourceBadgeText: { color: C.textOnMedia, fontSize: 11 },
-  heartBtn: {
-    position: "absolute",
-    top: 6,
-    right: 6,
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: "rgba(0,0,0,0.72)",
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.65)",
-    alignItems: "center",
-    justifyContent: "center",
+  watchlistMarker: {
+    position: "absolute", top: 6, right: 6, width: 20, height: 20, borderRadius: 10,
+    backgroundColor: C.shade, alignItems: "center", justifyContent: "center",
   },
-  progressTrack: { position: "absolute", left: 0, right: 0, bottom: 0, height: 3, backgroundColor: "rgba(255,255,255,0.2)" },
+  ratingBadge: {
+    position: "absolute", top: 6, right: 6,
+    backgroundColor: C.shade, borderRadius: 999, paddingHorizontal: 7, paddingVertical: 2,
+  },
+  ratingBadgeBelowMarker: { top: 30 },
+  ratingBadgeText: { color: C.amber, fontSize: 11, fontWeight: "700" },
+  progressTrack: { position: "absolute", left: 0, right: 0, bottom: 0, height: 3, backgroundColor: C.mediaTrack },
   progressFill: { height: 3, backgroundColor: C.purple },
   // S7 行高同源：显式 lineHeight 16 与首页骨架灰条高/margin
   // 一致（homeSkeletonBarTitle/Sub），不靠平台默认行高漂移

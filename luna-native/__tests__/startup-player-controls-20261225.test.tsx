@@ -504,6 +504,8 @@ describe("播放器中心三钮与手势（新增）", () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     utils.getByLabelText("前进10秒"); // 锁前中心钮在场
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await waitFor(() => utils.getByLabelText("锁定"), WAIT);
     await fireEvent.press(utils.getByLabelText("锁定"));
     await waitFor(() => expect(utils.queryByLabelText("前进10秒")).toBeNull());
     expect(utils.queryByLabelText("后退10秒")).toBeNull();
@@ -519,7 +521,7 @@ describe("播放器中心三钮与手势（新增）", () => {
     await openPlayer(utils);
     utils.getByLabelText("前进10秒");
     await emit("statusChange", { status: "error" });
-    await waitFor(() => utils.getByText("无法获取播放地址"), WAIT);
+    await waitFor(() => utils.getByText("播放失败"), WAIT);
     expect(utils.queryByLabelText("前进10秒")).toBeNull();
     expect(utils.queryByLabelText("后退10秒")).toBeNull();
     expect(utils.getAllByLabelText("重试")).toHaveLength(1);
@@ -545,20 +547,20 @@ describe("播放器中心三钮与手势（新增）", () => {
 describe("播放器控件缺口补齐（点击+生效）", () => {
   beforeEach(seedSource);
 
-  it("音量钮静音/取消静音、画中画钮触发 PiP、上下集切换、返回关播放器", async () => {
+  it("无音量假控件、更多抽屉画中画触发 PiP、选集格切集、返回关播放器", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
-    await fireEvent.press(utils.getByLabelText("音量"));
-    await waitFor(() => expect(mockPlayer.muted).toBe(true));
-    await fireEvent.press(utils.getByLabelText("音量"));
-    await waitFor(() => expect(mockPlayer.muted).toBe(false));
+    // 第二批删音量/上下集假控件：音量走手势，PiP 进更多抽屉，切集走选集格
+    expect(utils.queryByLabelText("音量")).toBeNull();
+    expect(utils.queryByLabelText("上一集")).toBeNull();
+    expect(utils.queryByLabelText("下一集")).toBeNull();
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await waitFor(() => utils.getByLabelText("画中画"), WAIT);
     await fireEvent.press(utils.getByLabelText("画中画"));
     await waitFor(() => expect(mockStartPip).toHaveBeenCalled());
-    // 上一集在第 1 集禁用；下一集进第 2 集，上一集回第 1 集
-    expect(utils.getByLabelText("上一集").props.accessibilityState?.disabled).toBe(true);
-    await fireEvent.press(utils.getByLabelText("下一集"));
+    await fireEvent.press(utils.getByLabelText("第2集"));
     await waitFor(() => utils.getByText(/第2集/), WAIT);
-    await fireEvent.press(utils.getByLabelText("上一集"));
+    await fireEvent.press(utils.getByLabelText("第1集"));
     await waitFor(() => utils.getByText(/播放测试剧.*第1集|第1集/), WAIT);
     const backs = utils.getAllByLabelText("返回");
     await fireEvent.press(backs[backs.length - 1]);
@@ -1027,7 +1029,9 @@ describe("终审残留 M1/M2/M3/L1（修前红）", () => {
       return jsonRes({}, 404);
     }));
     const utils = await render(<App />);
-    await waitFor(() => utils.getByText("成人片12"), WAIT); // 过滤关时旧池成人内容已上屏
+    // 过滤关时旧池成人内容已上屏；第二批增量合并：普通源暂定 3 条保留原位，
+    // 成人满额 winner 补尾截 12，成人片只到第 9 条（第 12 条被截断，非消失）
+    await waitFor(() => utils.getByText("成人片9"), WAIT);
     phase = 2;
     await fireEvent.press(utils.getByLabelText("我的"));
     await fireEvent.press(utils.getByText("推荐与过滤"));
@@ -1130,7 +1134,7 @@ describe("终审残留 M1/M2/M3/L1（修前红）", () => {
     expect(utils.queryByText(/A video source is a name/)).toBeNull();
   }, 15000);
 
-  it("终审L1 buffering时±10隐藏、中心暂停保留与缓冲提示同屏（底栏无暂停）", async () => {
+  it("终审L1 buffering时±10常显、中心暂停保留与缓冲提示同屏（底栏无暂停）", async () => {
     await seedSource();
     const utils = await render(<App />);
     await openPlayer(utils); // openPlayer 已 emit readyToPlay（首帧后）
@@ -1140,8 +1144,8 @@ describe("终审残留 M1/M2/M3/L1（修前红）", () => {
     await emit("statusChange", { status: "loading" });
     await waitFor(() => expect(spinners(utils).length).toBeGreaterThanOrEqual(1), WAIT);
     expect(utils.queryByText("正在缓冲…")).toBeNull(); // 可见缓冲文字已删，只转圈
-    expect(utils.queryByLabelText("后退10秒")).toBeNull();
-    expect(utils.queryByLabelText("前进10秒")).toBeNull();
+    utils.getByLabelText("后退10秒"); // ±10 常显（第二批）
+    utils.getByLabelText("前进10秒");
     // 中心暂停保留（转圈绕外圈），全屏唯一；底栏无暂停
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
     expect(within(utils.getByTestId("player-bottom-bar")).queryByLabelText("暂停")).toBeNull();
@@ -1182,7 +1186,7 @@ describe("复审残留 M3动作/L1首帧前（修前红）", () => {
     expect(utils.getAllByText(/加载失败，点击重试|Failed to load/).length).toBeGreaterThanOrEqual(1); // partial 多域 FailureRow 可并存
   }, 15000);
 
-  it("复审L1首帧前 未emit loading时±10隐藏、中心暂停保留与缓冲提示同屏（首帧后三钮恢复）", async () => {
+  it("复审L1首帧前 未emit loading时±10常显、中心暂停保留与缓冲提示同屏", async () => {
     await seedSource();
     const utils = await render(<App />);
     // 不用 openPlayer：其 emit readyToPlay 过首帧；此处须停在首帧前，
@@ -1198,9 +1202,9 @@ describe("复审残留 M3动作/L1首帧前（修前红）", () => {
     await waitFor(() => expect(spinners(utils).length).toBeGreaterThanOrEqual(1), WAIT);
     expect(utils.queryByText("正在缓冲…")).toBeNull(); // 可见缓冲文字已删，只转圈
     utils.getByTestId("player-bottom-bar"); // 控制层可见，红因不是控制层已隐
-    // 首帧前 ±10 隐藏、中心暂停保留（唯一），底栏无暂停
-    expect(utils.queryByLabelText("后退10秒")).toBeNull();
-    expect(utils.queryByLabelText("前进10秒")).toBeNull();
+    // 首帧前 ±10 常显、中心暂停保留（唯一），底栏无暂停
+    utils.getByLabelText("后退10秒"); // ±10 常显（第二批）
+    utils.getByLabelText("前进10秒");
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
     expect(within(utils.getByTestId("player-bottom-bar")).queryByLabelText("暂停")).toBeNull();
     // 首帧到达后中心三钮恢复（防 ±10 永久隐藏的误修）
@@ -1263,22 +1267,22 @@ describe("终审残留 M1/L1 兜底期落盘/切集切源首帧（修前红）",
     );
   }, 15000);
 
-  it("终审L1 切集后首帧前±10隐藏中心暂停保留（缓冲提示在场，首帧后恢复）", async () => {
+  it("终审L1 切集后首帧前±10常显中心暂停保留（缓冲提示在场）", async () => {
     await seedSource();
     const utils = await render(<App />);
     await openPlayer(utils); // 已 emit readyToPlay：第 1 集首帧已到
     utils.getByLabelText("后退10秒"); // 切集前中心三钮在场
     utils.getByLabelText("前进10秒");
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
-    await fireEvent.press(utils.getByLabelText("下一集"));
+    await fireEvent.press(utils.getByLabelText("第2集"));
     await waitFor(() => utils.getByText(/第2集/), WAIT); // 确已切到第 2 集
     // 不 emit loading/readyToPlay：第 2 集首帧未到，hasFrame 须已
-    // 复位——缓冲提示在场、±10 隐藏、中心暂停保留唯一
+    // 复位——缓冲提示在场、±10 常显、中心暂停保留唯一
     await waitFor(() => expect(spinners(utils).length).toBeGreaterThanOrEqual(1), WAIT);
     expect(utils.queryByText("正在缓冲…")).toBeNull(); // 可见缓冲文字已删，只转圈
     utils.getByTestId("player-bottom-bar");
-    expect(utils.queryByLabelText("后退10秒")).toBeNull();
-    expect(utils.queryByLabelText("前进10秒")).toBeNull();
+    utils.getByLabelText("后退10秒"); // ±10 常显（第二批）
+    utils.getByLabelText("前进10秒");
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
     expect(within(utils.getByTestId("player-bottom-bar")).queryByLabelText("暂停")).toBeNull();
     // 第 2 集首帧到达后中心三钮恢复（防永久隐藏的误修）
@@ -1291,7 +1295,7 @@ describe("终审残留 M1/L1 兜底期落盘/切集切源首帧（修前红）",
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
   }, 20000);
 
-  it("终审L1 切源后首帧前±10隐藏中心暂停保留（同 id 换源不重挂，首帧后恢复）", async () => {
+  it("终审L1 切源后首帧前±10常显中心暂停保留（同 id 换源不重挂）", async () => {
     // PlayerPage 直渲：App 切源经骨架可能重挂掩盖 hasFrame 残留，
     // 此处同 item.id 仅换 cmsSourceApi+流地址 rerender 不重挂，
     // 钉住切源复位 hasFrame 本身（与切集同一复位口径）
@@ -1352,8 +1356,8 @@ describe("终审残留 M1/L1 兜底期落盘/切集切源首帧（修前红）",
     await waitFor(() => expect(spinners(utils).length).toBeGreaterThanOrEqual(1), WAIT);
     expect(utils.queryByText("正在缓冲…")).toBeNull(); // 可见缓冲文字已删，只转圈
     utils.getByTestId("player-bottom-bar");
-    expect(utils.queryByLabelText("后退10秒")).toBeNull();
-    expect(utils.queryByLabelText("前进10秒")).toBeNull();
+    utils.getByLabelText("后退10秒"); // ±10 常显（第二批）
+    utils.getByLabelText("前进10秒");
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
     // 新源首帧到达后中心三钮恢复
     await emit("statusChange", { status: "readyToPlay" });
@@ -1369,7 +1373,7 @@ describe("终审残留 M1/L1 兜底期落盘/切集切源首帧（修前红）",
 // ================= 10) 终审残留 hasFrame 同根 3 条（修前红）=================
 describe("终审残留 hasFrame 同根（修前红）", () => {
   // App 真实切集：第 1 集首帧已到 -> 下一集 -> 第 2 集首帧前态
-  // （缓冲提示在场、±10 隐藏、中心暂停保留唯一）作为共同前置，
+  // （缓冲提示在场、±10 常显、中心暂停保留唯一）作为共同前置，
   // 证明红因是后续事件的 hasFrame 口径、不是切集复位未生效
   const switchToEp2PreFrame = async () => {
     await seedSource();
@@ -1377,13 +1381,13 @@ describe("终审残留 hasFrame 同根（修前红）", () => {
     await openPlayer(utils); // 已 emit readyToPlay：第 1 集首帧已到
     utils.getByLabelText("后退10秒");
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
-    await fireEvent.press(utils.getByLabelText("下一集"));
+    await fireEvent.press(utils.getByLabelText("第2集"));
     await waitFor(() => utils.getByText(/第2集/), WAIT); // 确已切到第 2 集
     await waitFor(() => expect(spinners(utils).length).toBeGreaterThanOrEqual(1), WAIT);
     expect(utils.queryByText("正在缓冲…")).toBeNull(); // 可见缓冲文字已删，只转圈
     utils.getByTestId("player-bottom-bar");
-    expect(utils.queryByLabelText("后退10秒")).toBeNull();
-    expect(utils.queryByLabelText("前进10秒")).toBeNull();
+    utils.getByLabelText("后退10秒"); // ±10 常显（第二批）
+    utils.getByLabelText("前进10秒");
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
     expect(within(utils.getByTestId("player-bottom-bar")).queryByLabelText("暂停")).toBeNull();
     return utils;
@@ -1409,17 +1413,17 @@ describe("终审残留 hasFrame 同根（修前红）", () => {
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
   }, 20000);
 
-  it("终审hasFrame2 切集后只emit sourceLoad：中心钮不提前、转圈不停（首帧前）", async () => {
+  it("终审hasFrame2 切集后只emit sourceLoad：中心三钮常显、转圈不停（首帧前）", async () => {
     const utils = await switchToEp2PreFrame();
     // 只 emit sourceLoad，不 emit readyToPlay/playingChange：
     // sourceLoad 不算首帧（首帧判据注释明示），不得置 hasFrame——
-    // 首帧前转圈须继续、±10 不得提前出现、中心暂停保留唯一
+    // 首帧前转圈须继续、±10 常显、中心暂停保留唯一
     await emit("sourceLoad", {});
     expect(spinners(utils).length).toBeGreaterThanOrEqual(1);
     expect(utils.queryByText("正在缓冲…")).toBeNull(); // 可见缓冲文字已删，只转圈
     utils.getByTestId("player-bottom-bar"); // 控制层可见，红因不是控制层已隐
-    expect(utils.queryByLabelText("后退10秒")).toBeNull();
-    expect(utils.queryByLabelText("前进10秒")).toBeNull();
+    utils.getByLabelText("后退10秒"); // ±10 常显（第二批）
+    utils.getByLabelText("前进10秒");
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
     // 真首帧到达后转圈停、中心钮恢复（防永久转圈的误修）
     await emit("statusChange", { status: "readyToPlay" });
@@ -1520,14 +1524,14 @@ describe("终审残留 hasFrame 同根（修前红）", () => {
     await advance(5200);
     expect(spinners(utils).length).toBeGreaterThanOrEqual(1);
     expect(utils.queryByText("正在缓冲…")).toBeNull(); // 可见缓冲文字已删，只转圈
-    // 唤回控制层（播放中 3 秒自动隐藏）后 ±10 仍不得出现
+    // 唤回控制层（播放中 3 秒自动隐藏）后 ±10 常显
     if (!utils.queryByTestId("player-bottom-bar")) {
       await tap(gestureZone(utils), 280);
       await advance(400); // 单击显隐 350ms 落定；新集此时 5.6 秒 <6 秒
     }
     utils.getByTestId("player-bottom-bar");
-    expect(utils.queryByLabelText("后退10秒")).toBeNull();
-    expect(utils.queryByLabelText("前进10秒")).toBeNull();
+    utils.getByLabelText("后退10秒"); // ±10 常显（第二批）
+    utils.getByLabelText("前进10秒");
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
     // 新集真首帧到达后转圈停、中心钮恢复（防永久转圈的误修）
     await emit("statusChange", { status: "readyToPlay" });

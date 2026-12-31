@@ -63,15 +63,23 @@ describe("2.2 父签聚合 childrenOf/isParentClass 异常与边界", () => {
 });
 
 describe("2.2 父签聚合去重键与虚拟分页边界", () => {
-  // 键格式为契约：App 以 aggregateDedupeKey 建 shownKeys 集合判重，
-  // 下方 takeAggregatePage 用例以字面键 "id:2|甲" 预置 shownKeys；
-  // 改键格式须同步改 App 判重与预置字面量，故此处按字面量断言锁定。
-  it("去重键：有 id 用 id+片名，id=0/缺失回片名+年份", () => {
-    expect(aggregateDedupeKey({ vod_id: 9, vod_name: "甲", vod_year: 2024 })).toBe("id:9|甲");
+  // 第二批身份键优先：片名归一+年份，同片不同 id 合并（香港剧重复卡），
+  // 异年同名不误杀，片名缺失回落 vod_id。App shownKeys 与
+  // takeAggregatePage 均经 aggregateDedupeKey 建键，生产自洽；
+  // 下方预置字面键同步为新格式 "name:甲|"。 
+  it("去重键：片名+年份优先，同片异 id 同键、异年异键，缺片名回 id", () => {
+    expect(aggregateDedupeKey({ vod_id: 9, vod_name: "甲", vod_year: 2024 })).toBe("name:甲|2024");
+    expect(aggregateDedupeKey({ vod_id: 99, vod_name: "甲", vod_year: 2024 }))
+      .toBe(aggregateDedupeKey({ vod_id: 9, vod_name: "甲", vod_year: 2024 }));
+    expect(aggregateDedupeKey({ vod_id: 9, vod_name: "甲", vod_year: 2023 }))
+      .not.toBe(aggregateDedupeKey({ vod_id: 9, vod_name: "甲", vod_year: 2024 }));
     expect(aggregateDedupeKey({ vod_id: 9, vod_name: "乙" })).not.toBe(aggregateDedupeKey({ vod_id: 9, vod_name: "甲" }));
     expect(aggregateDedupeKey({ vod_id: 0, vod_name: "甲", vod_year: 2024 })).toBe("name:甲|2024");
-    expect(aggregateDedupeKey(null)).toBe("name:|");
-    expect(aggregateDedupeKey({})).toBe("name:|");
+    expect(aggregateDedupeKey({ vod_id: 9, vod_name: "" })).toBe("id:9");
+    // 无片名无 id 返回空串：空键在 takeAggregatePage 绕过去重，
+    // 防所有无名无 id 条目误合并为一条（整改轮3口径）
+    expect(aggregateDedupeKey(null)).toBe("");
+    expect(aggregateDedupeKey({})).toBe("");
   });
 
   const makeState = (over: Partial<AggregateState> = {}): AggregateState => ({
@@ -99,7 +107,7 @@ describe("2.2 父签聚合去重键与虚拟分页边界", () => {
 
   it("takeAggregatePage：count=0 不取不耗 buffer；已 shown 的条目被跳过", () => {
     const state = makeState({
-      shownKeys: new Set(["id:2|甲"]),
+      shownKeys: new Set(["name:甲|"]),
       cursors: [{ typeId: "6", nextPg: 2, exhausted: true, buffer: [vod(2, "甲"), vod(3, "乙")] }],
     });
     expect(takeAggregatePage(state, 0)).toEqual([]);

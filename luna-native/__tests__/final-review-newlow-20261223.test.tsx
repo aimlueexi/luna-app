@@ -175,13 +175,13 @@ describe("终审新 Low① 选集守卫拦下 UI 状态回滚", () => {
     expect(showToast).not.toHaveBeenCalledWith(NO_PLAY);
     expect(utils.queryByText(NO_PLAY)).not.toBeNull();
     // 守卫拦下 => 抽屉不关（标题「选集」+ 抽屉内集格仍在）
-    expect(utils.queryByText("选集")).not.toBeNull();
+    expect(utils.getAllByText("选集").length).toBeGreaterThanOrEqual(3); // 底栏+下方区头+抽屉标题
     expect(utils.getAllByLabelText("第2集")).toHaveLength(2);
     // 同一抽屉改选可播第3集：切集成功且抽屉关闭
     await fireEvent.press(utils.getAllByLabelText("第3集").at(-1)!);
     expect(setSelectedEpisode).toHaveBeenCalledWith(3);
     expect(onEpisodePlayed).toHaveBeenCalledWith(3);
-    expect(utils.queryByText("选集")).toBeNull();
+    expect(utils.getAllByText("选集")).toHaveLength(2); // 抽屉已关，只剩底栏+下方区头
     expect(utils.getAllByLabelText("第3集")).toHaveLength(1);
   });
 
@@ -190,7 +190,7 @@ describe("终审新 Low① 选集守卫拦下 UI 状态回滚", () => {
     await fireEvent.press(utils.getByLabelText("选集"));
     await fireEvent.press(utils.getAllByLabelText("第3集").at(-1)!);
     expect(setSelectedEpisode).toHaveBeenCalledWith(3);
-    expect(utils.queryByText("选集")).toBeNull();
+    expect(utils.getAllByText("选集")).toHaveLength(2); // 抽屉已关，只剩底栏+下方区头
   });
 });
 

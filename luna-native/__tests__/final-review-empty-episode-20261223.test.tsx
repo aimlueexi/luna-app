@@ -4,7 +4,7 @@
 //   + onEpisodePlayed(空位) 写历史，streamUrl="" 时 replace effect
 //   直接 return，旧流继续播而界面标成空位集——静默错标 + 历史污染。
 //   契约：目标集在集表内为空位（空串/纯空白）时不切集、不写历史、
-//   不换流，走既有 noPlayUrl 提示（「无法获取播放地址」，与 App
+//   不换流，走既有 noPlayUrl 提示（「播放失败」，与 App
 //   取址失败同文案，不新增 UI/文案）；可播集选集/下一集行为不变；
 //   无集表（单片 videoUrl 回落）不触发守卫，行为不变。
 // Low1：历史水合 sanitizeWatchHistory 数组净化 trim 去空把
@@ -130,19 +130,25 @@ describe("终审 Medium1 播放器内选空位集不静默错标/不写历史", 
     expect(showToast).toHaveBeenCalledWith(NO_PLAY);
   });
 
-  it("下一集按钮进空位第2集：同守卫", async () => {
+  it("选集抽屉进空位第2集：同守卫（上下集钮已删）", async () => {
     const { utils, setSelectedEpisode, onEpisodePlayed, showToast } = await renderPlayer();
-    await fireEvent.press(utils.getByLabelText("下一集"));
+    expect(utils.queryByLabelText("下一集")).toBeNull();
+    await fireEvent.press(utils.getByLabelText("选集"));
+    await fireEvent.press(utils.getAllByLabelText("第2集").at(-1)!);
     expect(setSelectedEpisode).not.toHaveBeenCalled();
     expect(onEpisodePlayed).not.toHaveBeenCalled();
-    expect(showToast).toHaveBeenCalledWith(NO_PLAY);
+    // 抽屉内空位提示就地可见，不发被 Modal 盖住的 toast，抽屉保持打开
+    expect(showToast).not.toHaveBeenCalledWith(NO_PLAY);
+    expect(utils.queryByText(NO_PLAY)).not.toBeNull();
+    expect(utils.getAllByText("选集").length).toBeGreaterThanOrEqual(3);
   });
 
-  it("上一集按钮退入空位第2集（当前第3集）：同守卫", async () => {
+  it("下方选集格退入空位第2集（当前第3集）：同守卫（上下集钮已删）", async () => {
     const { utils, setSelectedEpisode, onEpisodePlayed, showToast } = await renderPlayer({
       selectedEpisode: 3,
     });
-    await fireEvent.press(utils.getByLabelText("上一集"));
+    expect(utils.queryByLabelText("上一集")).toBeNull();
+    await fireEvent.press(utils.getByLabelText("第2集"));
     expect(setSelectedEpisode).not.toHaveBeenCalled();
     expect(onEpisodePlayed).not.toHaveBeenCalled();
     expect(showToast).toHaveBeenCalledWith(NO_PLAY);
@@ -166,11 +172,11 @@ describe("终审 Medium1 播放器内选空位集不静默错标/不写历史", 
     expect(showToast).not.toHaveBeenCalledWith(NO_PLAY);
   });
 
-  it("保护基线：下一集可播时照常推进", async () => {
+  it("保护基线：选集格选可播第2集照常推进", async () => {
     const { utils, setSelectedEpisode, onEpisodePlayed, showToast } = await renderPlayer({
       item: { episodeUrls: [M3U8(1), M3U8(2), ""] },
     });
-    await fireEvent.press(utils.getByLabelText("下一集"));
+    await fireEvent.press(utils.getByLabelText("第2集"));
     expect(setSelectedEpisode).toHaveBeenCalledWith(2);
     expect(onEpisodePlayed).toHaveBeenCalledWith(2);
     expect(showToast).not.toHaveBeenCalledWith(NO_PLAY);

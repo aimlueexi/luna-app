@@ -128,17 +128,15 @@ const openPlayer = async (utils: any) => {
 };
 
 describe("播放器（批次 3）", () => {
-  it("控制行渲染：播放暂停/上下集/画质/倍速/选集/资源/全屏/进度条", async () => {
+  it("控制行渲染：底栏五项+进度条，假控件不在常驻栏", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     const { getByLabelText } = utils;
-    getByLabelText("上一集");
-    getByLabelText("下一集");
-    getByLabelText("画质");
-    getByLabelText("倍速");
-    getByLabelText("选集");
-    getByLabelText("资源");
-    getByLabelText("全屏");
+    for (const label of ["选集", "资源", "倍速", "字幕", "全屏"]) getByLabelText(label);
+    for (const label of ["上一集", "下一集", "画质", "音量", "锁定", "投屏", "画中画"]) {
+      expect(utils.queryByLabelText(label)).toBeNull();
+    }
+    getByLabelText("更多");
     getByLabelText("播放进度");
     expect(mockPlayer.replace).toHaveBeenCalled();
   });
@@ -194,7 +192,7 @@ describe("播放器（批次 3）", () => {
     await openPlayer(utils);
     const { getByText, queryByText, getByTestId, queryByTestId } = utils;
     await emit("statusChange", { status: "error" });
-    await waitFor(() => getByText("无法获取播放地址"), WAIT);
+    await waitFor(() => getByText("播放失败"), WAIT);
     getByTestId("player-skeleton");
     expect(queryByText("当前源无法播放，可重试或切换到其他源。")).toBeNull();
     expect(queryByText("没有其他可用源可切换")).toBeNull();
@@ -202,39 +200,36 @@ describe("播放器（批次 3）", () => {
     expect(utils.getAllByLabelText("重试")).toHaveLength(1);
     expect(utils.getAllByLabelText("返回")).toHaveLength(1);
     getByTestId("playback-failure-icon");
-    getByTestId("playback-failure-retry-gradient");
+    getByTestId("playback-failure-retry");
     for (const label of ["播放", "字幕", "画质", "倍速", "选集", "资源", "全屏", "锁定", "音量", "画中画"]) {
       expect(utils.queryByLabelText(label)).toBeNull();
     }
     await fireEvent.press(getByText("重试"));
-    await waitFor(() => expect(queryByText("无法获取播放地址")).toBeNull(), WAIT);
+    await waitFor(() => expect(queryByText("播放失败")).toBeNull(), WAIT);
     expect(queryByTestId("player-skeleton")).toBeNull();
   });
 
-  it("画质 sheet 诚实显示单码率，倍速 sheet 切换倍速", async () => {
+  it("无画质假控件，倍速 sheet 切换倍速", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
-    const { getByLabelText, getByText, getAllByLabelText } = utils;
-    await fireEvent.press(getByLabelText("画质"));
-    await waitFor(() => getByText("当前源为单码率，画质自动"));
-    getByLabelText("自动");
-    await fireEvent.press(getAllByLabelText("关闭").at(-1)!);
+    const { getByLabelText } = utils;
+    expect(utils.queryByLabelText("画质")).toBeNull();
     await fireEvent.press(getByLabelText("倍速"));
     await waitFor(() => getByLabelText("1.5×"));
     await fireEvent.press(getByLabelText("1.5×"));
     await waitFor(() => expect(mockPlayer.playbackRate).toBe(1.5));
   });
 
-  it("异常场景：轨道读不到时画质档位灰显不可选，只有自动可选", async () => {
+  it("异常场景：轨道读不到也不出现画质假档位，更多抽屉无画质项", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     const { getByLabelText } = utils;
-    await fireEvent.press(getByLabelText("画质"));
-    await waitFor(() => getByLabelText("1080P"));
-    // mock 播放器无轨道信息（trackHeights 为空）：档位必须 disabled，自动可用
-    expect(getByLabelText("1080P").props.accessibilityState?.disabled).toBe(true);
-    expect(getByLabelText("720P").props.accessibilityState?.disabled).toBe(true);
-    expect(getByLabelText("自动").props.accessibilityState?.disabled).toBeFalsy();
+    expect(utils.queryByLabelText("画质")).toBeNull();
+    await fireEvent.press(getByLabelText("更多"));
+    await waitFor(() => utils.getByTestId("player-more-drawer"));
+    expect(utils.queryByLabelText("画质")).toBeNull();
+    expect(utils.queryByText("1080P")).toBeNull();
+    utils.getByLabelText("锁定");
   });
 
   it("选集 sheet 点按第 3 集切换", async () => {

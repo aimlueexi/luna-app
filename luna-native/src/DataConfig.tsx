@@ -6,7 +6,6 @@ import { useMemo, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Pressable, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
-import { GradientFill } from "./GradientFill";
 import * as Clipboard from "expo-clipboard";
 import {
   canBeDefaultSource,
@@ -22,6 +21,8 @@ import {
   normalizeUrlKey,
   isHttpUrl,
   parseImportJson,
+  sanitizeSearchHistory,
+  identityTitleKey,
   type VideoItem,
   type VideoSource,
 } from "./data";
@@ -30,6 +31,7 @@ import { logFeedback, resetFeedbackState } from "./feedbackLog";
 import { Sheet } from "./Sheet";
 import type { AppCtx } from "./ctx";
 import type { ThemeTokens } from "./theme";
+import { sanitizeWatchlistEntries } from "./storage";
 
 
 const newId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -59,8 +61,18 @@ export function buildExportJson(ctx: AppCtx) {
   ctx.watchHistory.forEach((x: any) => {
     if (ctx.myWatchlist.includes(x.id) && !favById.has(x.id)) favById.set(x.id, x);
   });
+  const entryById = new Map((ctx.watchlistEntries || []).map((e) => [e.id, e]));
+  const watchlistEntries = ctx.myWatchlist.map((id) => entryById.get(id) || { id, snapshotEpisodes: 0, addedAt: 0 });
+  // favorites 条目带快照/原源；找不到条目的 id 只保留在
+  // live.favorites/watchlistEntries，不写空标题 favorites
+  // （整改轮3：空标题条目再导入会生成无名收藏污染清单）
+  watchlistEntries.forEach((e) => {
+    const item = favById.get(e.id);
+    if (item) favById.set(e.id, { ...item, snapshotEpisodes: e.snapshotEpisodes, addedAt: e.addedAt, sourceApi: e.sourceApi, lastKnownEpisodes: e.lastKnownEpisodes, lastHasUpdate: e.lastHasUpdate });
+  });
   return {
     version: 2,
+    watchlistEntries,
     // 视频源放顶层 sources，live.sources 写真正的直播源（旧版误写视频源，直播源导不出去）
     sources: ctx.videoSources,
     favorites: [...favById.values()],
@@ -70,6 +82,7 @@ export function buildExportJson(ctx: AppCtx) {
     live: {
       sources: ctx.liveSources,
       favorites: ctx.myWatchlist,
+      watchlistEntries,
       recent: ctx.watchHistory.map((x) => x.id),
       liveFavorites: ctx.liveFavorites,
       liveRecent: ctx.liveRecent,
@@ -178,12 +191,12 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
     [...ctx.searchHistory, ...parsed.searchHistory].forEach((x: any) => {
       if (x && typeof x.keyword === "string" && x.keyword) {
         const at = typeof x.searchedAt === "number" ? x.searchedAt : 0;
-        const k = x.keyword.trim().toLowerCase();
+        const k = identityTitleKey(x.keyword);
         const old = map.get(k);
         if (!old || at > old.searchedAt) map.set(k, { keyword: x.keyword.trim(), searchedAt: at });
       }
     });
-    ctx.setSearchHistory([...map.values()].sort((a, b) => b.searchedAt - a.searchedAt).slice(0, 50));
+    ctx.setSearchHistory(sanitizeSearchHistory([...map.values()].sort((a, b) => b.searchedAt - a.searchedAt)));
   }
 
   // TVBox 订阅记录合并（按 URL）
@@ -361,6 +374,43 @@ export function applyImportedConfig(ctx: AppCtx, parsed: any): ImportResult {
           });
         }
       })();
+    }
+  }
+
+  // 追剧快照/原源导入：顶层/live watchlistEntries + favorites 对象携带字段；
+  // 与现有 entry 合并（现有快照非 0 不被导入 0 覆盖），新 id 同步建 entry
+  {
+    const rawEntries = [
+      ...(Array.isArray(parsed?.watchlistEntries) ? parsed.watchlistEntries : []),
+      ...(Array.isArray(parsed?.live?.watchlistEntries) ? parsed.live.watchlistEntries : []),
+      ...(Array.isArray(parsed?.favorites) ? parsed.favorites.filter((x: Record<string, unknown>) => x && typeof x === "object" && (x.snapshotEpisodes !== undefined || x.sourceApi)) : []),
+    ].map((x: Record<string, unknown>) => ({ ...x, id: normWatchId(typeof x?.id === "string" ? x.id : "") || x?.id }));
+    const importedEntries = sanitizeWatchlistEntries(rawEntries);
+    if (importedEntries.length > 0 && ctx.setWatchlistEntries) {
+      const importedById = new Map(importedEntries.map((e) => [e.id, e]));
+      ctx.setWatchlistEntries((prev) => {
+        const byId = new Map(prev.map((e) => [e.id, e]));
+        importedEntries.forEach((e) => {
+          const old = byId.get(e.id);
+          if (!old) byId.set(e.id, e);
+          else byId.set(e.id, {
+            ...e, ...old,
+            snapshotEpisodes: old.snapshotEpisodes > 0 ? old.snapshotEpisodes : e.snapshotEpisodes,
+            sourceApi: old.sourceApi || e.sourceApi,
+            lastKnownEpisodes: old.lastKnownEpisodes ?? e.lastKnownEpisodes,
+            lastHasUpdate: old.lastHasUpdate ?? e.lastHasUpdate,
+          });
+        });
+        void importedById;
+        return [...byId.values()];
+      });
+      const freshIds = importedEntries.map((e) => e.id).filter((id) => !ctx.myWatchlist.includes(id) && !stringFavIds.includes(id));
+      // 仅当导出同时带 favorites 清单时才补 id，纯 entry 段不擅自加追剧
+      const hasFavList = Array.isArray(parsed?.live?.favorites) || Array.isArray(parsed?.favorites);
+      if (hasFavList && freshIds.length > 0) {
+        ctx.setMyWatchlist((prev) => [...prev, ...freshIds.filter((id) => !prev.includes(id))]);
+        counts.fav += freshIds.length;
+      }
     }
   }
 
@@ -548,12 +598,14 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
       showToast(t("watchRecordsCleared"), "info", { label: t("undoAction"), onPress: () => { logFeedback("操作 数据与配置 撤销清除观看记录 undo"); ctx.setWatchHistory((prev) => { const seen = new Set(prev.map((x: any) => x.id)); return [...backup.filter((x: any) => !seen.has(x.id)), ...prev]; }); } });
     } else if (kind === "favorites") {
       const backup = ctx.myWatchlist;
+      const backupEntries = ctx.watchlistEntries || [];
       ctx.setMyWatchlist([]);
-      showToast(t("watchlistCleared"), "info", { label: t("undoAction"), onPress: () => { logFeedback("操作 数据与配置 撤销清除追剧 undo"); ctx.setMyWatchlist((prev) => [...backup.filter((id) => !prev.includes(id)), ...prev]); } });
+      ctx.setWatchlistEntries?.([]);
+      showToast(t("watchlistCleared"), "info", { label: t("undoAction"), onPress: () => { logFeedback("操作 数据与配置 撤销清除追剧 undo"); ctx.setMyWatchlist((prev) => [...backup.filter((id) => !prev.includes(id)), ...prev]); ctx.setWatchlistEntries?.((prev) => { const seen = new Set(prev.map((e) => e.id)); return [...backupEntries.filter((e) => !seen.has(e.id)), ...prev]; }); } });
     } else {
       const backup = ctx.searchHistory;
       ctx.setSearchHistory([]);
-      showToast(t("searchHistCleared"), "info", { label: t("undoAction"), onPress: () => { logFeedback("操作 数据与配置 撤销清除搜索历史 undo"); ctx.setSearchHistory((prev) => { const seen = new Set(prev.map((x) => x.keyword.trim().toLowerCase())); return [...backup.filter((x) => !seen.has(x.keyword.trim().toLowerCase())), ...prev].slice(0, 50); }); } });
+      showToast(t("searchHistCleared"), "info", { label: t("undoAction"), onPress: () => { logFeedback("操作 数据与配置 撤销清除搜索历史 undo"); ctx.setSearchHistory((prev) => { const seen = new Set(prev.map((x) => x.keyword.trim().toLowerCase())); return sanitizeSearchHistory([...backup.filter((x) => !seen.has(x.keyword.trim().toLowerCase())), ...prev]); }); } });
     }
     setClearTarget(null);
   };
@@ -614,8 +666,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
 
       <Sheet visible={showImport} title={t("importConfig")} closeLabel={t("close")} onClose={() => setShowImport(false)}>
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseFileImport")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void pickFile()}>
-          <GradientFill />
-          <Text style={styles.primaryBtnText}>{t("chooseFileImport")}</Text>
+                    <Text style={styles.primaryBtnText}>{t("chooseFileImport")}</Text>
         </Pressable>
         <View style={styles.fieldRow}>
           <TextInput style={styles.textInput} value={url} onChangeText={setUrl} placeholder={t("configUrl")} placeholderTextColor={C.muted} accessibilityLabel={t("configUrl")} autoCapitalize="none" autoCorrect={false} editable={hydrated} />
@@ -636,8 +687,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
           editable={hydrated}
         />
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("importJson")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => importFromText(paste)}>
-          <GradientFill />
-          <Text style={styles.primaryBtnText}>{t("importJson")}</Text>
+                    <Text style={styles.primaryBtnText}>{t("importJson")}</Text>
         </Pressable>
       </Sheet>
 
@@ -669,8 +719,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
       <Sheet visible={clearTarget !== null} title={t("clearData")} closeLabel={t("close")} onClose={() => setClearTarget(null)}>
         <Text style={styles.confirmText}>{clearLabel}</Text>
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmClear")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => clearTarget && doClear(clearTarget)}>
-          <GradientFill />
-          <Text style={styles.primaryBtnText}>{t("confirmClear")}</Text>
+                    <Text style={styles.primaryBtnText}>{t("confirmClear")}</Text>
         </Pressable>
         <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => { logFeedback("操作 数据与配置 清除 取消"); setClearTarget(null); }}>
           <Text style={styles.ghostBtnText}>{t("cancel")}</Text>
@@ -680,8 +729,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
       <Sheet visible={factoryOpen} title={t("factoryReset")} closeLabel={t("close")} onClose={() => setFactoryOpen(false)}>
         <Text style={styles.confirmText}>{t("factoryResetConfirm")}</Text>
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmFactoryReset")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void doFactoryReset()}>
-          <GradientFill />
-          <Text style={styles.primaryBtnText}>{t("confirmFactoryReset")}</Text>
+                    <Text style={styles.primaryBtnText}>{t("confirmFactoryReset")}</Text>
         </Pressable>
         <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => { logFeedback("操作 数据与配置 恢复出厂 取消"); setFactoryOpen(false); }}>
           <Text style={styles.ghostBtnText}>{t("cancel")}</Text>
@@ -705,7 +753,6 @@ const makeStyles = (C: ThemeTokens) =>
   menuRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 14, minHeight: 52, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.border },
   menuRowLabel: { color: C.text, fontSize: 15, flex: 1 },
   menuRowValue: { color: C.muted, fontSize: 13 },
-  menuRowChevron: { color: C.muted, fontSize: 20 },
   dangerBtn: { backgroundColor: C.dangerTint, borderRadius: 999, paddingVertical: 13, marginTop: 20, minHeight: 44, alignItems: "center", justifyContent: "center" },
   dangerBtnText: { color: C.red, fontSize: 14, fontWeight: "600" },
   primaryBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 20, paddingVertical: 12, marginTop: 12, minHeight: 44, justifyContent: "center", alignItems: "center" },

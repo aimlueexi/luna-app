@@ -136,7 +136,7 @@ describe("追剧 hub（批次 4）", () => {
   });
 });
 
-describe("追剧页布局优化（概览卡/双列卡/统一续播钮）", () => {
+describe("追剧页布局优化（概览卡/单列行卡/统一续播钮）", () => {
   it("概览卡无统计丸（与 tab 重复已删），分区计数在标题行，点 tab 切换", async () => {
     const { getByLabelText, getByText, queryByLabelText } = await renderHub();
     getByText("片单与记录");
@@ -152,12 +152,18 @@ describe("追剧页布局优化（概览卡/双列卡/统一续播钮）", () =>
     getByText("共 1 部");
   });
 
-  it("追剧双列卡：状态角标 + 续播/详情按钮，点爱心取消追剧", async () => {
-    const { getByLabelText, getByText, queryByText } = await renderHub();
+  it("追剧单列行卡（原型屏8）：副行集数 + 继续播第N集钮，点取消钮取消追剧", async () => {
+    // 带原源（加入快照口径）才可播；无源条目续播钮禁用不在本条冒充可播
+    const { getByLabelText, getByText, getByTestId, queryByText, queryByLabelText } =
+      await renderHub([{ ...histItem, cmsSourceApi: "https://cms.example.com/api" }]);
     getByText("历史剧");
-    getByText("追剧中");
-    getByLabelText("续播");
-    getByLabelText("详情");
+    getByTestId("watchlist-row-h1"); // 整行点按进详情，无独立「详情」钮
+    getByText("更新至第 10 集 · 看到第 2 集"); // 无更新不打角标，副行更新至/看到（第二批）
+    expect(queryByText("追剧中")).toBeNull();
+    expect(queryByText("有更新")).toBeNull();
+    expect(queryByLabelText("续播")).toBeNull();
+    expect(queryByLabelText("详情")).toBeNull();
+    expect(getByLabelText("继续播第 2 集").props.accessibilityState?.disabled).toBeFalsy();
     await fireEvent.press(getByLabelText("取消追剧"));
     await waitFor(() => expect(queryByText("历史剧")).toBeNull());
   });

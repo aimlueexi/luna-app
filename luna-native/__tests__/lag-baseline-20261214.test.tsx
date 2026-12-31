@@ -215,9 +215,12 @@ describe("卡顿批：健康降权/封顶abort/部分状态", () => {
     const u = await render(<App />);
     await fireEvent.press(u.getByLabelText("搜索"));
     await fireEvent.changeText(u.getByLabelText("搜索片名、演员或热播剧..."), "封顶片");
-    await waitFor(() => u.getByText(/部分源未查完/), { timeout: 5000 });
+    // 落定以封顶 abort 为据（零计数文案不再作同步点）
+    await waitFor(() => expect(aborted.some((x) => x.includes("wd="))).toBe(true), { timeout: 5000 });
     u.getByText("封顶片");
-    u.getByText("继续查找");
+    expect(u.queryByText(/\d+ 个结果|\d+ 个源/)).toBeNull();
+    expect(u.queryByText(/部分源未查完/)).toBeNull();
+    expect(u.queryByText("继续查找")).toBeNull();
     expect(u.queryByText("视频源暂时不可用")).toBeNull();
     expect(aborted.some((x) => x.includes("wd="))).toBe(true);
   });

@@ -32,7 +32,16 @@ export function SourcesSheetBody({
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
   const pool = videoSources.filter((s) => s.enabled && !((adultFilter || hideAdultSource) && s.isAdult));
-  const ordered = [...pool].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
+  // 同源重复行合并（第二批）：同 API 归一键只留一行，优先默认源/当前源
+  const byApi = new Map<string, VideoSource>();
+  pool.forEach((src) => {
+    const key = normalizeUrlKey(src.api) || src.id;
+    const prev = byApi.get(key);
+    const isCurrent = !!cur && normalizeUrlKey(src.api) === normalizeUrlKey(cur.cmsSourceApi || "");
+    const prevCurrent = !!prev && !!cur && normalizeUrlKey(prev.api) === normalizeUrlKey(cur.cmsSourceApi || "");
+    if (!prev || (src.isDefault && !prev.isDefault) || (isCurrent && !prevCurrent)) byApi.set(key, src);
+  });
+  const ordered = [...byApi.values()].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
   const msColor = (ms: number) => (ms < 800 ? C.green : ms < 2000 ? C.amber : C.red);
   return (
     <View>
@@ -44,13 +53,19 @@ export function SourcesSheetBody({
       </View>
       {ordered.map((s) => {
         const pr = probes[s.id];
-        const isCurrent = !!cur && normalizeUrlKey(s.api) === normalizeUrlKey(cur.cmsSourceApi || "");
+        const isCurrent = !!cur && (
+          (!!cur.cmsSourceApi && normalizeUrlKey(s.api) === normalizeUrlKey(cur.cmsSourceApi))
+          || (!!cur.cmsSourceName && s.name === cur.cmsSourceName)
+          || (!!cur.sourceId && s.id === cur.sourceId));
         return (
           <Pressable
             key={s.id}
             style={[styles.row, isCurrent ? styles.rowCurrent : null]}
-            onPress={() => onPick(s)}
-            accessibilityLabel={s.name}
+            onPress={() => { if (!isCurrent) onPick(s); }}
+            disabled={isCurrent}
+            accessibilityRole="button"
+            accessibilityState={{ selected: isCurrent, disabled: isCurrent }}
+            accessibilityLabel={isCurrent ? `${s.name} · ${t("currentPlaying")}` : s.name}
           >
             <View style={styles.main}>
               <Text style={styles.name} numberOfLines={1}>
@@ -68,8 +83,9 @@ export function SourcesSheetBody({
                         : t("connectionFailed")}
               </Text>
             </View>
+            {isCurrent ? <Feather name="check" size={16} color={C.purpleBright} /> : null}
             {isCurrent ? (
-              <View style={styles.badge}>
+              <View testID="source-current-badge" style={styles.badge}>
                 <Text style={styles.badgeText}>{t("currentPlaying")}</Text>
               </View>
             ) : null}

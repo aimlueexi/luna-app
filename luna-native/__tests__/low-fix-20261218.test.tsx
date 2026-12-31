@@ -277,7 +277,7 @@ const openSkeletonFailure = async (lang: "zh-CN" | "zh-TW" | "en" = "zh-CN") => 
   expect(utils.getAllByLabelText(I18N[lang].retry)).toHaveLength(1);
   expect(utils.getAllByLabelText(I18N[lang].back)).toHaveLength(1);
   utils.getByTestId("playback-failure-icon");
-  utils.getByTestId("playback-failure-retry-gradient");
+  utils.getByTestId("playback-failure-retry");
   return utils;
 };
 const failReasonLogged = (reason: string) =>

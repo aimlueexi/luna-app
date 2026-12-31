@@ -501,6 +501,8 @@ describe("字幕移回播放界面内：竖屏 overlay（撤销 strip）", () =>
   it("锁屏照显：cue 推进 overlay 在场、bottom 走控件隐 12", async () => {
     const { utils } = await renderPlayer();
     await showCue(1);
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await flush();
     await fireEvent.press(utils.getByLabelText("锁定"));
     await flush();
     await emit("timeUpdate", { currentTime: 12, bufferedPosition: 17 });

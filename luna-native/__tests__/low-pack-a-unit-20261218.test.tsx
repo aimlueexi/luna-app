@@ -30,7 +30,7 @@ describe("L2 planSwitchPool", () => {
 
 describe("L1/L6/L7/L8 PlaybackFailureActions 组件契约（2026-12-23 失败页 A 新口径）", () => {
   const labels = { retry: "重试", switchFastest: "切换最快源", back: "返回", noOtherSource: "没有其他可用源可切换" };
-  it("渐变重试单钮role=button，无切换/返回钮，连点重试只触发一次且禁用", async () => {
+  it("重试+切换双钮role=button，无返回钮，连点重试只触发一次且禁用", async () => {
     const onRetry = jest.fn(); const onSwitch = jest.fn(); const onBack = jest.fn();
     const utils = await render(
       <PlaybackFailureActions labels={labels} switchDisabled={false} onRetry={onRetry} onSwitchFastest={onSwitch} onBack={onBack} />,
@@ -38,10 +38,11 @@ describe("L1/L6/L7/L8 PlaybackFailureActions 组件契约（2026-12-23 失败页
     const retry = utils.getByLabelText("重试");
     expect(utils.getAllByLabelText("重试")).toHaveLength(1);
     expect(retry.props.accessibilityRole).toBe("button");
-    expect(utils.queryByLabelText("切换最快源")).toBeNull();
+    expect(utils.getByLabelText("切换最快源").props.accessibilityRole).toBe("button");
     expect(utils.queryByLabelText("返回")).toBeNull();
     expect(utils.queryByText("没有其他可用源可切换")).toBeNull();
-    expect(utils.getByTestId("playback-failure-retry-gradient")).toBeTruthy();
+    expect(utils.getByTestId("playback-failure-retry")).toBeTruthy();
+    expect(utils.getByTestId("playback-failure-switch")).toBeTruthy();
     await fireEvent.press(retry);
     await fireEvent.press(utils.getByLabelText("重试"));
     expect(onRetry).toHaveBeenCalledTimes(1);
@@ -49,12 +50,12 @@ describe("L1/L6/L7/L8 PlaybackFailureActions 组件契约（2026-12-23 失败页
     expect(onBack).not.toHaveBeenCalled();
     expect(utils.getByLabelText("重试").props.accessibilityState?.disabled).toBe(true);
   });
-  it("池空（switchDisabled）：仍只渲染重试单钮且可点，无切换钮/无其他源提示", async () => {
+  it("池空（switchDisabled）：重试可点、切换钮禁用不可点、无其他源提示", async () => {
     const onRetry = jest.fn();
     const utils = await render(
       <PlaybackFailureActions labels={labels} switchDisabled onRetry={onRetry} onSwitchFastest={jest.fn()} onBack={jest.fn()} />,
     );
-    expect(utils.queryByLabelText("切换最快源")).toBeNull();
+    expect(utils.getByLabelText("切换最快源").props.accessibilityState?.disabled).toBe(true);
     expect(utils.queryByText("没有其他可用源可切换")).toBeNull();
     expect(utils.getAllByLabelText("重试")).toHaveLength(1);
     expect(utils.getByLabelText("重试").props.accessibilityState?.disabled).toBeFalsy();

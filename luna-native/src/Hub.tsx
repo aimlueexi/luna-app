@@ -1,12 +1,11 @@
-// 追剧页：概览卡 + 三 tab（追剧双列卡 / 继续看 / 历史），取消追剧只支持卡片爱心单个取消。
+// 追剧页：概览卡 + 三 tab（追剧横行列表 / 继续看 / 历史）。
 // 追剧候选池 = 观看历史 + 导入影片 + CMS 最新 + 源站搜索 + 分类 + 豆瓣（按 id 去重）；
 // 追剧排序：有更新置顶，其余按最近观看倒序；历史按 watchedAt 相对日期分组。
 
-import { useMemo, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useMemo, useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
-import { GradientFill } from "./GradientFill";
-import { displayTimeLeft, hasWatchlistUpdate, restoreAt, watchlistUpdateEpisode, type VideoItem } from "./data";
+import { continueWatchingItems, displayTimeLeft, restoreAt, sortWatchlistForDisplay, watchlistSubtitle, type VideoItem } from "./data";
 import { PosterImage } from "./PosterCard";
 import type { AppCtx } from "./ctx";
 import type { ThemeTokens } from "./theme";
@@ -43,7 +42,11 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
   const setHubTab = (t: HubTab) => { setHubTabState(t); onTabChange?.(t); };
   const [confirmClear, setConfirmClear] = useState(false);
 
-  const unfinishedWatching = watchHistory.filter((i) => (i.progress || 0) < 100);
+  const unfinishedWatching = continueWatchingItems(watchHistory, Date.now());
+  useEffect(() => {
+    if (hubTab === "watchlist") ctx.onCheckWatchlist?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hubTab]);
   // 追剧清单：候选池命中的条目 + 查不到条目的 ID 占位卡（未知影片，点爱心可删除），
   // 保证清单与角标口径一致、不隐形占位
   const poolById = new Map(pool.map((item) => [item.id, item]));
@@ -52,16 +55,19 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
       poolById.get(id) ||
       ({ id, title: t("unknownTitle"), poster: "", category: "", rating: "", year: "", currentUpdate: t("noInfoYet"), description: "", episodes: 1, currentEpisode: 1, videoUrl: "" } as VideoItem),
   );
-  const updEpOf = (item: VideoItem) => watchlistUpdateEpisode(item.id, freshPool);
-  const sortedWatchlistItems = [...watchlistItems].sort((a, b) => {
-    const upd = (it: VideoItem) => {
-      const hist = watchHistory.find((i) => i.id === it.id);
-      if (!hist) return 0;
-      return hasWatchlistUpdate(it.id, watchHistory, freshPool) ? 1 : 0;
-    };
-    const watched = (it: VideoItem) => watchHistory.find((i) => i.id === it.id)?.watchedAt || 0;
-    return upd(b) - upd(a) || watched(b) - watched(a);
-  });
+  void freshPool;
+  const entryOf = (id: string) => ctx.watchlistEntries?.find((e) => e.id === id);
+  const stateOf = (id: string) => ctx.watchlistStates?.[id];
+  const hasUpdateOf = (id: string) => stateOf(id)?.hasUpdate ?? !!entryOf(id)?.lastHasUpdate;
+  const currentEpsOf = (item: VideoItem) =>
+    stateOf(item.id)?.currentEpisodes || entryOf(item.id)?.lastKnownEpisodes || item.episodes || 0;
+  const sortedWatchlistItems = sortWatchlistForDisplay(
+    watchlistItems.map((item) => ({
+      item,
+      hasUpdate: hasUpdateOf(item.id),
+      watchedAt: watchHistory.find((i) => i.id === item.id)?.watchedAt,
+    })),
+  ).map((x) => x.item);
 
   // 历史按 watchedAt 分组（相对日期标签）
   const relDayLabel = (ts: number) => {
@@ -138,7 +144,6 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
             playItemWithDetail(item, opts.resumeEp || 1);
           }}
         >
-          <GradientFill />
           <Feather name="play" size={14} color={C.onPurple} />
           <Text style={styles.resumeBtnText}>{opts.playLabel || t("resumeBtn")}</Text>
         </Pressable>
@@ -152,7 +157,7 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
       <Text style={styles.emptyTitle}>{title}</Text>
       <Text style={styles.emptyDesc}>{desc}</Text>
       {showGoHome ? (
-        <Pressable style={styles.primaryBtn} onPress={() => { logFeedback("操作 追剧 空态 去首页回首页点击"); goHome(); }}><GradientFill />
+        <Pressable style={styles.primaryBtn} onPress={() => { logFeedback("操作 追剧 空态 去首页回首页点击"); goHome(); }}>
           <Text style={styles.primaryBtnText}>{t("goHome")}</Text>
         </Pressable>
       ) : null}
@@ -195,86 +200,96 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
       </View>
       <View style={styles.sectionHead}>
         <Text style={styles.sectionTitle}>{hubTab === "watchlist" ? t("secWatchlist") : hubTab === "history" ? t("secHistory") : t("secContinue")}</Text>
-        <Text style={styles.sectionCount}>{hydrated ? tf("secCount", { v0: sectionCount }) : "…"}</Text>
+        {hubTab === "watchlist" && ctx.watchlistChecking ? (
+          <ActivityIndicator testID="watchlist-check-spinner" size="small" color={C.purple} />
+        ) : (
+          <Text style={styles.sectionCount}>{hydrated ? tf("secCount", { v0: sectionCount }) : "…"}</Text>
+        )}
       </View>
 
       <ScrollView style={styles.flex} contentContainerStyle={styles.listContent} scrollEventThrottle={16} onScroll={(e) => logFeedbackThrottled("hub", `操作 追剧 滚动: ${hubTab} y=${Math.round(e.nativeEvent.contentOffset.y)}`)}>
         {!hydrated && sectionCount === 0 ? (
           <View style={styles.empty}>
-            <Text style={styles.emptyDesc}>{t("loadingText")}</Text>
+            <ActivityIndicator size="small" color={C.purple} />
           </View>
         ) : hubTab === "watchlist" ? (
           sortedWatchlistItems.length === 0 ? (
             emptyView("bookmark", t("watchlistEmpty"), t("watchlistEmptyHint"), true)
           ) : (
             <>
-              <View style={styles.grid}>
+              <View>
                 {sortedWatchlistItems.map((item) => {
                   const hist = watchHistory.find((i) => i.id === item.id);
-                  const updEp = updEpOf(item);
-                  const hasUpdate = hasWatchlistUpdate(item.id, watchHistory, freshPool);
+                  const hasUpdate = hasUpdateOf(item.id);
+                  const seenEp = hist && ((hist.progress || 0) > 0 || (hist.lastPositionSeconds || 0) > 0 || (hist.currentEpisode || 1) > 1) ? hist.currentEpisode || 0 : 0;
+                  const currentEps = currentEpsOf(item);
+                  const subtitle = watchlistSubtitle({
+                    currentEpisodes: currentEps,
+                    totalEpisodes: item.totalEpisodes,
+                    finished: !!item.finished,
+                    historyEpisode: seenEp,
+                    lang,
+                  }) || [item.year, item.category, ...((item.genre || []) as string[])].filter(Boolean).join(" · ") || item.currentUpdate || "";
                   const playable = !!((item as any).cmsSourceApi || item.videoUrl);
-                  const openDetail = () => { logFeedback(`操作 追剧 卡点按打开详情: ${item.title}`); return playable ? openCmsDetail(item) : showToast(t("unknownTitle")); };
+                  const openDetail = () => { logFeedback(`操作 追剧 行点按打开详情: ${item.title}`); return playable ? openCmsDetail(item) : showToast(t("unknownTitle")); };
+                  const caughtUp = currentEps > 1 && seenEp >= currentEps && !hasUpdate;
+                  const playEp = seenEp > 0 ? Math.min(seenEp + (hasUpdate ? 1 : 0), Math.max(1, currentEps || seenEp)) : 1;
+                  const playLabel = caughtUp ? t("caughtUp")
+                    : currentEps <= 1 ? (seenEp > 0 ? t("resumeBtn") : t("playNow"))
+                    : seenEp > 0 ? tf("resumeEpShort", { v0: playEp })
+                    : tf("startEpBtn", { v0: 1 });
                   return (
-                    <View key={item.id} style={styles.card}>
-                      <Pressable style={styles.cardPoster} accessibilityLabel={item.title} onPress={openDetail}>
+                    <Pressable key={item.id} testID={`watchlist-row-${item.id}`} style={styles.row} accessibilityRole="button" accessibilityLabel={item.title} onPress={openDetail}>
+                      <View style={styles.thumb}>
                         <PosterImage
                           uri={item.poster}
                           sourceApi={item.cmsSourceApi}
-                          style={styles.cardImg}
-                          fallback={
-                            <View style={[styles.cardImg, styles.cardFallback]}>
-                              <Text style={styles.thumbFallback}>{(item.title || "?").slice(0, 1)}</Text>
-                            </View>
-                          }
+                          style={styles.thumbImg}
+                          fallback={<View style={[styles.thumbImg, styles.thumbFallbackWrap]}><Text style={styles.thumbFallback}>{(item.title || "?").slice(0, 1)}</Text></View>}
                         />
-                        <View style={styles.cardBadge}>
-                          <Text style={styles.cardBadgeText}>{hasUpdate ? t("badgeHasUpdate") : t("badgeFollowing")}</Text>
-                        </View>
-                        <Pressable
-                          style={styles.cardHeart}
-                          hitSlop={8}
-                          accessibilityLabel={t("unfollow")}
-                          onPress={(e) => {
-                            e.stopPropagation();
-                            logFeedback(`操作 追剧 取消追剧移除: ${item.title}`);
-                            const idx = myWatchlist.indexOf(item.id);
-                            setMyWatchlist((prev) => prev.filter((id) => id !== item.id));
-                            showToast(tf("unfollowedToast", { v0: 1 }), "info", { label: t("undoAction"), onPress: () => { logFeedback(`操作 追剧 撤销取消追剧 undo: ${item.title}`); setMyWatchlist((prev) => restoreAt(prev, item.id, idx, (x) => x)); } });
-                          }}
-                        >
-                          <Feather name="heart" size={16} color={C.red} fill={C.red} />
-                        </Pressable>
-                        <Text style={styles.cardTitle} numberOfLines={1}>
-                          {item.title}
-                        </Text>
-                      </Pressable>
-                      <View style={styles.cardBody}>
-                        <Text style={[styles.cardSub, hasUpdate ? styles.rowSubHl : null]} numberOfLines={1}>
-                          {hasUpdate ? tf("hasUpdateTo", { v0: updEp }) : item.currentUpdate || item.category || ""}
-                        </Text>
-                        {hist && (hist.progress || 0) > 0 ? (
-                          <View style={styles.progressTrack}>
-                            <View style={[styles.progressFill, { width: `${Math.min(100, hist.progress)}%` }]} />
-                          </View>
+                        {hasUpdate ? (
+                          <View style={styles.updateBadge}><Text style={styles.updateBadgeText}>{t("badgeHasUpdate")}</Text></View>
                         ) : null}
-                        <View style={styles.cardBtns}>
-                          <Pressable
-                            style={[styles.cardPlay, !playable ? styles.btnDisabled : null]}
-                            disabled={!playable}
-                            accessibilityLabel={t("resumeBtn")}
-                            onPress={() => { logFeedback(`操作 追剧 卡续播继续播: ${item.title} 第${hist?.currentEpisode || 1}集`); playItemWithDetail(item, hist?.currentEpisode || 1); }}
-                          >
-                            <GradientFill />
-                            <Feather name="play" size={14} color={C.onPurple} />
-                            <Text style={styles.resumeBtnText}>{t("resumeBtn")}</Text>
-                          </Pressable>
-                          <Pressable style={styles.cardDetail} accessibilityLabel={t("details")} onPress={openDetail}>
-                            <Text style={styles.cardDetailText}>{t("details")}</Text>
-                          </Pressable>
-                        </View>
                       </View>
-                    </View>
+                      <View style={styles.rowMain}>
+                        <Text style={styles.rowTitle} numberOfLines={1}>{item.title}</Text>
+                        <Text style={[styles.rowSub, hasUpdate ? styles.rowSubHl : null]} numberOfLines={1}>{subtitle}</Text>
+                        {hist && (hist.progress || 0) > 0 ? (
+                          <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${Math.min(100, hist.progress)}%` }]} /></View>
+                        ) : null}
+                        <Pressable
+                          style={[styles.rowPlay, !playable || caughtUp ? styles.btnDisabled : null]}
+                          disabled={!playable || caughtUp}
+                          accessibilityRole="button"
+                          accessibilityLabel={playLabel}
+                          onPress={(e) => { e.stopPropagation(); logFeedback(`操作 追剧 行续播: ${item.title} 第${playEp}集`); playItemWithDetail(item, playEp); }}
+                        >
+                          <Feather name="play" size={13} color={C.onPurple} />
+                          <Text style={styles.resumeBtnText} numberOfLines={1} maxFontSizeMultiplier={1.3}>{playLabel}</Text>
+                        </Pressable>
+                      </View>
+                      <Pressable
+                        style={styles.iconBtn}
+                        hitSlop={4}
+                        accessibilityRole="button"
+                        accessibilityLabel={t("unfollow")}
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          logFeedback(`操作 追剧 取消追剧移除: ${item.title}`);
+                          const idx = myWatchlist.indexOf(item.id);
+                          const removedEntry = entryOf(item.id);
+                          setMyWatchlist((prev) => prev.filter((id) => id !== item.id));
+                          ctx.setWatchlistEntries?.((prev) => prev.filter((x) => x.id !== item.id));
+                          showToast(tf("unfollowedToast", { v0: 1 }), "info", { label: t("undoAction"), onPress: () => {
+                            logFeedback(`操作 追剧 撤销取消追剧 undo: ${item.title}`);
+                            setMyWatchlist((prev) => restoreAt(prev, item.id, idx, (x) => x));
+                            if (removedEntry) ctx.setWatchlistEntries?.((prev) => prev.some((x) => x.id === item.id) ? prev : [...prev, removedEntry]);
+                          } });
+                        }}
+                      >
+                        <Feather name="x" size={17} color={C.text2} />
+                      </Pressable>
+                    </Pressable>
                   );
                 })}
               </View>
@@ -352,12 +367,7 @@ const makeStyles = (C: ThemeTokens) =>
   StyleSheet.create({
   flex: { flex: 1 },
   head: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingTop: 8, paddingBottom: 4 },
-  headRight: { flexDirection: "row", alignItems: "center", gap: 4 },
-  bellBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  bellText: { fontSize: 17 },
   pageTitle: { color: C.text, fontSize: 20, fontWeight: "700" },
-  editBtn: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8 },
-  editBtnText: { color: C.purpleBright, fontSize: 14 },
   tabs: { flexDirection: "row", paddingHorizontal: 16, gap: 8, marginTop: 6 },
   tab: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 10, minHeight: 44, justifyContent: "center", flexShrink: 1 },
   tabActive: { backgroundColor: C.selected },
@@ -379,17 +389,6 @@ const makeStyles = (C: ThemeTokens) =>
   progressTrack: { height: 3, borderRadius: 2, backgroundColor: C.surface2, marginTop: 8 },
   progressFill: { height: 3, borderRadius: 2, backgroundColor: C.purple },
   iconBtn: { width: 40, height: 44, alignItems: "center", justifyContent: "center" },
-  iconBtnText: { fontSize: 15 },
-  playBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: C.purple, alignItems: "center", justifyContent: "center" },
-  playBtnText: { color: C.onPurple, fontSize: 15 },
-  check: { width: 24, height: 24, borderRadius: 14, borderWidth: 2, borderColor: C.muted, alignItems: "center", justifyContent: "center" },
-  checkOn: { backgroundColor: C.purple, borderColor: C.purple },
-  checkText: { color: C.onPurple, fontSize: 13, fontWeight: "700" },
-  editBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 4 },
-  selectAllBtn: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8 },
-  selectAllText: { color: C.purpleBright, fontSize: 14 },
-  unfollowBtn: { backgroundColor: C.red, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, minHeight: 44, justifyContent: "center" },
-  unfollowText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
   btnDisabled: { opacity: 0.4 },
   groupLabel: { color: C.muted, fontSize: 13, marginTop: 10, marginBottom: 8 },
   groupHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
@@ -398,29 +397,12 @@ const makeStyles = (C: ThemeTokens) =>
   overview: { marginHorizontal: 16, marginTop: 8, backgroundColor: C.surface, borderWidth: 1, borderColor: C.border, borderRadius: 18, padding: 16 },
   overviewTitle: { color: C.text, fontSize: 17, fontWeight: "700" },
   overviewDesc: { color: C.muted, fontSize: 13, lineHeight: 19, marginTop: 6, marginBottom: 12 },
-  pills: { flexDirection: "row", gap: 10 },
-  pill: { flexDirection: "row", alignItems: "center", gap: 6, borderWidth: 1, borderColor: C.border, borderRadius: 999, paddingHorizontal: 14, minHeight: 44, justifyContent: "center" },
-  pillOn: { borderColor: C.purple, backgroundColor: C.selected },
-  pillCount: { color: C.text, fontSize: 15, fontWeight: "700" },
-  pillLabel: { color: C.text2, fontSize: 13 },
-  grid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
-  card: { width: "48%", backgroundColor: C.surface, borderRadius: 16, overflow: "hidden", marginBottom: 12 },
-  cardPoster: { height: 190 },
-  cardImg: { width: "100%", height: "100%" },
-  cardFallback: { backgroundColor: C.surface2, alignItems: "center", justifyContent: "center" },
-  cardBadge: { position: "absolute", top: 10, left: 10, backgroundColor: "rgba(11,15,42,0.72)", borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
-  cardBadgeText: { color: C.textOnMedia, fontSize: 11 },
-  cardHeart: { position: "absolute", top: 8, right: 8, width: 36, height: 36, borderRadius: 18, backgroundColor: "rgba(0,0,0,0.72)", borderWidth: 1, borderColor: "rgba(255,255,255,0.65)", alignItems: "center", justifyContent: "center" },
-  cardTitle: { position: "absolute", left: 12, right: 12, bottom: 10, color: C.textOnMedia, fontSize: 15, fontWeight: "700", textShadowColor: "rgba(0,0,0,0.6)", textShadowRadius: 6 },
-  cardBody: { padding: 12 },
-  cardSub: { color: C.muted, fontSize: 13, marginBottom: 10 },
-  cardBtns: { flexDirection: "row", gap: 8, marginTop: 10 },
-  cardPlay: { flex: 1.2, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, backgroundColor: C.purple, borderRadius: 14, overflow: "hidden", minHeight: 44 },
-  cardDetail: { flex: 1, borderWidth: 1, borderColor: C.border, borderRadius: 14, alignItems: "center", justifyContent: "center", minHeight: 44 },
-  cardDetailText: { color: C.text2, fontSize: 14 },
+  rowPlay: { flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 12, minHeight: 44, justifyContent: "center", alignSelf: "flex-start", marginTop: 8, maxWidth: "100%" },
+  updateBadge: { position: "absolute", top: 4, left: 4, backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 6, paddingVertical: 2 },
+  updateBadgeText: { color: C.onPurple, fontSize: 10, fontWeight: "700" },
   resumeBtn: { flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 14, minHeight: 44, justifyContent: "center" },
   resumeBtnText: { color: C.onPurple, fontSize: 13, fontWeight: "700" },
-  doneBadge: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(11,15,42,0.78)", alignItems: "center", paddingVertical: 2 },
+  doneBadge: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: C.mediaShade, alignItems: "center", paddingVertical: 2 },
   doneBadgeText: { color: C.textOnMedia, fontSize: 11 },
   empty: { alignItems: "center", marginTop: 64, paddingHorizontal: 32 },
   emptyIconCircle: { width: 76, height: 76, borderRadius: 38, backgroundColor: C.surface2, alignItems: "center", justifyContent: "center", marginBottom: 14 },
@@ -429,7 +411,4 @@ const makeStyles = (C: ThemeTokens) =>
   emptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
   primaryBtn: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 20, paddingVertical: 12, marginTop: 16, minHeight: 44, justifyContent: "center", alignItems: "center" },
   primaryBtnText: { color: C.onPurple, fontSize: 14, fontWeight: "600" },
-  ghostBtn: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12, marginTop: 10, minHeight: 44, justifyContent: "center", alignItems: "center" },
-  ghostBtnText: { color: C.text2, fontSize: 14, fontWeight: "600" },
-  confirmText: { color: C.text2, fontSize: 14, lineHeight: 20 },
 });

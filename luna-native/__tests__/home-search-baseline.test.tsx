@@ -241,7 +241,10 @@ describe("搜索页历史（YouTube 式）", () => {
     u.getByText("你可能喜欢");
     await fireEvent.press(u.getByLabelText("历史关键词甲"));
     await waitFor(() => expect(u.getByPlaceholderText("搜索片名、演员或热播剧...").props.value).toBe("历史关键词甲"));
-    await waitFor(() => expect(u.getAllByText(/个结果/).length).toBeGreaterThan(0), { timeout: 4000 });
+    // 第二批零文案：区头无「N 个结果」，以结果卡上屏+左关键词区头判定直搜出结果
+    await waitFor(() => u.getByLabelText("历史关键词甲 · 2024 · 电影"), { timeout: 4000 });
+    expect(u.getAllByText("“历史关键词甲”")).toHaveLength(1);
+    expect(u.queryAllByText(/个结果/)).toHaveLength(0);
   });
 
   it("↖ 填充箭头只填入搜索框不搜索（无结果区出现）", async () => {

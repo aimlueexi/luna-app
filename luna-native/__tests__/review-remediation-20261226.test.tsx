@@ -354,7 +354,7 @@ describe("M1 探活门控选源按 streamMs 且排除停用/已试源", () => {
     expect((fastestOtherSource as any)(probes, sources, sources[0].api, allTried)).toBeNull();
   });
 
-  it("M1e Player门控面：停用慢流源不压启用快流源，8秒照常切且Toast报快源", async () => {
+  it("M1e Player门控面：停用慢流源不压启用快流源，8秒照常切且无 toast", async () => {
     useFake();
     __setFirstFrameSwitchMsForTest(8000);
     const sources = [
@@ -371,7 +371,8 @@ describe("M1 探活门控选源按 streamMs 且排除停用/已试源", () => {
     expect(onAutoSwitch).not.toHaveBeenCalled();
     await advance(1); // 8 秒决策：候选应为启用快流源C，不延期
     expect(onAutoSwitch).toHaveBeenCalledTimes(1);
-    expect(showToast.mock.calls.map((c: any[]) => String(c[0])).join("|")).toContain("源C");
+    // 第二批换源无 toast：不得以自动切换文案报源名（源名由 App 层直接更新）
+    expect(showToast.mock.calls.map((c: any[]) => String(c[0])).join("|")).not.toMatch(/已自动切换|源C/);
   });
 });
 

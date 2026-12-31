@@ -8,7 +8,7 @@
 // - 每标签 Pressable testID={`bottom-tab-${id}`}（id: home/category/watchlist/profile），
 //   accessibilityLabel 沿用 首页/分类/追剧/我的，accessibilityState={{ selected: boolean }}
 // - 图标 Ionicons testID={`bottom-tab-icon-${id}`}，name 选中 home/compass/heart/person、
-//   未选中 home-outline/compass-outline/heart-outline/person-outline，size=24
+//   未选中 home-outline/compass-outline/bookmark-outline/person-outline，size=24
 // - 无按压效果：标签 Pressable 无 android_ripple、style 无 transform 缩放
 // 注：__tests__/icons.test.ts 现有「不混 Ionicons」守卫与本基线冲突，
 // Developer 实现时须同步该守卫（底栏例外），QA 不擅自改旧用例。
@@ -44,7 +44,7 @@ const mockFetch = makeFetchMock(async (u) => {
 const TABS = [
   { id: "home", label: "首页", filled: "home", outline: "home-outline" },
   { id: "category", label: "分类", filled: "compass", outline: "compass-outline" },
-  { id: "watchlist", label: "追剧", filled: "heart", outline: "heart-outline" },
+  { id: "watchlist", label: "追剧", filled: "bookmark", outline: "bookmark-outline" },
   { id: "profile", label: "我的", filled: "person", outline: "person-outline" },
 ] as const;
 

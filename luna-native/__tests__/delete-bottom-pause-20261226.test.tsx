@@ -346,10 +346,14 @@ describe("删底栏暂停：中心三钮与缓冲期暂停（修前红）", () =
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
     expect(utils.queryAllByLabelText("播放")).toHaveLength(0);
     expectBottomNoPausePlay(utils);
-    // 受保护底栏控件不误删
-    for (const label of ["上一集", "下一集", "字幕", "画质", "倍速", "选集", "资源", "全屏", "播放进度"]) {
+    // 第二批底栏五项平铺：选集/资源/倍速/字幕/全屏；假控件全删
+    for (const label of ["选集", "资源", "倍速", "字幕", "全屏", "播放进度"]) {
       bottom(utils).getByLabelText(label);
     }
+    for (const label of ["上一集", "下一集", "画质", "音量", "锁定", "投屏", "画中画"]) {
+      expect(utils.queryByLabelText(label)).toBeNull();
+    }
+    utils.getByLabelText("更多"); // 投屏/比例/锁屏/PiP 入口在更多抽屉
     expect(spinners(utils)).toHaveLength(0);
   });
 
@@ -378,12 +382,12 @@ describe("删底栏暂停：中心三钮与缓冲期暂停（修前红）", () =
     await emit("statusChange", { status: "loading" }); // 中途缓冲
     await emit("playingChange", { isPlaying: false }); // 停顿：isPlaying=false
     await flushMicrotasks();
-    // 意图仍是播放：标签/图标暂停、±10 隐藏、转圈在且不挡点击
+    // 意图仍是播放：标签/图标暂停、±10 常显（第二批）、转圈独立
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
     expect(utils.queryAllByLabelText("播放")).toHaveLength(0);
     expect(buttonIcon(utils, "暂停")).toBe("pause");
-    expect(utils.queryByLabelText("后退10秒")).toBeNull();
-    expect(utils.queryByLabelText("前进10秒")).toBeNull();
+    utils.getByLabelText("后退10秒");
+    utils.getByLabelText("前进10秒");
     // 新口径：可见缓冲文字删除，只转圈+B6隐藏播报「正在缓冲」
     expect(utils.queryByText("正在缓冲…")).toBeNull();
     const announce = utils.queryAllByText("正在缓冲");
@@ -421,8 +425,8 @@ describe("删底栏暂停：中心三钮与缓冲期暂停（修前红）", () =
     // 无任何事件：hasFrame=false、buffering=false，仍属 rawLoading
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
     expect(buttonIcon(utils, "暂停")).toBe("pause");
-    expect(utils.queryByLabelText("后退10秒")).toBeNull();
-    expect(utils.queryByLabelText("前进10秒")).toBeNull();
+    utils.getByLabelText("后退10秒"); // ±10 首帧前常显（第二批）
+    utils.getByLabelText("前进10秒");
     expect(spinners(utils).length).toBeGreaterThanOrEqual(1);
     expectBottomNoPausePlay(utils);
     await fireEvent.press(utils.getByLabelText("暂停"));
@@ -441,7 +445,7 @@ describe("删底栏暂停：中心三钮与缓冲期暂停（修前红）", () =
     await tap(utils); // 单击隐藏控制层
     expect(utils.queryByTestId("player-bottom-bar")).toBeNull(); // 控制层确已隐藏
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1); // 中心仍在
-    expect(utils.queryByLabelText("前进10秒")).toBeNull();
+    utils.getByLabelText("前进10秒"); // 缓冲期中心三钮常显
     expect(spinners(utils).length).toBeGreaterThanOrEqual(1);
     await fireEvent.press(utils.getByLabelText("暂停"));
     expect(mockPlayer.pause).toHaveBeenCalledTimes(1);
@@ -468,6 +472,8 @@ describe("删底栏暂停：中心三钮与缓冲期暂停（修前红）", () =
     await emit("statusChange", { status: "readyToPlay" });
     await emit("statusChange", { status: "loading" });
     await emit("playingChange", { isPlaying: false });
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await flushMicrotasks();
     await fireEvent.press(utils.getByLabelText("锁定"));
     await flushMicrotasks();
     expect(utils.queryAllByLabelText("暂停")).toHaveLength(0);
@@ -561,11 +567,11 @@ describe("删底栏暂停：中心三钮与缓冲期暂停（修前红）", () =
     await fireEvent.press(utils.getByLabelText("暂停")); // 首帧前用户暂停
     expect(utils.getAllByLabelText("播放")).toHaveLength(1);
     await rerenderWith({ ep: 2 });
-    // 新 attempt：意图恢复播放（暂停标签）、转圈在、±10 隐藏
+    // 新 attempt：意图恢复播放（暂停标签）、转圈在、±10 常显
     expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
     expect(utils.queryAllByLabelText("播放")).toHaveLength(0);
     expect(spinners(utils).length).toBeGreaterThanOrEqual(1);
-    expect(utils.queryByLabelText("前进10秒")).toBeNull();
+    utils.getByLabelText("前进10秒");
     await advance(FIRST_MS - 1);
     expect(onAutoSwitch).not.toHaveBeenCalled();
     await advance(1);
@@ -625,7 +631,7 @@ describe("删底栏暂停：中心三钮与缓冲期暂停（修前红）", () =
     utils.getByText("切换资源");
   });
 
-  it("P16 全屏（横屏）暂停/播放标签≤1且底栏无暂停，适应/填充保留", async () => {
+  it("P16 全屏（横屏）暂停/播放标签≤1且底栏无暂停，适应/填充在更多抽屉保留", async () => {
     const { utils } = await renderPlayer();
     await emit("statusChange", { status: "readyToPlay" });
     await flushMicrotasks();
@@ -636,7 +642,14 @@ describe("删底栏暂停：中心三钮与缓冲期暂停（修前红）", () =
       expect(utils.getAllByLabelText("暂停")).toHaveLength(1);
       expect(utils.queryAllByLabelText("播放")).toHaveLength(0);
       expectBottomNoPausePlay(utils);
+      expect(utils.queryByLabelText(/适应|填充/)).toBeNull(); // 不常驻底栏/顶栏
+      await fireEvent.press(utils.getByLabelText("更多"));
+      await flushMicrotasks();
+      expect(utils.getByTestId("player-more-drawer")).toBeTruthy();
       expect(utils.queryByLabelText(/适应|填充/)).toBeTruthy();
+      utils.getByLabelText("投屏");
+      utils.getByLabelText("锁定");
+      await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
       utils.getByLabelText("前进10秒");
     } finally {
       const exit = utils.queryByLabelText("退出全屏");
@@ -770,7 +783,7 @@ describe("最新上映骨架占位（修前红）", () => {
     slowGate.release();
   }, 20000);
 
-  it("S2 补齐12条后骨架替换为真实卡：骨架0、真卡12", async () => {
+  it("S2 增量合并补齐12条：暂定3原位保留+winner补尾9，骨架0、真卡12", async () => {
     await seedHome([FAST, SLOW]);
     const slowGate = gate();
     installFetch(
@@ -789,9 +802,11 @@ describe("最新上映骨架占位（修前红）", () => {
     const utils = await render(<App />);
     await waitFor(() => expect(skeletons(utils)).toHaveLength(9), { timeout: 4000 });
     slowGate.release();
-    await waitFor(() => utils.getByText("慢片12"), WAIT);
+    await waitFor(() => utils.getByText("慢片9"), WAIT);
     await waitFor(() => expect(skeletons(utils)).toHaveLength(0), WAIT);
     expect(realCards(utils)).toHaveLength(12);
+    for (const t of ["快片1", "快片3", "慢片1", "慢片9"]) utils.getByText(t);
+    for (const t of ["慢片10", "慢片11", "慢片12"]) expect(utils.queryByText(t)).toBeNull();
     expectNoTopUpHint(utils);
   }, 20000);
 
@@ -893,9 +908,11 @@ describe("最新上映骨架占位（修前红）", () => {
     expectNoTopUpHint(utils);
     released = true;
     fetchGate.release();
-    await waitFor(() => utils.getByText("慢片12"), WAIT);
+    await waitFor(() => utils.getByText("慢片7"), WAIT);
     await waitFor(() => expect(skeletons(utils)).toHaveLength(0), WAIT);
     expect(realCards(utils)).toHaveLength(12);
+    for (const t of ["缓存片1", "缓存片5", "慢片1", "慢片7"]) utils.getByText(t);
+    expect(utils.queryByText("慢片8")).toBeNull(); // 增量合并截12，不整组替换
   }, 20000);
 
   it("S6 迟到缓存不复活骨架：终局后缓存到达骨架仍0", async () => {
@@ -999,6 +1016,14 @@ describe("最新上映骨架占位（修前红）", () => {
 // ================= 整页骨架（水合超时/渐进填充/失败/真空态）=================
 const skelOf = (utils: any, kind: "continue" | "latest" | "douban") =>
   utils.queryAllByTestId(`home-skeleton-${kind}`, { includeHiddenElements: true });
+// 第二批豆瓣骨架为无 testID 纯 View（80×114 同 compact 真卡封面）；
+// 以无子节点+尺寸+圆角识别，真卡 posterWrap 有子节点不误计。
+const doubanSkeletons = (utils: any) =>
+  walkAll(utils).filter((n: any) => {
+    const s = StyleSheet.flatten(n.props?.style) || {};
+    return s.width === 80 && s.height === 114 && s.borderRadius === 14 &&
+      !(n.children || []).some((c: any) => c && typeof c === "object");
+  });
 const doubanSubjects = (prefix: string, n = 6) => ({
   subjects: Array.from({ length: n }, (_, i) => ({
     id: `d${i + 1}`,
@@ -1063,7 +1088,7 @@ describe("整页骨架（修前红）", () => {
     expect(utils.queryByLabelText("热门")).toBeNull();
     expect(skelOf(utils, "continue").length).toBeGreaterThanOrEqual(1);
     expect(skelOf(utils, "latest")).toHaveLength(12);
-    expect(skelOf(utils, "douban")).toHaveLength(6);
+    expect(doubanSkeletons(utils)).toHaveLength(12);
     expect(spinners(utils)).toHaveLength(0);
     expect(utils.queryByText(/补齐中/)).toBeNull();
     // 加载播报至多一处且隐藏（A7 liveRegion），无可见加载提示
@@ -1103,26 +1128,28 @@ describe("整页骨架（修前红）", () => {
       }),
     );
     const utils = await render(<App />);
-    // 继续观看本地 ready 真卡（无常规骨架），最新12骨架，豆瓣6骨架
+    // 继续观看本地 ready 真卡（无常规骨架），最新12骨架，豆瓣12骨架
     await waitFor(() => utils.getByText("继续片"), WAIT);
     expect(skelOf(utils, "continue")).toHaveLength(0);
     expect(skelOf(utils, "latest")).toHaveLength(12);
-    expect(skelOf(utils, "douban")).toHaveLength(6);
+    expect(doubanSkeletons(utils)).toHaveLength(12);
     expect(spinners(utils)).toHaveLength(0);
     // 最新暂定3到：真卡3+尾骨架9，豆瓣骨架不动
     fastGate.release();
     await waitFor(() => utils.getByText("快片3"), WAIT);
     expect(skelOf(utils, "latest")).toHaveLength(9);
-    expect(skelOf(utils, "douban")).toHaveLength(6);
+    expect(doubanSkeletons(utils)).toHaveLength(12);
     utils.getByText("继续片");
-    // 豆瓣到：整批替换6真卡，最新骨架不动
+    // 豆瓣到：整批替换真卡（夹具6条），最新骨架不动
     doubanGate.release();
     await waitFor(() => utils.getByText("豆瓣片6"), WAIT);
-    expect(skelOf(utils, "douban")).toHaveLength(0);
+    expect(doubanSkeletons(utils)).toHaveLength(0);
+    utils.getByTestId("douban-row");
     expect(skelOf(utils, "latest")).toHaveLength(9);
-    // 最新补齐12：骨架清零
+    // 最新增量补齐12（快3+慢9）：骨架清零
     slowGate.release();
-    await waitFor(() => utils.getByText("慢片12"), WAIT);
+    await waitFor(() => utils.getByText("慢片9"), WAIT);
+    expect(utils.queryByText("慢片12")).toBeNull();
     await waitFor(() => expect(skelOf(utils, "latest")).toHaveLength(0), WAIT);
     expectNoTopUpHint(utils);
   }, 20000);
@@ -1141,7 +1168,7 @@ describe("整页骨架（修前红）", () => {
     const utils = await render(<App />);
     await waitFor(() => utils.getByText("继续片"), WAIT);
     expect(skelOf(utils, "latest")).toHaveLength(12);
-    expect(skelOf(utils, "douban")).toHaveLength(6);
+    expect(doubanSkeletons(utils)).toHaveLength(12);
     released = true;
     fetchGate.release();
     // 豆瓣自动重试一轮后二败落失败行；最新全败失败行
@@ -1150,7 +1177,7 @@ describe("整页骨架（修前红）", () => {
       WAIT,
     );
     expect(skelOf(utils, "latest")).toHaveLength(0);
-    expect(skelOf(utils, "douban")).toHaveLength(0);
+    expect(doubanSkeletons(utils)).toHaveLength(0);
     utils.getByText("继续片");
   }, 20000);
 
@@ -1419,7 +1446,7 @@ describe("UI验收阻断1：转圈外圈（修前红）", () => {
     __setBufferSwitchMsForTest(MID_MS);
   });
 
-  it("U1 缓冲转圈size数值>=64、树序在主钮后、pointerEvents none且主钮可点", async () => {
+  it("U1 缓冲转圈独立右上角 small、pointerEvents none且不挡中心主钮", async () => {
     const { utils } = await renderPlayer();
     await emit("statusChange", { status: "readyToPlay" });
     await emit("statusChange", { status: "loading" });
@@ -1427,11 +1454,13 @@ describe("UI验收阻断1：转圈外圈（修前红）", () => {
     await flushMicrotasks();
     const spin = spinners(utils);
     expect(spin).toHaveLength(1);
-    // size 必须数值（"large" 直径仅36，非外圈），约72：>=64 且 <=84
-    expect(typeof spin[0].props.size).toBe("number");
-    expect(spin[0].props.size).toBeGreaterThanOrEqual(64);
-    expect(spin[0].props.size).toBeLessThanOrEqual(84);
-    // 置主钮之上：树序在中心暂停钮之后（现行在钮前被压下）
+    // 第二批独立小转圈：testID 锚定、small、绝对定位右上，不绕暂停钮
+    expect(spin[0].props.testID).toBe("player-buffer-spinner");
+    expect(spin[0].props.size).toBe("small");
+    const spinStyle = StyleSheet.flatten(spin[0].props.style) || {};
+    expect(spinStyle.position).toBe("absolute");
+    expect(typeof spinStyle.top).toBe("number");
+    expect(typeof spinStyle.right).toBe("number");
     const all = walkAll(utils);
     const btnIdx = all.findIndex((n) => n.props?.accessibilityLabel === "暂停");
     const spinIdx = all.findIndex((n) => n === spin[0]);
@@ -1518,44 +1547,37 @@ describe("UI验收阻断2+Medium：骨架同构（修前红）", () => {
     slowGate.release();
   }, 20000);
 
-  it("U3 豆瓣骨架fluid宽+封面2/3比例+两灰条、总高自适应、shimmer", async () => {
+  it("U3 豆瓣横滚骨架12张80×114、行高固定146、无标题灰条（观察项）", async () => {
     await seedHome([FAST], { recommendOn: true });
     const doubanGate = gate();
     installFetch(
       makeFetchMock(async (u) => {
         if (u.includes("search_subjects")) {
           await doubanGate.promise;
-          return jsonRes(doubanSubjects("豆瓣片"));
+          return jsonRes(doubanSubjects("豆瓣片", 12));
         }
         return jsonRes({ list: vods("快片", 12, 100), class: CLASSES, pagecount: 1 });
       }),
     );
     const utils = await render(<App />);
-    await waitFor(() => expect(skelOf(utils, "douban")).toHaveLength(6), WAIT);
-    const skel = skelOf(utils, "douban")[0];
-    const root = uiFlat(skel);
-    // fluid 宽：100%/flex/自适应，不得写死112（现行与最新共用112x168）
-    expect(root.width === undefined || root.width === "100%" || root.flex === 1).toBe(true);
-    // 总高自适应：不得写死168（fluid封面高随宽变+两行灰条）
-    expect(root.height).toBeUndefined();
-    // 封面块 aspectRatio 2/3 且宽 fluid
-    const cover = uiSubtree(skel)
-      .slice(1)
-      .find((n) => {
-        const s = uiFlat(n);
-        return typeof s.aspectRatio === "number" && Math.abs(s.aspectRatio - 2 / 3) < 0.02;
-      });
-    expect(cover).toBeTruthy();
-    const coverStyle = uiFlat(cover);
-    expect(
-      coverStyle.width === undefined || coverStyle.width === "100%" || coverStyle.flex === 1,
-    ).toBe(true);
-    expect(uiBars(skel).length).toBeGreaterThanOrEqual(2);
-    expectShimmerNotFaint(skel);
+    await waitFor(() => expect(doubanSkeletons(utils)).toHaveLength(12), WAIT);
+    for (const skel of doubanSkeletons(utils)) {
+      const root = uiFlat(skel);
+      expect(root.width).toBe(80); // 同 compact 真卡宽
+      expect(root.height).toBe(114); // 同 compact 真卡封面高
+      expect(root.borderRadius).toBe(14);
+      expect(skel.props.onPress).toBeUndefined();
+      expect(skel.props.accessibilityLabel).toBeUndefined();
+    }
+    // 行高固定 146（封面114+标题行），骨架/真卡同高不顶动下方区
+    expect(walkAll(utils).some((n: any) => uiFlat(n).height === 146)).toBe(true);
     doubanGate.release();
+    await waitFor(() => utils.getByText("豆瓣片12"), WAIT);
+    expect(doubanSkeletons(utils)).toHaveLength(0);
+    expect((StyleSheet.flatten(utils.getByTestId("douban-row").props.style) || {}).height).toBe(146);
   }, 20000);
 
-  it("U5 继续骨架内构：高280宽85%+标题/副行/进度/按钮占位+shimmer", async () => {
+  it("U5 继续骨架内构：高134宽85%+标题/副行/进度/按钮占位+shimmer", async () => {
     await seedHome([FAST, SLOW], { recommendOn: true, history: HIST });
     // S6 契约（Lu 定版）：历史键先行放行决定继续区显隐，其余键挂起
     (AsyncStorage as any).getItem = (key: string) =>
@@ -1576,7 +1598,8 @@ describe("UI验收阻断2+Medium：骨架同构（修前红）", () => {
     expect(skelOf(utils, "continue").length).toBeGreaterThanOrEqual(1); // 第二轮UI M2 露边第二卡
     const skel = skelOf(utils, "continue")[0];
     const root = uiFlat(skel);
-    expect(root.height === 280 || root.minHeight === 280).toBe(true);
+    // 真卡高=内衬24+max(封面108,内构110)=134，骨架同高不跳
+    expect(root.height === 134 || root.minHeight === 134).toBe(true);
     expect(root.width).toBe(Math.round(390 * 0.85));
     // 内构占位块：有底色数值高子块>=3，含按钮块(>=36)与至少两行条(6-28)
     const blocks = uiSubtree(skel)

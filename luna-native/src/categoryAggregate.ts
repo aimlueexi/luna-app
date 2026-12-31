@@ -1,7 +1,7 @@
 // 父签聚合纯函数（五问题 P4）：建树/合并去重/虚拟分页游标。
 // 只认 type_pid 事实字段；成人过滤由调用方先行（传入可见分类表），
 // 聚合只含可见子签。环形/自指 pid 以访问集防环、深度上限 3。
-import type { CmsClass } from "./data";
+import { identityTitleKey, normalizeIdentityYear, type CmsClass } from "./data";
 
 export const AGGREGATE_PAGE_SIZE = 20;
 export const AGGREGATE_CHILD_CONCURRENCY = 4;
@@ -30,12 +30,15 @@ export function childrenOf(classes: CmsClass[], parentId: string): CmsClass[] {
 export const isParentClass = (classes: CmsClass[], typeId: string): boolean =>
   childrenOf(classes, typeId).length > 0;
 
-// 合并去重键：同源内 vod_id 优先，缺 id 按片名+年份
+// 合并去重键（第二批身份键优先）：片名归一+年份，同片不同 id
+// 合并（香港剧重复卡）；异年同名不误杀；片名缺失回落 vod_id
 export function aggregateDedupeKey(v: any): string {
-  const id = String(v?.vod_id ?? "").trim();
-  // id+片名：跨子签同 id 同片名才重复（源站 id 段重叠时不同片不误杀）
-  if (id && id !== "0") return `id:${id}|${String(v?.vod_name || "").trim()}`;
-  return `name:${String(v?.vod_name || "").trim()}|${String(v?.vod_year || "").trim()}`;
+  const name = identityTitleKey(v?.vod_name ?? v?.title);
+  const year = normalizeIdentityYear(v?.vod_year ?? v?.year);
+  if (name) return `name:${name}|${year}`;
+  const id = String(v?.vod_id ?? v?.id ?? "").trim();
+  // 空名无 id 不塌成一条：返回空键，takeAggregatePage 不去重
+  return id ? `id:${id}` : "";
 }
 
 export type AggregateCursor = {
@@ -63,8 +66,8 @@ export function takeAggregatePage(state: AggregateState, count: number): any[] {
     while (list.length > 0) {
       const v = list.shift();
       const k = aggregateDedupeKey(v);
-      if (state.shownKeys.has(k)) continue;
-      state.shownKeys.add(k);
+      if (k && state.shownKeys.has(k)) continue;
+      if (k) state.shownKeys.add(k);
       out.push(v);
       return true;
     }

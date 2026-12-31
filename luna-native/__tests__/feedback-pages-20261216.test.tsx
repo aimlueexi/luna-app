@@ -366,10 +366,14 @@ describe("首页操作日志", () => {
     await waitFor(() => ui.getByText("科幻片A"), { timeout: 8000 });
     await waitFor(() => ui.getByText("豆瓣热片一"), { timeout: 8000 });
     await clearLogs();
-    // 最新卡爱心加追剧 → 再点取消（爱心 label 随状态 追剧/取消追剧）
-    await pressFirst(ui, "追剧");
-    await waitFor(() => ui.queryAllByLabelText("取消追剧").length > 0, { timeout: 5000 });
-    await pressFirst(ui, "取消追剧");
+    // 心形全删（第二批）：点卡进详情，详情追剧钮加→再点取消
+    await pressFirst(ui, "科幻片A");
+    await waitFor(() => ui.queryAllByLabelText("关闭").length > 0, { timeout: 5000 });
+    await fireEvent.press(ui.getAllByText("追剧").at(-1)!);
+    await waitFor(() => ui.getByText("已追剧"), { timeout: 5000 });
+    await fireEvent.press(ui.getByText("已追剧"));
+    await waitFor(() => expect(ui.queryByText("已追剧")).toBeNull(), { timeout: 5000 });
+    await closeOverlay(ui);
     // 豆瓣标签 chip（默认标签含「热门」，切到另一标签）
     const tagBtn = ui.queryByText("最新") ?? ui.queryByText("经典");
     if (tagBtn) await fireEvent.press(tagBtn);
@@ -419,8 +423,9 @@ describe("首页操作日志", () => {
     const input = await waitFor(() => ui.getByLabelText(/搜索片名/), { timeout: 5000 });
     await fireEvent.changeText(input, "长征");
     await act(async () => { fireEvent(input, "submitEditing"); });
-    await waitFor(() => ui.getAllByLabelText("长征").length > 0, { timeout: 8000 });
-    await pressFirst(ui, "长征");
+    // 搜索行复合标签，以 search-row 锚定结果点卡
+    await waitFor(() => ui.getByTestId(/^search-row-/), { timeout: 8000 });
+    await fireEvent.press(ui.getAllByTestId(/^search-row-/)[0]);
     await waitFor(() => ui.queryAllByLabelText("关闭").length > 0, { timeout: 5000 });
     await closeOverlay(ui);
     const clearBtn = ui.queryByLabelText("清除搜索");
@@ -455,7 +460,7 @@ describe("首页操作日志", () => {
     // 热搜/推荐 chip（豆瓣标题）
     await waitFor(() => ui.getAllByLabelText("豆瓣热片二").length > 0, { timeout: 5000 });
     await pressFirst(ui, "豆瓣热片二");
-    await waitFor(() => ui.getAllByLabelText("豆瓣热片二").length > 0, { timeout: 8000 });
+    await waitFor(() => ui.getByTestId(/^search-row-/), { timeout: 8000 });
     expectLogs([
       { label: "搜索历史填充", all: [/搜索/, /填充|填入/, /历史词甲/] },
       { label: "搜索历史单条删除", all: [/搜索/, /删除/, /历史词乙/] },
@@ -509,9 +514,14 @@ describe("分类页操作日志", () => {
     await enterCategory(ui);
     await press(ui, "电影");
     await waitFor(() => ui.getByText("电影甲"), { timeout: 8000 });
-    await pressFirst(ui, "追剧");
-    await waitFor(() => ui.queryAllByLabelText("取消追剧").length > 0, { timeout: 5000 });
-    await pressFirst(ui, "取消追剧");
+    // 心形全删：点卡进详情追剧增删，再关详情
+    await pressFirst(ui, "电影甲");
+    await waitFor(() => ui.queryAllByLabelText("关闭").length > 0, { timeout: 5000 });
+    await fireEvent.press(ui.getAllByText("追剧").at(-1)!);
+    await waitFor(() => ui.getByText("已追剧"), { timeout: 5000 });
+    await fireEvent.press(ui.getByText("已追剧"));
+    await waitFor(() => expect(ui.queryByText("已追剧")).toBeNull(), { timeout: 5000 });
+    await closeOverlay(ui);
     await pressFirst(ui, "电影甲");
     await waitFor(() => ui.queryAllByLabelText("关闭").length > 0, { timeout: 5000 });
     await closeOverlay(ui);
@@ -617,7 +627,9 @@ describe("追剧页操作日志", () => {
 
   it("三 tab 切换 + 追剧卡续播/详情/取消追剧 + 撤销", async () => {
     await seedApp({
-      history: [histItem("h1", "历史剧"), histItem("h2", "另一部剧")],
+      // 已看第1集、源站共2集：查集后未追平，续播钮恒「继续播第 1 集」
+      // （已看2集会被新查集判已追平禁用，续播日志无从触发）
+      history: [histItem("h1", "历史剧", { currentEpisode: 1 }), histItem("h2", "另一部剧")],
       watchlist: ["h1"],
     });
     const ui = await renderApp();
@@ -629,12 +641,13 @@ describe("追剧页操作日志", () => {
     await press(ui, "历史");
     await waitFor(() => ui.getByText("观看历史"), { timeout: 5000 });
     await fireEvent.press(ui.getByTestId("hub-tab-watchlist"));
-    await waitFor(() => ui.getByLabelText("续播"), { timeout: 5000 });
-    await press(ui, "续播");
+    await waitFor(() => ui.getByLabelText("继续播第 1 集"), { timeout: 5000 });
+    await press(ui, "继续播第 1 集");
     await waitFor(() => ui.queryAllByLabelText("返回").length > 0, { timeout: 5000 });
     await closeOverlay(ui);
-    await waitFor(() => ui.getByLabelText("详情"), { timeout: 5000 });
-    await press(ui, "详情");
+    // 第二批追剧行整行点按开详情（无独立「详情」钮）
+    await waitFor(() => ui.getByTestId("watchlist-row-h1"), { timeout: 5000 });
+    await fireEvent.press(ui.getByTestId("watchlist-row-h1"));
     await waitFor(() => ui.queryAllByLabelText("关闭").length > 0, { timeout: 5000 });
     await closeOverlay(ui);
     await waitFor(() => ui.getByLabelText("取消追剧"), { timeout: 5000 });

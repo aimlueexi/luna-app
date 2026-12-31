@@ -238,6 +238,10 @@ describe("M1② 拖动中底栏卸载（不发 release）：error/locked/isLive 
 
   it("拖动中 locked：HUD消失、底栏卸载；解锁后自动隐藏恢复（3秒淡出）", async () => {
     const { utils, track } = await renderVodReady();
+    // 拖动中顶栏隐藏、更多入口不可达：先开更多抽屉再 grant，
+    // 保留「locked 清 scrubbing」状态守卫（单指拖动时本就点不到锁屏）
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await flush();
     await touchTrack(track, "responderGrant", 100);
     expect(hud(utils)).toBeTruthy();
     await fireEvent.press(utils.getByLabelText("锁定"));
@@ -304,6 +308,8 @@ describe("M1③ move 守卫：未 grant/已 out/被兜底清后 move 不 seek", 
 
   it("拖动中 locked 兜底清后解锁、未重新 grant 直接 move：不 seek", async () => {
     const { utils, track } = await renderVodReady();
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await flush();
     await touchTrack(track, "responderGrant", 100);
     expect(mockPlayer.currentTime).toBe(0); // grant 只显目标不落位
     expect(hud(utils)).toBeTruthy();

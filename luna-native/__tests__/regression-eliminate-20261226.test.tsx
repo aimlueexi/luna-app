@@ -793,6 +793,8 @@ describe("退步1组件：中心钮消费 geo.centerShiftUp、字幕样式消费
   it("锁屏：中心钮隐藏、字幕照显bottom12且样式新基线", async () => {
     const { utils } = await renderPlayer();
     await showCue(1);
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await flush();
     await fireEvent.press(utils.getByLabelText("锁定"));
     await flush();
     await emit("timeUpdate", { currentTime: 12, bufferedPosition: 17 });

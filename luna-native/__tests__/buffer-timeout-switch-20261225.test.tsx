@@ -629,7 +629,7 @@ describe("缓冲超时自动换源 B+ 双阶段（架构师 19 条）", () => {
     expect(onAutoSwitch).toHaveBeenCalledTimes(1);
   });
 
-  it("17a 无 onAutoSwitch 回落探活：起播超时切最快其他源并 Toast", async () => {
+  it("17a 无 onAutoSwitch 回落探活：起播超时切最快其他源且无 toast", async () => {
     const { onSwitchSource, showToast } = await renderPlayer({ withAutoSwitch: false });
     await emit("statusChange", { status: "loading" });
     await advance(FIRST_MS - 1);
@@ -637,7 +637,8 @@ describe("缓冲超时自动换源 B+ 双阶段（架构师 19 条）", () => {
     await advance(1);
     expect(onSwitchSource).toHaveBeenCalledTimes(1);
     expect(onSwitchSource.mock.calls[0][0].api).toBe(API.C); // C 最快，不回切当前 A
-    expect(showToast).toHaveBeenCalledWith("播放失败，已自动切换到源C");
+    // 第二批换源无 toast：源名直接更新（App 层），此处不得弹切换提示
+    expect(showToast).not.toHaveBeenCalledWith(expect.stringContaining("自动切换"));
   });
 
   it("17b 无候选源：起播超时不崩、不成环、不伪造 error，保持转圈", async () => {

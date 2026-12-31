@@ -7,14 +7,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AccessibilityInfo, ActivityIndicator, Animated, BackHandler, PanResponder, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Feather } from "@expo/vector-icons";
-import { GradientFill } from "./GradientFill";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { isPictureInPictureSupported, useVideoPlayer, VideoView } from "expo-video";
 import * as ScreenOrientation from "expo-screen-orientation";
 import * as Brightness from "expo-brightness";
 import * as NavigationBar from "expo-navigation-bar";
 import { isLandscapeOrientation, orientationController } from "./orientation";
-import { scrubDeltaSeconds, verticalGestureDelta } from "./playerGesture";
+import { classifyGesture, scrubDeltaSeconds, verticalGestureDelta } from "./playerGesture";
 import {
   episodeRangeLabel,
   fetchWithTimeout,
@@ -36,12 +35,12 @@ import {
   type VideoSource,
 } from "./data";
 import type { LangCode } from "./i18n";
-import { PosterCard, PosterImage } from "./PosterCard";
+import { BelowSection } from "./BelowSection";
 import { candidateGateStreamMs, fastestOtherSource, type ProbeResult } from "./probe";
 import { Sheet, backGuardOpen, pushBackGuard, pushLandscapeBackGuard } from "./Sheet";
 import { logFeedback } from "./feedbackLog";
 import { SourcesSheetBody } from "./SourcesSheet";
-import { PlaybackFailureActions, failedContentHeight, playerLayout, type PlaybackBusyAction } from "./PlaybackFailure";
+import { PlaybackFailureActions, belowSectionsForPhase, failedContentHeight, playerLayout, type PlaybackBusyAction } from "./PlaybackFailure";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 import { bottomBarMetrics, landscapeVideoGeometry, playerGeometry } from "./landscapeLayout";
 import { classifyPlayErrorKind, freezePositionIntent, gateDecision, positionToApply, seekDecision } from "./playbackResolve";
@@ -50,6 +49,23 @@ import { buildPlayerMeta } from "./playerMeta";
 
 // 首次打开播放器的手势提示：每个 App 会话只弹一次（与原型一致）
 let sessionHintShown = false;
+
+// 状态栏口径按原型：控件态无状态栏，横屏恒隐；竖屏控件隐时恢复
+export function statusBarHidden(opts: { landscape: boolean; controlsVisible: boolean }): boolean {
+  return opts.landscape || opts.controlsVisible;
+}
+export function maskSubtitleUrl(raw: string): string {
+  try {
+    const u = new URL(String(raw || "").trim());
+    return `${u.protocol}//${u.host}/…`;
+  } catch { return raw ? "…" : ""; }
+}
+// 时长未知只显已播，不双 00:00
+export function formatPlayerTimeRange(current: number, duration: number): string {
+  const cur = formatPlayerTime(current);
+  return typeof duration === "number" && Number.isFinite(duration) && duration > 0
+    ? `${cur} / ${formatPlayerTime(duration)}` : cur;
+}
 
 // 自动切源双阶段等待毫秒数：未出画面起播阶段默认 8000，出画面后
 // 中途持续缓冲阶段默认 15000；仅测试可注入改小
@@ -83,7 +99,7 @@ export function PlayerPage({
   launchTick,
   selectedEpisode,
   setSelectedEpisode,
-  lang: _lang,
+  lang,
   t,
   tf,
   prefs,
@@ -163,6 +179,8 @@ export function PlayerPage({
   myWatchlist?: string[];
   onToggleWatchlist?: (id: string, item?: VideoItem) => void;
 }) {
+  void setQuality;
+  void switchFastestDisabled; void switchFastestHidden; void onSwitchFastest;
   const C = useThemeTokens();
   const insets = useSafeAreaInsets();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
@@ -199,7 +217,6 @@ export function PlayerPage({
   const [controlsVisible, setControlsVisible] = useState(true);
   const [brightness, setBrightness] = useState(1);
   const [gestureHud, setGestureHud] = useState<any>(null);
-  const [muted, setMuted] = useState(false);
   const [hasFrameKey, setHasFrameKey] = useState("");
   const [frameSeenKey, setFrameSeenKey] = useState("");
   const [scrubbing, setScrubbing] = useState(false);
@@ -228,12 +245,14 @@ export function PlayerPage({
   const belowScrollRef = useRef<any>(null);
   const belowOffsetRef = useRef(0);
   const [descExpanded, setDescExpanded] = useState(false);
-  const [sheet, setSheet] = useState<null | "quality" | "speed" | "episodes" | "sources" | "subtitles">(null);
+  const [sheet, setSheet] = useState<null | "more" | "speed" | "episodes" | "sources" | "subtitles">(null);
   const [episodeDrawerNotice, setEpisodeDrawerNotice] = useState(false);
   const [subtitlesOn, setSubtitlesOn] = useState(prefs.subtitles);
   const errorIdentityRef = useRef("");
   const errorLaunchTickRef = useRef(-1);
   const [failureBusy, setFailureBusy] = useState<PlaybackBusyAction>(null);
+  // 换源中源名旁小转圈（无 toast）：自动/手动换源置真，新源出画面清
+  const [switchingSource, setSwitchingSource] = useState(false);
   const [retryTick, setRetryTick] = useState(0);
   const attemptBaseKey = `${playIdentity}|${selectedEpisode}|${launchTick ?? 0}|${retryTick}`;
   const attemptSeqRef = useRef<{ base: string; seq: number }>({ base: "", seq: 0 });
@@ -331,6 +350,7 @@ export function PlayerPage({
   const scrubTargetRef = useRef<number | null>(null);
   const slowBufferTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const gestureEngagedRef = useRef(false);
+  const gestureKindRef = useRef<"seek" | "brightness" | "volume" | null>(null);
   // CR-20261231 位置意图单一事实源：timeUpdate/seek/续播应用更新，
   // error/换源前冻结（player.currentTime 被重置 0 不污染）；按
   // attempt 代次应用恰一次（同秒数新 attempt 照常应用）
@@ -751,10 +771,6 @@ export function PlayerPage({
     setIsPlaying(!carry);
     if (!stateRef.current.isLive) onEpisodePlayed(n);
     return true;
-  };
-  const playPrevEpisode = () => {
-    if (stateRef.current.selectedEpisode <= 1) return;
-    selectEpisode(stateRef.current.selectedEpisode - 1);
   };
   const playNextEpisode = (auto = false): boolean => {
     const s = stateRef.current;
@@ -1329,15 +1345,13 @@ export function PlayerPage({
     const best = fastestOtherSource(probesRef.current, videoSources, item.cmsSourceApi, cur.tried, { title: item.title, year: item.year, targetEpisode: selectedEpisode, adultFilter, hideAdultSource });
     pendingPausedRef.current = null;
     if (onAutoSwitch) {
-      // M1：走 resolver 换源池（池内按名竞速、排除当前/已试源），
-      // 探活全 streamfail 时池仍可胜出；探活最快仅作乐观 Toast，
-      // App 落定后以实际赢家 Toast 校正
+      // M1：走 resolver 换源池（池内按名竞速、排除当前/已试源）；
+      // 换源无 toast，源名旁小转圈、落定后源名直接更新
       autoSwitchPendingRef.current = attemptKey;
       cur.count += 1;
       logFeedback(`操作 播放器 自动切源走换源池: ${item.title} 第${selectedEpisode}集 reason=${reason} 第${cur.count}次 排除=${cur.tried.size}个`);
-      if (best && ![...cur.tried].some((a) => normalizeUrlKey(a) === normalizeUrlKey(best.src.api))) {
-        showToast(tf("autoSwitchToast", { v0: best.src.name }));
-      }
+      void best;
+      setSwitchingSource(true);
       onAutoSwitch(resumeSeconds(), [...cur.tried]);
       return true;
     }
@@ -1348,7 +1362,7 @@ export function PlayerPage({
     }
     cur.tried.add(best.src.api);
     cur.count += 1;
-    showToast(tf("autoSwitchToast", { v0: best.src.name }));
+    setSwitchingSource(true);
     onSwitchSource(best.src, resumeSeconds(), true);
     return true;
   };
@@ -1537,24 +1551,6 @@ export function PlayerPage({
   }, [subtitlesOn, prefs.subtitleUrl, item.id]);
   const activeCue = subtitleCues.find((c) => currentTime >= c.start && currentTime <= c.end);
 
-  // 画质诚实化：轨道数未知(0)或单码率时为自动（对齐参考版，不显用户偏好假装生效）；
-  // 多码率时档位映射为 maxResolution 上限（原生播放器在上限内选流）
-  const effectiveQuality = trackHeights.filter((h) => h > 0).length <= 1 ? "AUTO" : normalizeQuality(prefs.quality);
-  const selectQuality = (rawQ: string) => {
-    const q = normalizeQuality(rawQ);
-    setQuality(q);
-    try {
-      if (q === "AUTO") (player as any).maxResolution = null;
-      else {
-        const tierH = qualityTierHeight(q);
-        (player as any).maxResolution = { width: Math.round((tierH * 16) / 9), height: tierH };
-      }
-    } catch {
-      showToast(t("qualityUnsupported"));
-    }
-    setSheet(null);
-  };
-
   // ---- 手势（PanResponder）：单击显隐/播放暂停、双击±10、长按2倍速、亮度/音量/横滑进度 ----
   const handleTap = (side: string) => {
     if (stateRef.current.error) return;
@@ -1613,6 +1609,7 @@ export function PlayerPage({
         }
         longPressFiredRef.current = false;
         gestureEngagedRef.current = false;
+        gestureKindRef.current = null;
         const { locationX, locationY } = e.nativeEvent;
         gestureStartRef.current = {
           x: locationX,
@@ -1635,11 +1632,19 @@ export function PlayerPage({
       onPanResponderMove: (e) => {
         const st = gestureStartRef.current;
         if (!st || stateRef.current.locked || stateRef.current.error || orientPendingNow()) return;
+        // 长按倍速已触发后滑动不补 seek/亮度/音量，松手只恢复倍速
+        if (longPressFiredRef.current) { scrubTargetRef.current = null; return; }
         const { locationX, locationY } = e.nativeEvent;
         const dy = st.y - locationY;
         const dx = locationX - st.x;
-        // 横滑拖进度：水平位移占优时按比例预览目标时间，松手跳转
-        if (Math.abs(dx) > 24 && Math.abs(dx) > Math.abs(dy)) {
+        // 方向占优仲裁（classifyGesture）：engage 后锁定一类不中途改判，
+        // 起点半屏分区左亮度右音量，跨中线不切换
+        if (!gestureKindRef.current) {
+          const kind = classifyGesture({ dx, dy: -dy, startX: st.x, zoneW: zoneWidthRef.current || 300 });
+          if (kind === "tap") return;
+          gestureKindRef.current = kind;
+        }
+        if (gestureKindRef.current === "seek") {
           gestureEngagedRef.current = true;
           if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
           const d = playerRef.current?.duration || stateRef.current.duration || 0;
@@ -1650,10 +1655,9 @@ export function PlayerPage({
           setGestureHud({ type: "scrub", value: formatPlayerTime(target), delta: Math.round(target - (st.time || 0)) });
           return;
         }
-        if (Math.abs(dy) < 24) return;
         gestureEngagedRef.current = true;
         if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-        if (st.left) {
+        if (gestureKindRef.current === "brightness") {
           const b = Math.min(1.5, Math.max(0.3, st.brightness + verticalGestureDelta(dy, zoneHeightRef.current)));
           setBrightness(b);
           void Brightness.setBrightnessAsync(Math.min(1, Math.max(0.05, b))).catch(() => {});
@@ -1781,7 +1785,7 @@ export function PlayerPage({
   const seekToFractionRef = useRef(seekToFraction);
   seekToFractionRef.current = seekToFraction;
 
-  const openSheet = (name: "quality" | "speed" | "episodes" | "sources" | "subtitles") => {
+  const openSheet = (name: "more" | "speed" | "episodes" | "sources" | "subtitles") => {
     if (orientPendingNow()) return; // S13 pending 期字幕/画质/倍速/选集/资源禁用
     setSheet(name);
   };
@@ -1799,16 +1803,23 @@ export function PlayerPage({
   const bufferedFrac = duration > 0 ? Math.min(1, bufferedPos / duration) : 0;
   const enabledCount = videoSources.filter((s) => s.enabled).length;
   const ep = getEpisodePage(item.episodes || 1, episodePage, episodeDesc);
-  const description = item.description || "";
   const showUi = controlsVisible && !scrubbing && !locked;
-  // 中心主钮派生（删底栏暂停批）：缓冲/首帧前中心暂停保留可点，
-  // ±10 加载期隐藏，转圈绕中心主钮外圈；图标按意图不按 isPlaying
+  // 中心三钮：缓冲期 ±10 保留（第二批整改），转圈独立右上角；
+  // 图标按意图不按 isPlaying
   const endedNext = ended && isDrama && selectedEpisode < (item.episodes || 1);
   const rawLoading = buffering || !hasFrame;
   const intentPlaying = !ended && (isPlaying || (rawLoading && !userPaused && !ended && !error)) && !userPaused;
   const isLoading = intentPlaying && rawLoading && !locked && !error && !ended;
+  useEffect(() => {
+    if (hasFrame || error) setSwitchingSource(false);
+  }, [hasFrame, error]);
+  useEffect(() => {
+    if (!switchingSource) return;
+    const timer = setTimeout(() => setSwitchingSource(false), 8000);
+    return () => clearTimeout(timer);
+  }, [switchingSource]);
   const centerVisible = !locked && !error && !ended && (controlsVisible || isLoading);
-  const centerSideVisible = centerVisible && !isLive && !rawLoading;
+  const centerSideVisible = centerVisible && !isLive;
   const slowVisible = slowBuffer && !error && !locked && !userPaused && !ended;
   // 慢态提示条整条删除（Lu 2026-12-26）：chip/pill/慢态行全删，
   // 界面只中心转圈；慢因只进隐藏 announce 播报（单通道）与诊断
@@ -1907,8 +1918,8 @@ export function PlayerPage({
   return (
     <>
     <View style={[styles.layer, landscape ? { backgroundColor: C.playerBg } : null]} accessibilityLabel={t("playerSection")} accessibilityElementsHidden={!!accessibilityHidden} importantForAccessibility={accessibilityHidden ? "no-hide-descendants" : "auto"}>
-      {/* 横屏沉浸隐藏状态栏，退横屏/卸载（本组件移除）恢复 App 层显示 */}
-      <StatusBar hidden={landscape} animated />
+      {/* 状态栏随控件显隐（横屏恒隐），卸载恢复 App 层显示 */}
+      <StatusBar hidden={statusBarHidden({ landscape, controlsVisible: controlsVisible || error })} animated />
       {/* 视频区：手势层 + 覆盖层 */}
       <View
         style={[
@@ -1919,7 +1930,7 @@ export function PlayerPage({
           // 重试钮 172）时视频区扩高，下方区随之下移；inset 小时
           // minHeight 低于 16:9 高、不改变布局
           error && !landscape
-            ? { minHeight: 6 + insets.top + 44 + failedContentHeight(fontScale) }
+            ? { minHeight: 6 + insets.top + 44 + failedContentHeight(fontScale, windowWidth) }
             : null,
         ]}
         onLayout={(e) => { setZoneWidth(e.nativeEvent.layout.width); setZoneHeight(e.nativeEvent.layout.height); }}
@@ -1981,7 +1992,6 @@ export function PlayerPage({
                 playNextEpisode();
               }}
             >
-              <GradientFill />
               <Feather name="skip-forward" size={16} color={C.onPurple} /><Text style={styles.nextBigText}>{t("nextEp")}</Text>
             </Pressable>
           </View>
@@ -1991,7 +2001,6 @@ export function PlayerPage({
         {ended && !locked && !error && !endedNext ? (
           <View pointerEvents="box-none" style={styles.centerMask}>
             <Pressable style={styles.nextBigBtn} onPress={replayEnded} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityRole="button" accessibilityLabel={t("replayBtn")}>
-              <GradientFill />
               <Feather name="rotate-ccw" size={16} color={C.onPurple} /><Text style={styles.nextBigText}>{t("replayBtn")}</Text>
             </Pressable>
           </View>
@@ -2005,7 +2014,7 @@ export function PlayerPage({
               <Text style={styles.hudText}>
                 {gestureHud.type === "scrub"
                   ? tf("scrubTimeDelta", { v0: gestureHud.value, v1: gestureHud.delta >= 0 ? "+" : "", v2: gestureHud.delta })
-                  : `${gestureHud.type === "brightness" ? t("brightnessLabel") : t("volumeLabel")} ${gestureHud.value}%`}
+                  : `${gestureHud.type === "brightness" ? t("brightnessLabel") : t("volumeHud")} ${gestureHud.value}%`}
               </Text>
             </View>
           </View>
@@ -2016,7 +2025,7 @@ export function PlayerPage({
           <View pointerEvents="none" style={[styles.hudWrap, { paddingBottom: hudPaddingBottom, paddingTop: hudPaddingTop }]}>
             <View style={styles.hudPill}>
               <Text style={styles.hudText}>
-                {formatPlayerTime(scrubTime)} / {formatPlayerTime(duration)}
+                {formatPlayerTimeRange(scrubTime, duration)}
               </Text>
             </View>
           </View>
@@ -2032,8 +2041,8 @@ export function PlayerPage({
         ) : null}
 
         {/* 中心三钮：-10/暂停播放/+10。删底栏暂停后中心为唯一暂停入口：
-            缓冲/首帧前主钮保留可点（转圈绕外圈、pointerEvents none 不挡
-            点击），±10 加载期隐藏；控制层隐藏时加载中主钮仍在，正常
+            缓冲/首帧前主钮与 ±10 均保留可点，转圈独立右上角不挡
+            点击；控制层隐藏时加载中主钮仍在，正常
             播放同隐；锁屏/失败/播完下一集隐藏。图标按 intentPlaying */}
         {centerVisible ? (
           <View pointerEvents="box-none" style={[styles.centerMask, geo.centerShiftUp ? { transform: [{ translateY: -geo.centerShiftUp }] } : null]}>
@@ -2060,13 +2069,6 @@ export function PlayerPage({
                 >
                   <Feather name={intentPlaying ? "pause" : "play"} size={28} color={C.textOnMedia} />
                 </Pressable>
-                {/* 转圈绕主钮：size 由 geo.spinnerSize 派生（常规 72 外圈、
-                    竖屏 w<=320 为 64 与主钮同径消顶弧越界，CR-20261228；
-                    large 直径仅 36 非外圈），76 wrap 内居中，树序在主钮
-                    之后置其上，pointerEvents none 不挡暂停点击 */}
-                {isLoading || (buffering && !userPaused && !error && !ended && !locked) ? (
-                  <ActivityIndicator pointerEvents="none" color={C.onPurple} size={geo.spinnerSize} style={[styles.centerSpinner, { width: geo.spinnerSize, height: geo.spinnerSize, top: (76 - geo.spinnerSize) / 2, left: (76 - geo.spinnerSize) / 2, transform: [{ translateY: -geo.spinnerShiftUp }] }]} />
-                ) : null}
               </View>
               {centerSideVisible ? (
               <Pressable
@@ -2082,6 +2084,17 @@ export function PlayerPage({
               ) : null}
             </View>
           </View>
+        ) : null}
+
+        {/* 缓冲圈独立右上角（第二批），不绕暂停钮 */}
+        {(isLoading || (buffering && !userPaused && !error && !ended && !locked)) ? (
+          <ActivityIndicator
+            testID="player-buffer-spinner"
+            pointerEvents="none"
+            color={C.textOnMedia}
+            size="small"
+            style={[styles.bufferSpinner, { top: topbarH + 12, right: 16 + insets.right }]}
+          />
         ) : null}
 
 {/* 暂停态且控制层隐藏：中央大播放钮指示（控制层可见时中心钮承担） */}
@@ -2103,36 +2116,21 @@ export function PlayerPage({
               { paddingTop: 6 + insets.top + 44, paddingBottom: 16 + insets.bottom },
             ]}
           >
-            {/* 海报压暗背景与骨架一致（UI Medium②）：海报图 + .55
-                压暗单层；无海报 fallback 首字+源名，不死黑 */}
-            <View testID="player-failure-poster" pointerEvents="none" style={styles.errorPoster}>
-              <PosterImage
-                uri={item.poster}
-                sourceApi={item.cmsSourceApi}
-                style={styles.errorPosterImg}
-                fallback={
-                  <View style={styles.errorPosterFallback}>
-                    <Text style={styles.errorPosterInitial}>{Array.from(String(item.title || "?"))[0] || "?"}</Text>
-                    <Text style={styles.errorPosterSource} numberOfLines={1}>{item.cmsSourceName || t("sourceUnknown")}</Text>
-                  </View>
-                }
-              />
-              <View style={styles.errorPosterShade} />
-            </View>
             <View style={styles.errorInner}>
               <View testID="playback-failure-icon" style={styles.errorIcon}>
-                <Feather name="alert-circle" size={30} color={C.textOnMedia} />
+                <Feather name="play-circle" size={40} color={C.muted} />
               </View>
               <Text style={styles.errorTitle} accessibilityLiveRegion="polite">{t("playbackFailed")}</Text>
+              <Text style={styles.errorSub}>{t("playbackFailedSub")}</Text>
               <PlaybackFailureActions
                 labels={{
                   retry: t("retry"),
-                  switchFastest: t("switchFastestSource"),
+                  switchFastest: t("switchResource"),
                   back: t("back"),
                   noOtherSource: t("noOtherSource"),
                 }}
-                switchDisabled={!!switchFastestDisabled}
-                switchHidden={!!switchFastestHidden || !onSwitchFastest}
+                switchDisabled={enabledCount <= 1}
+                switchHidden={enabledCount <= 1}
                 busyAction={failureBusy}
                 layout="row"
                 onAction={(action) => {
@@ -2144,8 +2142,9 @@ export function PlayerPage({
                     logFeedback(`操作 播放失败 点击被拒绝: 动作=${action} 原因=连点`);
                     return;
                   }
-                  if (action === "switch" && switchFastestDisabled) {
-                    logFeedback("操作 播放失败 点击被拒绝: 动作=切换 原因=无其他可用源");
+                  if (action === "switch") {
+                    // 切换资源打开资源抽屉选源（手动选源不被熔断拦）
+                    setSheet("sources");
                     return;
                   }
                   setFailureBusy(action);
@@ -2154,8 +2153,6 @@ export function PlayerPage({
                     manualRetryIntentRef.current = { fromKey: attemptKey, target: resumeSeconds() };
                     setError(false);
                     setRetryTick((n) => n + 1);
-                  } else {
-                    onSwitchFastest?.(resumeSeconds());
                   }
                 }}
               />
@@ -2164,8 +2161,8 @@ export function PlayerPage({
         ) : null}
 
 
-        {/* 顶栏：返回 + 标题 + 音量/画中画；失败页 A 只留返回+标题
-            （控件隐藏、顶栏透明；S13 旋转 pending 期返回禁用） */}
+        {/* 顶栏只留返回+标题+源名（换源中小转圈）+更多入口；
+            音量/画质/问号假控件删，投屏/比例/锁屏进更多抽屉 */}
         {showUi || error ? (
           <View style={[styles.topbar, landscape ? styles.topbarLandscape : null, error ? styles.topbarError : null]} pointerEvents="box-none">
             <Pressable style={styles.topBtn} onPress={handleBackPress} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityRole="button" accessibilityLabel={t("back")}>
@@ -2175,59 +2172,29 @@ export function PlayerPage({
               {item.title}
               {isDrama ? tf("epSuffixDot", { v0: selectedEpisode }) : ""}
             </Text>
-            {!error ? (
-            <Pressable
-              style={styles.topIconBtn}
-              accessibilityLabel={t("volumeLabel")}
-              disabled={orientPending} accessibilityState={{ disabled: orientPending }}
-              onPress={() => {
-                if (orientPendingNow()) return;
-                const next = !muted;
-                setMuted(next);
-                try {
-                  player.muted = next;
-                } catch {
-                  /* 忽略 */
-                }
-                resetHideTimer();
-              }}
-            >
-              <Feather name={muted ? "volume-x" : "volume-2"} size={20} color={C.textOnMedia} />
-              {landscape ? null : <Text style={styles.topIconLabel} numberOfLines={1}>{t("volumeLabel")}</Text>}
-            </Pressable>
+            {!isLive && !error ? (
+              <View style={styles.topSourceWrap}>
+                {switchingSource ? (
+                  <ActivityIndicator testID="source-switch-spinner" size="small" color={C.textOnMedia} />
+                ) : null}
+                <Text style={styles.topSource} numberOfLines={1}>
+                  {item.cmsSourceName || videoSources.find((src) => normalizeUrlKey(src.api) === normalizeUrlKey(item.cmsSourceApi || ""))?.name || ""}
+                </Text>
+              </View>
             ) : null}
-            {/* Q4：画中画仅支持时显示，占位入口不进主路径；失败态隐藏 */}
-            {!error && pipSupported ? (
-            <Pressable
-              style={styles.topIconBtn}
-              accessibilityLabel={t("pip")}
-              disabled={orientPending} accessibilityState={{ disabled: orientPending }}
-              onPress={() => {
-                if (orientPendingNow()) return;
-                if (!pipSupported) {
-                  showToast(t("pipUnsupported"));
-                  return;
-                }
-                try {
-                  videoViewRef.current?.startPictureInPicture?.();
-                } catch {
-                  showToast(t("pipUnsupported"));
-                }
-              }}
-            >
-              <View testID="pip-icon" style={styles.pipIcon}><View style={styles.pipIconInner} /></View>
-              {landscape ? null : <Text style={styles.topIconLabel} numberOfLines={1}>{t("pip")}</Text>}
-            </Pressable>
+            {!error ? (
+              <Pressable
+                style={styles.topBtn}
+                accessibilityLabel={t("moreOptions")}
+                disabled={orientPending} accessibilityState={{ disabled: orientPending }}
+                onPress={() => openSheet("more")}
+              >
+                <Feather name="more-horizontal" size={20} color={C.textOnMedia} />
+              </Pressable>
             ) : null}
           </View>
         ) : null}
 
-        {/* 锁屏按钮（右边缘） */}
-        {controlsVisible && !locked && !error ? (
-          <Pressable style={[styles.lockBtn, { right: geo.lockPlacement.right, top: geo.lockPlacement.top as any }]} hitSlop={{ top: 2, bottom: 2, left: 2, right: 2 }} onPress={lockPlayer} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityLabel={t("lockBtn")}>
-            <Feather name="lock" size={17} color={C.textOnMedia} />
-          </Pressable>
-        ) : null}
         {locked && !error ? (
           <View pointerEvents="none" style={[styles.lockedBadge, { right: geo.lockPlacement.right, top: geo.lockPlacement.top as any }]}>
             <Feather name="lock" size={17} color={C.textOnMedia} />
@@ -2274,65 +2241,57 @@ export function PlayerPage({
                   <View style={[styles.trackPlayed, { width: `${progress}%` }]} pointerEvents="none" />
                   <View style={[styles.trackThumb, { left: `${progress}%` }]} pointerEvents="none" />
                 </View>
-                <Text style={styles.timeText} pointerEvents="none" maxFontSizeMultiplier={1.3}>{formatPlayerTime(duration)}</Text>
+                {duration > 0 ? <Text style={styles.timeText} pointerEvents="none" maxFontSizeMultiplier={1.3}>{formatPlayerTime(duration)}</Text> : null}
               </View>
             ) : null}
             <View style={styles.controls} pointerEvents="box-none">
-              {isDrama && !error ? (
-                <Pressable style={styles.ctlBtn} hitSlop={{ top: 4, bottom: 4 }} onPress={playPrevEpisode} accessibilityLabel={t("prevEp")} disabled={orientPending || selectedEpisode <= 1} accessibilityState={{ disabled: orientPending || selectedEpisode <= 1 }}>
-                  <Feather name="skip-back" size={20} color={C.textOnMedia} style={selectedEpisode <= 1 ? styles.ctlDisabled : null} />
-                </Pressable>
-              ) : null}
-              {isDrama && !error ? (
-                <Pressable style={styles.ctlBtn} hitSlop={{ top: 4, bottom: 4 }} onPress={() => playNextEpisode()} accessibilityLabel={t("nextEp")} disabled={orientPending || selectedEpisode >= (item.episodes || 1)} accessibilityState={{ disabled: orientPending || selectedEpisode >= (item.episodes || 1) }}>
-                  <Feather name="skip-forward" size={20} color={C.textOnMedia} style={selectedEpisode >= (item.episodes || 1) ? styles.ctlDisabled : null} />
-                </Pressable>
-              ) : null}
-              <View style={styles.ctlSpacer} pointerEvents="none" />
-              {!error ? (<>
-              <Pressable style={styles.ctlTextBtn} hitSlop={{ top: 4, bottom: 4 }} onPress={() => openSheet("subtitles")} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityLabel={t("subtitleLabel")}><Text style={styles.ctlTextSmall}>{t("subtitleLabel")}</Text></Pressable>
-              <Pressable style={styles.ctlTextBtn} hitSlop={{ top: 4, bottom: 4 }} onPress={() => openSheet("quality")} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityLabel={t("quality")}>
-                <Text style={styles.ctlTextSmall}>{effectiveQuality === "AUTO" ? t("qualityAuto") : effectiveQuality}</Text>
+              {/* 底栏五项平铺：选集/资源/倍速/字幕/全屏 */}
+              <Pressable
+                testID="player-ctl-episodes"
+                style={styles.ctlTextBtn} hitSlop={{ top: 4, bottom: 4 }}
+                onPress={() => {
+                  if (orientPendingNow()) return;
+                  const total = item.episodes || 1;
+                  const idx = episodeDesc ? total - selectedEpisode : selectedEpisode - 1;
+                  setEpisodePage(Math.floor(Math.max(0, idx) / 30));
+                  setEpisodeDrawerNotice(false);
+                  setSheet("episodes");
+                }}
+                disabled={orientPending || !isDrama} accessibilityState={{ disabled: orientPending || !isDrama }}
+                accessibilityLabel={t("episodes")}
+              >
+                <Text style={[styles.ctlTextSmall, !isDrama ? styles.ctlDisabled : null]}>{t("episodes")}</Text>
               </Pressable>
-              <Pressable style={styles.ctlTextBtn} hitSlop={{ top: 4, bottom: 4 }} onPress={() => openSheet("speed")} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityLabel={t("speed")}>
+              <Pressable
+                testID="player-ctl-sources"
+                style={styles.ctlTextBtn} hitSlop={{ top: 4, bottom: 4 }}
+                onPress={() => openSheet("sources")}
+                disabled={orientPending || isLive} accessibilityState={{ disabled: orientPending || isLive }}
+                accessibilityLabel={t("sourcesBtn")}
+              >
+                <Text style={[styles.ctlTextSmall, isLive ? styles.ctlDisabled : null]}>{t("sourcesBtn")}</Text>
+              </Pressable>
+              <Pressable
+                testID="player-ctl-speed"
+                style={styles.ctlTextBtn} hitSlop={{ top: 4, bottom: 4 }}
+                onPress={() => openSheet("speed")}
+                disabled={orientPending} accessibilityState={{ disabled: orientPending }}
+                accessibilityLabel={t("speed")}
+              >
                 <Text style={styles.ctlTextSmall}>{formatSpeedLabel(prefs.speed)}</Text>
               </Pressable>
-              </>) : null}
-              {isDrama && !error ? (
-                <Pressable
-                  style={styles.ctlBtn} hitSlop={{ top: 4, bottom: 4 }}
-                  onPress={() => {
-                    if (orientPendingNow()) return;
-                    // 打开选集抽屉时定位到当前集所在页（对齐参考版 scrollIntoView 当前集）
-                    const total = item.episodes || 1;
-                    const idx = episodeDesc ? total - selectedEpisode : selectedEpisode - 1;
-                    setEpisodePage(Math.floor(Math.max(0, idx) / 30));
-                    setEpisodeDrawerNotice(false);
-                    setSheet("episodes");
-                  }}
-                  disabled={orientPending} accessibilityState={{ disabled: orientPending }}
-                  accessibilityLabel={t("episodes")}
-                >
-                  <Feather name="list" size={20} color={C.textOnMedia} />
-                </Pressable>
-              ) : null}
-              {!isLive ? (
-                <Pressable style={styles.ctlBtn} hitSlop={{ top: 4, bottom: 4 }} onPress={() => openSheet("sources")} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityLabel={t("sourcesBtn")}>
-                  <Feather name="repeat" size={20} color={C.textOnMedia} />
-                </Pressable>
-              ) : null}
-              {landscape && !error ? (
-                <Pressable
-                  style={styles.ctlTextBtn} hitSlop={{ top: 4, bottom: 4 }}
-                  accessibilityLabel={`${t("aspectFit")}/${t("aspectFill")}: ${prefs.aspect === "fill" ? t("aspectFill") : t("aspectFit")}`}
-                  disabled={orientPending}
-                  accessibilityState={{ selected: prefs.aspect === "fill", disabled: orientPending }}
-                  onPress={() => { if (!orientPendingNow()) setAspect?.(prefs.aspect === "fill" ? "fit" : "fill"); }}
-                >
-                  <Text style={styles.ctlTextSmall}>{prefs.aspect === "fill" ? t("aspectFill") : t("aspectFit")}</Text>
-                </Pressable>
-              ) : null}
               <Pressable
+                testID="player-ctl-subtitles"
+                style={styles.ctlTextBtn} hitSlop={{ top: 4, bottom: 4 }}
+                onPress={() => openSheet("subtitles")}
+                disabled={orientPending} accessibilityState={{ disabled: orientPending }}
+                accessibilityLabel={t("subtitleLabel")}
+              >
+                <Text style={styles.ctlTextSmall}>{t("subtitleLabel")}</Text>
+              </Pressable>
+              <View style={styles.ctlSpacer} pointerEvents="none" />
+              <Pressable
+                testID="player-ctl-fullscreen"
                 style={styles.ctlBtnWide} hitSlop={{ top: 4, bottom: 4 }}
                 accessibilityLabel={desiredLandscape ? t("exitFullscreen") : t("fullscreen")}
                 accessibilityState={{ selected: desiredLandscape }}
@@ -2386,84 +2345,40 @@ export function PlayerPage({
         <Text style={styles.contentTitle} numberOfLines={2}>
           {item.title}
         </Text>
-        <Text testID="player-meta" style={styles.contentMeta}>{buildPlayerMeta(item)}</Text>
-        {!isLive && enabledCount >= 1 ? (
-          <View style={styles.sourceCard}>
-            <View style={styles.sourceCardTop}>
-              <Feather name="grid" size={17} color={C.purpleBright} />
-              <View style={styles.sourceMain}>
-                <Text style={styles.sourceName} numberOfLines={1}>
-                  {item.cmsSourceName || videoSources.find((src) => normalizeUrlKey(src.api) === normalizeUrlKey(item.cmsSourceApi || ""))?.name || t("localRecord")}
-                </Text>
-              </View>
-              {enabledCount > 1 ? (
-                <Pressable style={styles.sourceSwitch} onPress={() => openSheet("sources")} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityRole="button" accessibilityLabel={t("switchResource")}>
-                  <GradientFill />
-                  <Feather name="repeat" size={14} color={C.onPurple} /><Text style={styles.sourceSwitchText} maxFontSizeMultiplier={1.3}>{t("switchResource")}</Text>
-                </Pressable>
-              ) : null}
-            </View>
-          </View>
-        ) : null}
-        {description.length > 0 ? (
-          <View style={styles.synopsis}>
-            <Text style={styles.synopsisText}>{descExpanded || description.length <= 80 ? description : `${description.slice(0, 80)}…`}</Text>
-            {description.length > 80 ? (
-              <Pressable style={styles.synopsisToggle} onPress={() => setDescExpanded(!descExpanded)}>
-                <Text style={styles.synopsisToggleText}>{descExpanded ? t("descLess") : t("descMore")}</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        ) : null}
-        {isDrama ? (
-          <View style={styles.section}>
-            <View style={styles.episodesHead}>
-              <Text style={styles.sectionTitle}>{tf("episodesTotal", { v0: item.episodes || 1 })}</Text>
-              <Pressable
-                disabled={orientPending} accessibilityState={{ disabled: orientPending }}
-                onPress={() => {
-                  if (orientPendingNow()) return;
-                  setEpisodeDesc(!episodeDesc);
-                  setEpisodePage(0);
-                }}
-                accessibilityLabel={episodeDesc ? t("asc") : t("desc")}
-                style={styles.epOrderBtn}
-              >
-                <Text style={styles.epOrderText}>{episodeDesc ? t("desc") : t("asc")}</Text>
-              </Pressable>
-            </View>
-            {episodeGrid((n) => {
-              selectEpisode(n);
-            }, selectedEpisode)}
-          </View>
-        ) : null}
-        {related.length > 0 ? (
-          <View style={styles.section}>
-            <Text style={styles.relatedTitle}>{t("relatedTitle")}</Text>
-            <View style={styles.gridWrap}>
-              {related.map((it) => (
-                <View key={`prel-${it.id}`} style={styles.gridCell}>
-                  <PosterCard
-                    item={it}
-                    fluid
-                    onPress={() => {
-                      if (orientPendingNow()) return;
-                      onClose();
-                      onOpenRelated(it);
-                    }}
-                    isWatchlisted={(myWatchlist || []).includes(it.id)}
-                    onToggleWatchlist={onToggleWatchlist}
-                    toggleLabel={t((myWatchlist || []).includes(it.id) ? "unfollow" : "navWatchlist")}
-                  />
-                </View>
-              ))}
-            </View>
-          </View>
-        ) : null}
+        <Text testID="player-meta" style={styles.contentMeta}>{buildPlayerMeta(item, lang)}</Text>
+        <BelowSection
+          item={item}
+          t={t}
+          tf={tf}
+          sections={belowSectionsForPhase(error ? "failed" : "playing")}
+          showWatchlistShare={!isLive}
+          nowPlayingLabel={!isLive && !error ? tf("nowPlayingEp", { v0: selectedEpisode }) : undefined}
+          descExpanded={descExpanded}
+          onToggleDesc={() => setDescExpanded(!descExpanded)}
+          sourceName={!isLive && enabledCount >= 1
+            ? (item.cmsSourceName || videoSources.find((src) => normalizeUrlKey(src.api) === normalizeUrlKey(item.cmsSourceApi || ""))?.name || t("localRecord"))
+            : undefined}
+          onSwitchSource={enabledCount > 1 ? () => openSheet("sources") : undefined}
+          switchDisabled={orientPending}
+          episodes={isDrama ? {
+            total: item.episodes || 1,
+            current: selectedEpisode,
+            onSelect: (n) => { if (!orientPendingNow()) selectEpisode(n); },
+            desc: episodeDesc,
+            onToggleDesc: () => { if (!orientPendingNow()) { setEpisodeDesc(!episodeDesc); setEpisodePage(0); } },
+            page: episodePage,
+            onPage: setEpisodePage,
+            selectDisabled: orientPending,
+          } : null}
+          related={related}
+          onOpenRelated={(it) => { if (!orientPendingNow()) { onClose(); onOpenRelated(it); } }}
+          myWatchlist={myWatchlist}
+          onToggleWatchlist={onToggleWatchlist}
+        />
       </ScrollView>
       ) : null}
 
-      {/* 四个底部抽屉（同时只开一个） */}
+      {/* 底部抽屉（同时只开一个）：资源/更多/倍速/字幕/选集 */}
       <Sheet visible={sheet === "sources"} title={t("sourceSheetTitle")} closeLabel={t("close")} onClose={() => setSheet(null)}>
         <SourcesSheetBody
           cur={item}
@@ -2474,31 +2389,57 @@ export function PlayerPage({
           onRetest={() => item.title && probe(item.title, true)}
           onPick={(src) => {
             setSheet(null);
+            setSwitchingSource(true);
             if (stateRef.current.userPaused) pendingPausedRef.current = { fromKey: attemptKeyRef.current, appliedKey: "" };
-            onSwitchSource(src, resumeSeconds());
+            onSwitchSource(src, resumeSeconds(), error);
           }}
           t={t}
           tf={tf}
         />
       </Sheet>
-      <Sheet visible={sheet === "quality"} title={t("quality")} closeLabel={t("close")} onClose={() => setSheet(null)}>
-        {trackHeights.length <= 1 ? <Text style={styles.sheetNote}>{t("qualitySingleNote2")}</Text> : null}
-        {["AUTO", "1080P", "720P", "480P", "360P"].map((q) => {
-          const tierH = q === "1080P" ? 1080 : q === "720P" ? 720 : q === "480P" ? 480 : 360;
-          const available = q === "AUTO" || trackHeights.some((h) => h > 0 && h <= tierH);
-          return (
+      <Sheet visible={sheet === "more"} title={t("moreOptions")} closeLabel={t("close")} onClose={() => setSheet(null)}>
+        <View testID="player-more-drawer">
+          <Pressable
+            style={styles.sheetOption}
+            accessibilityLabel={t("cast")}
+            onPress={() => { setSheet(null); showToast(t("castUnsupported")); }}
+          >
+            <Feather name="cast" size={17} color={C.text2} />
+            <Text style={styles.sheetOptionText}>{t("cast")}</Text>
+          </Pressable>
+          <Pressable
+            style={styles.sheetOption}
+            accessibilityLabel={prefs.aspect === "fill" ? t("aspectFill") : t("aspectFit")}
+            accessibilityState={{ selected: prefs.aspect === "fill" }}
+            onPress={() => { if (!orientPendingNow()) setAspect?.(prefs.aspect === "fill" ? "fit" : "fill"); }}
+          >
+            <Feather name="maximize-2" size={17} color={C.text2} />
+            <Text style={styles.sheetOptionText}>{prefs.aspect === "fill" ? t("aspectFill") : t("aspectFit")}</Text>
+            {prefs.aspect === "fill" ? <Feather name="check" size={17} color={C.purpleBright} /> : null}
+          </Pressable>
+          <Pressable
+            style={styles.sheetOption}
+            accessibilityLabel={t("lockBtn")}
+            onPress={() => { setSheet(null); lockPlayer(); }}
+          >
+            <Feather name="lock" size={17} color={C.text2} />
+            <Text style={styles.sheetOptionText}>{t("lockBtn")}</Text>
+          </Pressable>
+          {pipSupported ? (
             <Pressable
-              key={q}
-              style={[styles.sheetOption, effectiveQuality === q ? styles.sheetOptionOn : null, !available ? styles.sheetOptionDisabled : null]}
-              disabled={!available}
-              onPress={() => selectQuality(q)}
-              accessibilityLabel={q === "AUTO" ? t("qualityAuto") : q}
+              style={styles.sheetOption}
+              accessibilityLabel={t("pip")}
+              onPress={() => {
+                setSheet(null);
+                try { videoViewRef.current?.startPictureInPicture?.(); }
+                catch { showToast(t("pipUnsupported")); }
+              }}
             >
-              <Text style={[styles.sheetOptionText, !available ? styles.sheetOptionTextDisabled : null]}>{q === "AUTO" ? t("qualityAuto") : q}</Text>
-              {effectiveQuality === q ? <Feather name="check" size={17} color={C.purpleBright} /> : null}
+              <View testID="pip-icon" style={styles.pipIcon}><View style={styles.pipIconInner} /></View>
+              <Text style={styles.sheetOptionText}>{t("pip")}</Text>
             </Pressable>
-          );
-        })}
+          ) : null}
+        </View>
       </Sheet>
       <Sheet visible={sheet === "speed"} title={t("speed")} closeLabel={t("close")} onClose={() => setSheet(null)}>
         {[0.5, 0.75, 1, 1.25, 1.5, 2].map((s) => (
@@ -2525,7 +2466,7 @@ export function PlayerPage({
           <Text style={styles.sheetOptionText}>{t("subtitleOff")}</Text>
           {!subtitlesOn ? <Feather name="check" size={17} color={C.purpleBright} /> : null}
         </Pressable>
-        {prefs.subtitleUrl ? <Text style={styles.sheetNote}>{t("subtitleRecentUrl")}: {prefs.subtitleUrl}</Text> : <Text style={styles.sheetNote}>{t("subtitleNoUrl")}</Text>}
+        {prefs.subtitleUrl ? <Text style={styles.sheetNote}>{t("subtitleRecentUrl")}: {maskSubtitleUrl(prefs.subtitleUrl)}</Text> : <Text style={styles.sheetNote}>{t("subtitleNoUrl")}</Text>}
       </Sheet>
       <Sheet visible={sheet === "episodes"} title={t("episodes")} closeLabel={t("close")} onClose={() => { setEpisodeDrawerNotice(false); setSheet(null); }}>
         {sheet === "episodes" && episodeDrawerNotice ? (
@@ -2557,7 +2498,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   subtitleText: {
     color: C.textOnMedia,
     textAlign: "center",
-    backgroundColor: "rgba(0,0,0,0.55)",
+    backgroundColor: C.mediaShade,
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 6,
@@ -2566,24 +2507,26 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   centerMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
   gestureLayer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
   centerRow: { flexDirection: "row", alignItems: "center", gap: 40 },
-  centerRowLandscape: { gap: 72 },
   centerSideBtn: {
     width: 56,
     height: 56,
     borderRadius: 28,
-    backgroundColor: "rgba(0,0,0,0.55)",
+    backgroundColor: C.mediaShade,
     alignItems: "center",
     justifyContent: "center",
   },
   centerMainWrap: { width: 76, height: 76, alignItems: "center", justifyContent: "center" },
   // 尺寸/居中偏移由使用处按 geo.spinnerSize 内联（76 wrap 内
   // 居中，不溢出不压 ±10），此处只留绝对定位
-  centerSpinner: { position: "absolute" },
+  bufferSpinner: { position: "absolute", zIndex: 4 },
+  topSourceWrap: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "34%" },
+  topSource: { color: C.textOnMedia2, fontSize: 13 },
+  errorSub: { color: C.textOnMedia2, fontSize: 13, lineHeight: 18, textAlign: "center" },
   centerMainBtn: {
     width: 64,
     height: 64,
     borderRadius: 32,
-    backgroundColor: "rgba(0,0,0,0.55)",
+    backgroundColor: C.mediaShade,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2595,7 +2538,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   // 下移避顶栏，横屏仍上移 66），基样式不带死值偏移。容器只
   // 管纵向居中+偏移，pill 靠 alignSelf 横向居中（全宽/半宽同）
   hudWrap: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, justifyContent: "center" },
-  hudPill: { alignSelf: "center", backgroundColor: "rgba(0,0,0,0.65)", borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
+  hudPill: { alignSelf: "center", backgroundColor: C.mediaShade, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
   hudText: { color: C.textOnMedia, fontSize: 14 },
   // S14 同 hudWrap 偏移避让：不居中压 ±10 钮（56，顶缘屏心-28）
   seekInd: { position: "absolute", top: 0, bottom: 0, width: "50%", justifyContent: "center" },
@@ -2605,11 +2548,10 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     width: 64,
     height: 64,
     borderRadius: 32,
-    backgroundColor: "rgba(0,0,0,0.55)",
+    backgroundColor: C.mediaShade,
     alignItems: "center",
     justifyContent: "center",
   },
-  pausedBtnText: { color: C.textOnMedia, fontSize: 26 },
   announceHidden: { position: "absolute", width: 1, height: 1, opacity: 0 },
   errorMask: {
     position: "absolute",
@@ -2621,18 +2563,12 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     justifyContent: "center",
     paddingHorizontal: 24,
   },
-  errorPoster: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0 },
-  errorPosterImg: { width: "100%", height: "100%" },
-  errorPosterFallback: { width: "100%", height: "100%", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 8 },
-  errorPosterInitial: { color: C.textOnMedia, fontSize: 34, fontWeight: "700" },
-  errorPosterSource: { color: C.textOnMedia2, fontSize: 12, textAlign: "center" },
   // 海报压暗单层 .55（同骨架 posterShade），不与遮罩底色双层叠暗
-  errorPosterShade: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.55)" },
   errorInner: { width: "100%", maxWidth: playerLayout.errorMaxWidth, alignItems: "center", gap: 14 },
   errorIcon: {
     width: 64, height: 64, borderRadius: 32,
-    backgroundColor: "rgba(255,255,255,0.1)",
-    borderWidth: 1, borderColor: "rgba(255,255,255,0.18)",
+    backgroundColor: C.mediaTrack,
+    borderWidth: 1, borderColor: C.mediaBorder,
     alignItems: "center", justifyContent: "center",
   },
   errorTitle: { color: C.textOnMedia, fontSize: 17, lineHeight: 20, fontWeight: "700", textAlign: "center" },
@@ -2647,27 +2583,12 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     paddingLeft: 6 + leftInset,
     paddingRight: 6 + rightInset,
     paddingTop: topbarPaddingTop,
-    backgroundColor: "rgba(0,0,0,0.35)",
+    backgroundColor: C.mediaShade,
   },
   topbarLandscape: { paddingTop: 2 },
   topbarError: { backgroundColor: "transparent" },
   topBtn: { width: 40, height: 44, alignItems: "center", justifyContent: "center" },
-  topBtnText: { color: C.textOnMedia, fontSize: 20 },
   topTitle: { flex: 1, color: C.textOnMedia, fontSize: 15, fontWeight: "600" },
-  topIconBtn: { minWidth: 48, height: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 2 },
-  topIconText: { fontSize: 15 },
-  topIconLabel: { color: C.textOnMedia, fontSize: 11, marginTop: 1 },
-  lockBtn: {
-    position: "absolute",
-    right: 8 + rightInset,
-    top: "36%",
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: "rgba(0,0,0,0.5)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
   lockedBadge: {
     position: "absolute",
     right: 8 + rightInset,
@@ -2675,16 +2596,15 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: "rgba(0,0,0,0.5)",
+    backgroundColor: C.mediaShade,
     alignItems: "center",
     justifyContent: "center",
   },
-  lockBtnText: { fontSize: 15 },
   // 容器透明底+顶部垫层（paddingTop 渲染处取
   // metrics.progressHitPadTop），栏底色移 bottomBg 绝对层
   // （top=垫层）保视觉栏高；直播垫层 0 背景层贴顶同旧视觉。
   bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "transparent", paddingLeft: (compactControls ? 6 : 10) + leftInset, paddingRight: (compactControls ? 6 : 10) + rightInset, paddingBottom: bottomPadding },
-  bottomBg: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.35)" },
+  bottomBg: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: C.mediaShade },
   // track 视觉高 20 横竖一致（metrics.progressH）；
   // progressRow 高 44+上下负 margin -12（流高仍
   // 20），track hitSlop 12/12 扩张区落在行界内触摸高 44。
@@ -2693,14 +2613,14 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   progressRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 0, height: 44, marginTop: -12, marginBottom: -12 },
   timeText: { color: C.textOnMedia, fontSize: 13, lineHeight: 15, minWidth: 40, textAlign: "center" },
   track: { flex: 1, height: 20, justifyContent: "center" },
-  trackBuffered: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.45)" },
+  trackBuffered: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: C.mediaTrack },
   trackPlayed: { position: "absolute", left: 0, height: 4, borderRadius: 2, backgroundColor: C.purple },
   trackThumb: { position: "absolute", width: 14, height: 14, borderRadius: 7, backgroundColor: C.textOnMedia, marginLeft: -7 },
   controls: { flexDirection: "row", alignItems: "center" },
   // controlsH 36 为视觉/布局高；每钮 hitSlop 上下各 4 补触摸高 44。
   ctlBtn: { width: compactControls ? 36 : 38, height: 36, alignItems: "center", justifyContent: "center" },
   ctlBtnWide: { width: compactControls ? 40 : 44, height: 36, alignItems: "center", justifyContent: "center" },
-  transitionMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.45)", alignItems: "center", justifyContent: "center" },
+  transitionMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.mediaShade, alignItems: "center", justifyContent: "center" },
   pipIcon: { width: 22, height: 16, borderWidth: 2, borderColor: C.textOnMedia, borderRadius: 3, justifyContent: "flex-end", alignItems: "flex-end", padding: 1 },
   pipIconInner: { width: 8, height: 6, backgroundColor: C.textOnMedia, borderRadius: 1 },
   ctlText: { color: C.textOnMedia, fontSize: 17 },
@@ -2712,31 +2632,6 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   contentTitle: { color: C.text, fontSize: 17, fontWeight: "700" },
   contentMeta: { color: C.muted, fontSize: 13, marginTop: 5, minHeight: 18 },
 
-  sourceCard: {
-    flexDirection: "column",
-    alignItems: "stretch",
-    backgroundColor: C.surface,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    marginTop: 14,
-    gap: 10,
-  },
-  sourceCardTop: { flexDirection: "row", alignItems: "center", gap: 10 },
-  sourceMain: { flex: 1 },
-  sourceName: { color: C.text, fontSize: 14, fontWeight: "600" },
-  sourceSub: { color: C.muted, fontSize: 13, marginTop: 2, minHeight: 18 },
-  sourceSwitch: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 12, paddingVertical: 8, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
-  sourceSwitchText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
-  synopsis: { marginTop: 14 },
-  synopsisText: { color: C.text2, fontSize: 14, lineHeight: 21 },
-  synopsisToggle: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center" },
-  synopsisToggleText: { color: C.purpleBright, fontSize: 13 },
-  section: { marginTop: 18 },
-  sectionTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10, minHeight: 18 },
-  episodesHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  epOrderBtn: { paddingHorizontal: 8, paddingVertical: 6, minHeight: 44, justifyContent: "center" },
-  epOrderText: { color: C.purpleBright, fontSize: 13 },
   rangeRow: { gap: 8, flexDirection: "row", marginBottom: 10 },
   chip: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
   chipActive: { backgroundColor: C.selected },
@@ -2747,9 +2642,6 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   epBtnCurrent: { backgroundColor: C.purple },
   epBtnText: { color: C.text2, fontSize: 14 },
   epBtnTextCurrent: { color: C.onPurple, fontWeight: "700" },
-  relatedTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
-  gridWrap: { flexDirection: "row", flexWrap: "wrap", marginHorizontal: -5 },
-  gridCell: { width: "33.333%", paddingHorizontal: 5, marginBottom: 14 },
   sheetNote: { color: C.muted, fontSize: 13, marginBottom: 10 },
   sheetOption: {
     flexDirection: "row",
@@ -2763,8 +2655,5 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     minHeight: 52,
   },
   sheetOptionOn: { borderWidth: 1, borderColor: C.purple },
-  sheetOptionDisabled: { opacity: 0.4 },
   sheetOptionText: { color: C.text, fontSize: 14 },
-  sheetOptionTextDisabled: { color: C.muted },
-  sheetCheck: { color: C.purpleBright, fontSize: 15 },
 });

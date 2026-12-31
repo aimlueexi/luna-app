@@ -4,7 +4,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Share, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
-import { GradientFill } from "./GradientFill";
 import {
   canBeDefaultSource,
   ensureDefaultSource,
@@ -611,7 +610,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
           accessibilityState={{ disabled: writeDisabled }}
           onPress={() => openAdd()}
         >
-          {writeDisabled ? null : <GradientFill />}
+
           <Feather name="plus" size={14} color={writeDisabled ? C.disabledText : C.onPurple} /><Text style={[styles.opPrimaryText, writeDisabled ? styles.opDisabledText : null]}>{t("addVideo")}</Text>
         </Pressable>
         <Pressable
@@ -644,7 +643,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
           accessibilityState={{ disabled: diagDisabled }}
           onPress={onDiagnose}
         >
-          {diagDisabled || C.diagBtnBg !== C.purple ? null : <GradientFill />}
+
           <Text style={[styles.diagBtnText, diagDisabled ? styles.opDisabledText : null]}>
             {diagLabel}
           </Text>
@@ -758,14 +757,14 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
         <TextInput style={styles.textInputFull} value={detailUrl} onChangeText={setDetailUrl} placeholder={t("detailUrlOptional")} placeholderTextColor={C.muted} accessibilityLabel={t("detailUrlLabel")} autoCapitalize="none" autoCorrect={false} editable={hydrated} />
         <SettingSwitch label={t("setDefaultSource")} on={isDefault} onToggle={() => setIsDefault(!isDefault)} disabled={!hydrated} />
         <SettingSwitch label={t("adultSource")} on={isAdult} onToggle={() => setIsAdult(!isAdult)} disabled={!hydrated} />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={saveSource}><GradientFill />
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={saveSource}>
           <Text style={styles.primaryBtnText}>{t("save")}</Text>
         </Pressable>
       </Sheet>
 
       <Sheet visible={showImport} title={t("importVideo")} closeLabel={t("close")} onClose={() => setShowImport(false)}>
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseFileImport")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void pickFile()}>
-          <GradientFill />
+
           <Text style={styles.primaryBtnText}>{t("chooseFileImport")}</Text>
         </Pressable>
         <View style={styles.fieldRow}>
@@ -787,7 +786,7 @@ export function VideoSourcePage({ ctx }: { ctx: AppCtx }) {
           editable={hydrated}
         />
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("importJson")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => importFromText(importText)}>
-          <GradientFill />
+
           <Text style={styles.primaryBtnText}>{t("importJson")}</Text>
         </Pressable>
       </Sheet>
@@ -1017,7 +1016,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
     <View>
       <View style={styles.ops}>
         <Pressable style={[styles.opPrimary, !hydrated ? styles.opDisabled : null]} accessibilityLabel={t("addLive")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => { logFeedback("操作 直播源 新增添加 打开"); setShowAdd(true); }}>
-          {hydrated ? <GradientFill /> : null}
+
           <Feather name="plus" size={14} color={hydrated ? C.onPurple : C.disabledText} /><Text style={[styles.opPrimaryText, !hydrated ? styles.opDisabledText : null]}>{t("addLive")}</Text>
         </Pressable>
         <Pressable style={[styles.opGhost, !hydrated ? styles.opDisabled : null]} accessibilityLabel={t("import")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => { logFeedback("操作 直播源 导入 打开点击"); setShowImport(true); }}>
@@ -1129,14 +1128,14 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
         <TextInput style={styles.textInputFull} value={addName} onChangeText={setAddName} placeholder={t("sourceName")} placeholderTextColor={C.muted} accessibilityLabel={t("sourceName")} editable={hydrated} />
         <TextInput style={styles.textInputFull} value={addUrl} onChangeText={setAddUrl} placeholder={t("m3uUrl")} placeholderTextColor={C.muted} accessibilityLabel={t("m3uUrl")} autoCapitalize="none" autoCorrect={false} editable={hydrated} />
         <TextInput style={styles.textInputFull} value={addEpg} onChangeText={setAddEpg} placeholder={t("epgUrlOptional")} placeholderTextColor={C.muted} accessibilityLabel={t("epgUrlLabel")} autoCapitalize="none" autoCorrect={false} editable={hydrated} />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={saveLiveSource}><GradientFill />
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("save")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={saveLiveSource}>
           <Text style={styles.primaryBtnText}>{t("save")}</Text>
         </Pressable>
       </Sheet>
 
       <Sheet visible={showImport} title={t("importLive")} closeLabel={t("close")} onClose={() => setShowImport(false)}>
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseFileImport")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void pickFile()}>
-          <GradientFill />
+
           <Text style={styles.primaryBtnText}>{t("chooseFileImport")}</Text>
         </Pressable>
         <View style={styles.fieldRow}>
@@ -1158,7 +1157,7 @@ export function LiveSourcePage({ ctx }: { ctx: AppCtx }) {
           editable={hydrated}
         />
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("import")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => importFromText(importText)}>
-          <GradientFill />
+
           <Text style={styles.primaryBtnText}>{t("import")}</Text>
         </Pressable>
       </Sheet>
@@ -1349,7 +1348,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
         <Text style={styles.settingRowDesc}>{t("tvboxIntroText")}</Text>
       </View>
       <Pressable style={styles.primaryBtn} accessibilityLabel={t("importTvbox")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => { logFeedback("操作 TVBox 导入 打开点击"); setImportOpen(true); }}>
-        {hydrated ? <GradientFill /> : null}
+
         <Text style={styles.primaryBtnText}>{t("importTvbox")}</Text>
       </Pressable>
       {tvboxSubs.length === 0 ? (
@@ -1393,7 +1392,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
 
       <Sheet visible={importOpen} title={t("importTvbox")} closeLabel={t("close")} onClose={() => setImportOpen(false)}>
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseTvboxFile")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void pickFile()}>
-          <GradientFill />
+
           <Text style={styles.primaryBtnText}>{t("chooseTvboxFile")}</Text>
         </Pressable>
         <View style={styles.fieldRow}>
@@ -1415,7 +1414,7 @@ export function TvboxPage({ ctx }: { ctx: AppCtx }) {
           editable={hydrated}
         />
         <Pressable style={styles.primaryBtn} accessibilityLabel={t("importJson")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => importFromText(paste)}>
-          <GradientFill />
+
           <Text style={styles.primaryBtnText}>{t("importJson")}</Text>
         </Pressable>
       </Sheet>

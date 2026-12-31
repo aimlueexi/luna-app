@@ -245,7 +245,7 @@ describe("H1 换源池下一波启动 / 搜索段不饿死详情", () => {
   });
 });
 
-describe("M1 搜索 srcCount 同源重复不虚增", () => {
+describe("M1 搜索同源重复合并单行（零计数）", () => {
   const search = async () => {
     const u = await render(<App />);
     await fireEvent.press(u.getByLabelText("搜索"));
@@ -253,7 +253,7 @@ describe("M1 搜索 srcCount 同源重复不虚增", () => {
     return u;
   };
 
-  it("同源 2 条重复 + 另一源 1 条：srcCount=2 不是 3", async () => {
+  it("同源 2 条重复 + 另一源 1 条：合并单行不虚增", async () => {
     await seed({ history: [] });
     rule = (u) => {
       if (!u.includes("wd=")) return undefined;
@@ -262,13 +262,15 @@ describe("M1 搜索 srcCount 同源重复不虚增", () => {
       return jsonRes({ list: [] });
     };
     const u = await search();
-    await waitFor(() => u.getByText("1 个结果 · 2 个源"), { timeout: 6000 });
-    expect(u.getAllByLabelText(TITLE)).toHaveLength(1);
-    expect(u.getByText(/2 个源 · 2024/)).toBeTruthy();
+    await waitFor(() => u.getByText(TITLE), { timeout: 6000 });
+    expect(u.getAllByTestId(/^search-row-/)).toHaveLength(1); // 合并单行
+    expect(u.queryByText(/\d+ 个结果/)).toBeNull(); // 零计数
+    expect(u.getByText(/2024 · 电视剧/)).toBeTruthy();
+    expect(u.queryByText(/个源/)).toBeNull();
     expect(u.queryByText(/3 个源/)).toBeNull();
   });
 
-  it("仅同源 3 条重复：srcCount=1，区头右 1 个结果 · 1 个源", async () => {
+  it("仅同源 3 条重复：合并单行、零计数", async () => {
     await seed({ history: [] });
     rule = (u) => {
       if (!u.includes("wd=")) return undefined;
@@ -276,9 +278,11 @@ describe("M1 搜索 srcCount 同源重复不虚增", () => {
       return jsonRes({ list: [] });
     };
     const u = await search();
-    await waitFor(() => u.getByText("1 个结果 · 1 个源"), { timeout: 6000 });
-    expect(u.getAllByLabelText(TITLE)).toHaveLength(1);
-    expect(u.getByText(/1 个源 · 2024/)).toBeTruthy();
+    await waitFor(() => u.getByText(TITLE), { timeout: 6000 });
+    expect(u.getAllByTestId(/^search-row-/)).toHaveLength(1); // 合并单行
+    expect(u.queryByText(/\d+ 个结果/)).toBeNull(); // 零计数
+    expect(u.getByText(/2024 · 电视剧/)).toBeTruthy();
+    expect(u.queryByText(/个源/)).toBeNull();
     expect(u.queryByText(/3 个源/)).toBeNull();
   });
 });
@@ -355,8 +359,8 @@ describe("L2 query/fragment 含 .m3u8 不误判直链", () => {
   });
 });
 
-describe("L3 区头计数同轮单调不回退", () => {
-  it("A 先到显 1 源、B 后到显 2 源、C 空落定仍 2 源不回退不跳源名", async () => {
+describe("L3 搜索渐进合并单行不回退", () => {
+  it("A 先到单行、B 后到仍单行、C 空落定不回退不跳源名", async () => {
     await seed({ history: [] });
     const bGate = deferred<any>();
     const cGate = deferred<any>();
@@ -370,16 +374,15 @@ describe("L3 区头计数同轮单调不回退", () => {
     const u = await render(<App />);
     await fireEvent.press(u.getByLabelText("搜索"));
     await fireEvent.changeText(u.getByLabelText(/搜索片名/), TITLE);
-    // A 先到：同名合并单卡已上屏（搜索中区头只显已查进度，计数
-    // 落定后才显，故以卡片上屏为渐进同步点）
-    await waitFor(() => expect(u.getAllByLabelText(TITLE).length).toBeGreaterThan(0),
+    // A 先到：同名合并单行已上屏（零文案，以行上屏为渐进同步点）
+    await waitFor(() => expect(u.getAllByTestId(/^search-row-/)).toHaveLength(1),
       { timeout: 6000 });
     await act(async () => { bGate.resolve(null); });
     await act(async () => { cGate.resolve(null); });
-    // 全源落定：区头 1 个结果 · 2 个源（C 空不回退、不显源名）
-    await waitFor(() => expect(u.getByText("1 个结果 · 2 个源")).toBeTruthy(),
+    // 全源落定：仍合并单行、零计数（C 空不回退、不显源名）
+    await waitFor(() => expect(u.getAllByTestId(/^search-row-/)).toHaveLength(1),
       { timeout: 6000 });
-    expect(u.getAllByLabelText(TITLE)).toHaveLength(1);
+    expect(u.queryByText(/\d+ 个结果|\d+ 个源/)).toBeNull();
     expect(u.queryByText(/源站结果|源A|源B/)).toBeNull();
   });
 });

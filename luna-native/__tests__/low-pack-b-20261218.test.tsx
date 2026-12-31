@@ -204,10 +204,15 @@ describe("包B L04 文案与日志", () => {
 });
 
 describe("包B L08-L13 UI 适配", () => {
-  it("L08 全屏钮标签/selected/44宽；L09 PiP 专用图标不与全屏同形", async () => {
+  it("L08 全屏钮标签/selected/44宽；L09 PiP 在更多抽屉专用图标不与全屏同形", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
+    expect(utils.queryByTestId("pip-icon")).toBeNull(); // 不常驻顶栏
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await waitFor(() => utils.getByTestId("player-more-drawer"), WAIT);
     expect(utils.queryByTestId("pip-icon")).not.toBeNull();
+    utils.getByLabelText("画中画");
+    await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
     const btn = fsBtn(utils);
     expect(StyleSheet.flatten(btn.props.style)?.width).toBeGreaterThanOrEqual(44);
     expect(btn.props.accessibilityState?.selected).toBe(false);
@@ -216,13 +221,14 @@ describe("包B L08-L13 UI 适配", () => {
     expect(exitBtn.props.accessibilityState?.selected).toBe(true);
   }, 40000);
 
-  it("L10 横屏隐藏导航栏+顶栏微标签，退横恢复导航栏", async () => {
+  it("L10 横屏隐藏导航栏、音量假控件全删，退横恢复导航栏", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
-    expect(utils.queryByText("音量")).not.toBeNull(); // 竖屏微标签在
+    expect(utils.queryByText("音量")).toBeNull(); // 音量钮/微标签全删
+    expect(utils.queryByLabelText("音量")).toBeNull();
     await enterLandscape(utils);
     await waitFor(() => expect(navSetVisibility).toHaveBeenCalledWith("hidden"), WAIT);
-    expect(utils.queryByText("音量")).toBeNull(); // 横屏紧凑去微标签
+    expect(utils.queryByText("音量")).toBeNull();
     await fireEvent.press(fsBtn(utils));
     await waitFor(() => expect(belowVisible(utils)).toBe(true), WAIT);
     await waitFor(() => expect(navSetVisibility).toHaveBeenCalledWith("visible"), WAIT);
@@ -241,19 +247,23 @@ describe("包B L08-L13 UI 适配", () => {
     expect(restored.props.contentOffset?.y).toBe(320);
   }, 40000);
 
-  it("L12 画面比例适应/填充切换（横屏钮）+持久化", async () => {
+  it("L12 画面比例适应/填充切换（更多抽屉）+持久化", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     expect(utils.getByTestId("player-video-view").props.contentFit).toBe("contain");
     await enterLandscape(utils);
-    await fireEvent.press(utils.getByLabelText(/画面比例.*适应|适应/));
+    expect(utils.queryByLabelText(/适应|填充/)).toBeNull(); // 不常驻
+    await fireEvent.press(utils.getByLabelText("更多"));
+    await waitFor(() => utils.getByLabelText("适应"), WAIT);
+    await fireEvent.press(utils.getByLabelText("适应"));
     await waitFor(() => expect(utils.getByTestId("player-video-view").props.contentFit).toBe("cover"), WAIT);
     await waitFor(async () => {
       const raw = await AsyncStorage.getItem("luna-playback-settings");
       expect(JSON.parse(raw || "{}").aspect).toBe("fill");
     }, WAIT);
-    await fireEvent.press(utils.getByLabelText(/画面比例.*填充|填充/));
+    await fireEvent.press(utils.getByLabelText("填充")); // 抽屉内切换后标签翻转
     await waitFor(() => expect(utils.getByTestId("player-video-view").props.contentFit).toBe("contain"), WAIT);
+    await fireEvent.press(utils.getAllByLabelText("关闭").at(-1)!);
   }, 40000);
 
   it("L13 字幕区内 overlay：竖屏 bottom=底栏实测高+6（A1）、无 strip，横屏 overlay 保留", async () => {
@@ -313,13 +323,13 @@ describe("包B L17/L18", () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     await act(async () => { playerListeners.statusChange?.({ status: "error" }); });
-    await waitFor(() => utils.getByText("无法获取播放地址"), WAIT);
+    await waitFor(() => utils.getByText("播放失败"), WAIT);
     utils.getByTestId("player-skeleton");
     expect(utils.getAllByLabelText("返回")).toHaveLength(1);
     expect(utils.getByLabelText("返回").props.accessibilityState?.disabled).toBeFalsy();
     expect(utils.getAllByLabelText("重试")).toHaveLength(1);
     utils.getByTestId("playback-failure-icon");
-    utils.getByTestId("playback-failure-retry-gradient");
+    utils.getByTestId("playback-failure-retry");
     for (const label of ["暂停", "播放", "上一集", "下一集", "字幕", "画质", "倍速", "选集", "资源", "全屏", "锁定", "音量", "画中画", "播放进度", "切换最快源"]) {
       expect(utils.queryByLabelText(label)).toBeNull();
     }
