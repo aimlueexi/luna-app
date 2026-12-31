@@ -191,6 +191,20 @@ EOF
   tap_xy $xy
 }
 
+# 底栏 tab 固定坐标点按（#50 教训）：tab 文案与页内按钮同名（追剧=详情+追剧钮、
+# 首页/分类/我的亦可能同名），tap_label 元素定位会误匹配页内元素假过；tab 只按比例坐标点
+tap_tab() { # tap_tab <名称> <x比例>
+  local name="$1" fx="$2" w h xy
+  read -r w h <<EOF_TAB
+$(screen_size)
+EOF_TAB
+  [ -n "${w:-}" ] && [ -n "${h:-}" ] || die "cannot get screen size for tab tap: $name"
+  xy="$(python3 -c "print(int($w*$fx), int($h*0.96))")"
+  log "tap tab by coords: $name -> $xy"
+  # shellcheck disable=SC2086
+  tap_xy $xy
+}
+
 shot() { # shot <文件名>：截图失败直接 FAIL，不吞错
   local name="$1" f="$OUT/$1"
   if ! "$ADB" exec-out screencap -p > "$f" 2>>"$LOG"; then
@@ -484,13 +498,13 @@ assert_page "01-home-content" "Fixture Alpha" "$CONTENT_TIMEOUT"
 shot "01-home.png"
 
 # 2/10 分类：分类签 + Fixture 内容
-tap_label "分类" 0.375 0.96
+tap_tab "分类" 0.375
 assert_page "02-category" "全部" "$PAGE_TIMEOUT"
 assert_page "02-category" "Fixture" "$CONTENT_TIMEOUT"
 shot "02-category.png"
 
 # 3/10 搜索：回首页点头部搜索，输入 Fixture，结果含 Fixture Alpha
-tap_label "首页" 0.125 0.96
+tap_tab "首页" 0.125
 sleep 2
 tap_label "搜索" 0.92 0.06
 assert_page "03-search" "搜索片名" "$PAGE_TIMEOUT"
@@ -521,12 +535,12 @@ if wait_text_contains "立即播放" 5; then
 fi
 
 # 6/10 追剧
-tap_label "追剧" 0.625 0.96
-assert_page "06-watchlist" "追剧" "$PAGE_TIMEOUT"
+tap_tab "追剧" 0.625
+assert_page "06-watchlist" "追剧清单" "$PAGE_TIMEOUT"
 shot "06-watchlist.png"
 
 # 7/10 我的：菜单含播放与外观/视频源管理（禁止进网络与代理页截图防 token 入产物）
-tap_label "我的" 0.875 0.96
+tap_tab "我的" 0.875
 assert_page "07-profile" "播放与外观" "$PAGE_TIMEOUT"
 assert_page "07-profile" "视频源管理" "$PAGE_TIMEOUT"
 shot "07-profile.png"
@@ -546,7 +560,7 @@ shot "09-sources.png"
 sleep 2
 
 # 10/10 观看历史（追剧页历史页签；我的页无此入口）
-tap_label "追剧" 0.625 0.96
+tap_tab "追剧" 0.625
 sleep 2
 tap_label "历史" 0.83 0.2
 assert_page "10-history" "观看历史" "$PAGE_TIMEOUT"
@@ -558,7 +572,7 @@ sleep 2
 "$ADB" shell wm size 720x1280 >/dev/null || true
 "$ADB" shell wm density 360 >/dev/null || true
 sleep 3
-tap_label "首页" 0.125 0.96
+tap_tab "首页" 0.125
 sleep 4
 shot "11-home-320.png"
 "$ADB" shell wm size reset >/dev/null || true

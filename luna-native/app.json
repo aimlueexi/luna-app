@@ -18,7 +18,12 @@
       }
     },
     "plugins": [
-      "expo-video",
+      [
+        "expo-video",
+        {
+          "supportsPictureInPicture": true
+        }
+      ],
       "expo-font",
       "expo-sharing",
       "expo-screen-orientation",
