@@ -8,7 +8,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Animated, Pressable, Share, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
-import { displayTimeLeft, normalizeTitle, normalizeUrlKey, stripSeasonSuffix, type VideoItem, type VideoSource } from "./data";
+import { displayTimeLeft, normalizeTitle, normalizeUrlKey, playButtonLabel, stripSeasonSuffix, type VideoItem, type VideoSource } from "./data";
+import { belowSectionsForPhase } from "./PlaybackFailure";
 import { BelowSection } from "./BelowSection";
 import { episodeStatusText } from "./playerMeta";
 import { catLabel, type LangCode } from "./i18n";
@@ -94,12 +95,19 @@ export function DetailPage({
   // 单集（电影/短片）判定：集数 ≤1 且详情 enrich 已结束（加载中不算，避免剧集先闪成单集）
   const singleEp = (item.episodes || 1) <= 1 && !loading;
   const inWatchlist = myWatchlist.includes(item.id);
+  // B3-26 文案口径：电影正片(playNow)/电视剧第1集/综艺第1期；
+  // 加载中集数未知不判单集，按类目口径（综艺先行）
+  const playNoun = playButtonLabel(item);
+  const isVariety = playNoun.key === "playEp1Variety";
   const playLabel =
     histEntry && (histEntry.currentEpisode || 1) > 1
-      ? tf("resumeEpBtn", { v0: histEntry.currentEpisode })
-      : singleEp
-        ? t("playNow")
-        : t("playEp1");
+      // 整改 L5：综艺续播用「第N期」不混「第N集」
+      ? tf(isVariety ? "resumeEpBtnVariety" : "resumeEpBtn", { v0: histEntry.currentEpisode })
+      : isVariety
+        ? t("playEp1Variety")
+        : singleEp
+          ? t("playNow")
+          : t(playNoun.key === "playNow" && loading ? "playEp1" : playNoun.key);
   const doPlay = (ep: number) => {
     // 不先关详情：取详情期间详情承接，播放器就绪后由 App 关闭（不闪首页）
     onPlay(item, ep);
@@ -179,7 +187,7 @@ export function DetailPage({
         </View>
       ) : null}
 
-      <Animated.ScrollView style={styles.flex} onScroll={onScroll} scrollEventThrottle={16} contentContainerStyle={styles.content}>
+      <Animated.ScrollView style={styles.flex} showsVerticalScrollIndicator={false} onScroll={onScroll} scrollEventThrottle={16} contentContainerStyle={styles.content}>
         {/* 头图海报左置（第二批）：2:3 海报完整不裁，信息右置 */}
         <View style={styles.header}>
           <Pressable style={styles.backBtn} onPress={onClose} accessibilityRole="button" accessibilityLabel={t("close")}>
@@ -243,6 +251,7 @@ export function DetailPage({
           ) : null}
 
           <BelowSection
+            sections={belowSectionsForPhase(failed ? "failed" : "playing")}
             item={item}
             t={t}
             tf={tf}
@@ -315,7 +324,7 @@ const makeStyles = (C: ThemeTokens, insets: { top: number }) =>
   miniTitle: { flex: 1, color: C.text, fontSize: 15, fontWeight: "600" },
   miniPlay: { backgroundColor: C.purple, borderRadius: 999, overflow: "hidden", paddingHorizontal: 14, paddingVertical: 8, minHeight: 44, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5 },
   miniPlayText: { color: C.onPurple, fontSize: 13, fontWeight: "600" },
-  header: { paddingHorizontal: 16, paddingTop: insets.top + 8 },
+  header: { paddingHorizontal: 16, paddingTop: insets.top + 8, minHeight: insets.top + 221 },
   backBtn: { width: 40, height: 44, alignItems: "flex-start", justifyContent: "center" },
   headerRow: { flexDirection: "row", gap: 14, alignItems: "flex-end", marginTop: 4 },
   headerPosterWrap: { width: 110, aspectRatio: 2 / 3, borderRadius: 14, overflow: "hidden", backgroundColor: C.surface2 },

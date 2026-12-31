@@ -111,7 +111,7 @@ export function playerGeometry(input: PlayerGeometryInput) {
   const fs = input.fontScale;
   const fsEff = typeof fs === "number" && Number.isFinite(fs) && fs > 0 ? fs : 1;
   const s = clamp(0.85, fsEff, 1.3);
-  const budgetNormal = 2 * Math.ceil(20 * s) + 4;
+  const budgetNormal = 2 * Math.ceil(18 * s) + 4;
   const budgetCompact = 2 * Math.ceil(16 * s) + 4;
   const budgetTiny = 2 * Math.ceil(14 * s) + 4;
   // baseCap 竖 clamp(16, zoneH/2-42-it, 40)、横恒 40：竖屏未触
@@ -137,8 +137,10 @@ export function playerGeometry(input: PlayerGeometryInput) {
   // compact 即 tiny，不再另设 fs 门槛）。控件隐/字幕轨关时
   // 照常派生（档位不随显隐跳变，与 compact 同口径）。
   const subtitleTiny = !input.landscape && input.w <= 320 && subtitleCompact;
-  const subtitleFontSize = subtitleTiny ? 11 : subtitleCompact ? 12 : 15;
-  const subtitleLineHeight = subtitleTiny ? 14 : subtitleCompact ? 16 : 20;
+  // B3-34 字幕字号下调：竖屏常态 13/18、横屏常态 14/18
+  // （旧 15/20 过大压画面）；compact/tiny 档不变
+  const subtitleFontSize = subtitleTiny ? 11 : subtitleCompact ? 12 : input.landscape ? 14 : 13;
+  const subtitleLineHeight = subtitleTiny ? 14 : subtitleCompact ? 16 : 18;
   const subtitleBudgetH = subtitleTiny ? budgetTiny : subtitleCompact ? budgetCompact : budgetNormal;
   const subtitleMaxWidth = Math.max(0, Math.min(input.w - 32 - (insets.left || 0) - (insets.right || 0), 720));
   // 中心上移仍按旧 compact/normal budget 派生（中心三钮位置

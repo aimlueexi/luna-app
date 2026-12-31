@@ -675,7 +675,7 @@ describe("审查 H3 autoPlay 最后一集 ended 重播 / H2 旧 attempt 迟到�
 });
 
 // ================= 审查 H1 partial 按域放行 + Low14 chips（App） =================
-describe("审查 H1 partial 按域 settled 放行 / Low14 豆瓣 chips", () => {
+describe("审查 H1 partial 按域 settled 放行 / Low14 chips（豆瓣标签行已删）", () => {
   const origGetItem = AsyncStorage.getItem.bind(AsyncStorage);
   const res = (body: any) => ({
     ok: true, status: 200, headers: { get: () => null },
@@ -753,16 +753,30 @@ describe("审查 H1 partial 按域 settled 放行 / Low14 豆瓣 chips", () => {
     expect(reads).not.toContain("luna-watch-history");
     expect(reads).not.toContain("luna-language");
   });
-  it("Low14 豆瓣 chips 触控高>=44 + 选中态 role/state", async () => {
+  it("Low14 首页无豆瓣 chips（B3-30）；分类 chips 触控高>=44 + 选中态 role/state", async () => {
     await seedApp({ "luna-douban-movie-tags": ["热门", "最新"] });
+    (globalThis as any).fetch = jest.fn(async (url: string) => {
+      const u = unwrapProxyUrl(url);
+      if (u.includes("search_subjects")) {
+        return res({ subjects: [{ id: "d1", title: "豆瓣片", cover: "", url: "https://movie.douban.com/subject/1", year: 2024 }] });
+      }
+      return res({
+        list: [{ vod_id: 1, vod_name: "首页最新片", vod_pic: "", type_name: "电视剧", vod_year: 2024, vod_play_url: "第1集$https://a.com/1.m3u8" }],
+        class: [{ type_id: 1, type_name: "电影" }, { type_id: 2, type_name: "电视剧" }],
+      });
+    });
     const u = await render(<App />);
-    await waitFor(() => u.getByText("热门"), { timeout: 6000 });
-    const chipText = u.getByText("热门");
-    const pressable = [chipText, ...ancestors(chipText)]
-      .find((n) => n.props?.onPress || n.props?.accessibilityRole);
+    await waitFor(() => u.getByText("豆瓣片"), { timeout: 6000 });
+    expect(u.queryByText("热门")).toBeNull(); // 豆瓣标签行已删
+    expect(u.queryByLabelText("热门")).toBeNull();
+    // chip 触控高/选中态覆盖转到仍用 styles.chip 的分类 chips
+    await fireEvent.press(u.getByLabelText("分类"));
+    await waitFor(() => u.getAllByText("电影").length > 0, { timeout: 6000 });
+    const pressable = ["全部", "电影", "电视剧"]
+      .flatMap((label) => u.queryAllByLabelText(label))
+      .find((n: any) => n.props?.accessibilityState?.selected === true);
     expect(pressable).toBeTruthy();
-    expect(["button", "tab"]).toContain(pressable.props.accessibilityRole);
-    expect(pressable.props.accessibilityState?.selected).toBe(true);
+    if (!pressable) throw new Error("分类 chips 无选中态 pressable");
     const s = flat(pressable.props?.style);
     const hs = pressable.props.hitSlop || {};
     const effH = (s.minHeight || 0) + (hs.top || 0) + (hs.bottom || 0);

@@ -328,30 +328,40 @@ describe("① 豆瓣加载自动重试（上限2/500ms/首败不闪失败行）"
     expect(doubanReqs()).toHaveLength(1);
   });
 
-  it("D6 重试等待期切标签：旧标签重试不发、迟到不写，新标签正常加载", async () => {
-    await seed([src(1)]);
+  it("D6 重试等待期切类型：旧重试不发、迟到不写，新类型正常加载（B3-30 经设置切换）", async () => {
+    // 两类型标签表都含热门：切类型只换 type 不换 tag，避免 type/tag
+    // 两段式纠正的中间请求干扰「旧重试作废」判定（中间请求另见报告观察项）
+    await seed([src(1)], {
+      "luna-douban-movie-tags": ["热门", "最新"],
+      "luna-douban-tv-tags": ["热门", "最新"],
+    });
     const calls: Record<string, number> = {};
     rule = (u) => {
       if (u.includes("search_subjects")) {
-        const tag = doubanTagOf(u);
-        calls[tag] = (calls[tag] || 0) + 1;
-        if (tag === "最新") return res({}, 503);
+        const key = `${/type=([^&]+)/.exec(u)?.[1]}:${doubanTagOf(u)}`;
+        calls[key] = (calls[key] || 0) + 1;
+        if (key === "tv:热门") return res({}, 503);
         return subjects("热门标签片");
       }
       return cmsBase(true)(u);
     };
     const u = await renderHome("热门标签片");
     useFake();
-    await actFire(() => fireEvent.press(u.getByText("最新")));
+    // B3-30 首页标签行已删：经 我的→推荐与过滤 切电视剧
+    await actFire(() => fireEvent.press(u.getByLabelText("我的")));
+    await actFire(() => fireEvent.press(u.getByText("推荐与过滤")));
+    await actFire(() => fireEvent.press(u.getByLabelText("电视剧")));
     await act(async () => {});
-    expect(calls["最新"]).toBe(1);
+    expect(calls["tv:热门"]).toBe(1);
     expect(u.queryByText(FAIL_ROW)).toBeNull(); // 首败保持 loading
-    await advance(250); // 重试等待期中途切回热门
-    await actFire(() => fireEvent.press(u.getByText("热门")));
+    await advance(250); // 重试等待期中途切回电影
+    await actFire(() => fireEvent.press(u.getByLabelText("电影")));
     await act(async () => {});
     await advance(2000);
-    expect(calls["最新"]).toBe(1); // 旧重试被作废
-    expect(calls["热门"]).toBe(2);
+    await actFire(() => fireEvent.press(u.getByLabelText("首页")));
+    await act(async () => {});
+    expect(calls["tv:热门"]).toBe(1); // 旧重试被作废
+    expect(calls["movie:热门"]).toBe(2);
     expect(u.queryByText("热门标签片")).toBeTruthy();
     expect(u.queryByText(FAIL_ROW)).toBeNull();
   });
@@ -856,7 +866,7 @@ describe("④ 封顶 4000 与独立落态", () => {
         // 且其余剥后挂死时 4 秒内启动不了；包含候选须由首波剥后
         // 任务返回，场景才成立（旧场景候选挂原名任务永不到达）
         if (wdSourceOf(u) === 1 && wdOf(u) === "家族计划") {
-          return res({ list: [vod("家族计划外传")] }); // tier2 包含候选
+          return res({ list: [vod("家族计划外传", { vod_id: 9101 })] }); // tier2 包含候选
         }
         return gate(u); // 其余挂死（不响应 abort）
       }
@@ -872,7 +882,10 @@ describe("④ 封顶 4000 与独立落态", () => {
     await advance(1);
     await act(async () => {});
     expect(u.queryByText("立即播放")).toBeTruthy();
-    expect(u.getAllByText("家族计划外传").length).toBeGreaterThan(0);
+    // B3-18 元信息锁定首开（豆瓣标题），候选身份以详情 enrich 的 ids 证明采用外传
+    expect(u.getAllByText("家族计划 第二季").length).toBeGreaterThan(0);
+    expect(u.queryByText("家族计划外传")).toBeNull();
+    expect(requested.some((e) => e.u.includes("ids=9101"))).toBe(true);
     expect(u.queryByTestId("douban-open-loading")).toBeNull();
   });
 
@@ -926,15 +939,18 @@ describe("④ 封顶 4000 与独立落态", () => {
       if (u.includes("search_subjects")) return subjects("家族计划 第二季");
       if (u.includes("wd=")) {
         return wdOf(u) === "家族计划"
-          ? res({ list: [vod("家族计划外传")] }) // 更短
-          : res({ list: [vod("家族计划特别篇")] }); // 原名候选
+          ? res({ list: [vod("家族计划外传", { vod_id: 9101 })] }) // 更短
+          : res({ list: [vod("家族计划特别篇", { vod_id: 9102 })] }); // 原名候选
       }
       return cmsBase(false)(u);
     };
     const u = await renderHome("家族计划 第二季");
     await fireEvent.press(u.getByLabelText("家族计划 第二季"));
     await waitFor(() => u.getByText("立即播放"), { timeout: 3000 });
-    expect(u.getAllByText("家族计划特别篇").length).toBeGreaterThan(0);
+    // B3-18 标题锁定豆瓣首开；原名候选优先以 enrich ids=9102（特别篇）证明，未采用外传 9101
+    expect(u.getAllByText("家族计划 第二季").length).toBeGreaterThan(0);
+    expect(requested.some((e) => e.u.includes("ids=9102"))).toBe(true);
+    expect(requested.some((e) => e.u.includes("ids=9101"))).toBe(false);
     expect(wdList()).toContain("1:家族计划");
   });
 });
@@ -1686,7 +1702,7 @@ describe("⑤ 退步5 两阶段封顶：4秒包含落定/无包含迟到精确�
     rule = (u) => {
       if (u.includes("search_subjects")) return subjects(ORIG);
       if (u.includes("wd=")) {
-        if (wdSourceOf(u) === 1 && wdOf(u) === STRIP) return res({ list: [vod("家族计划外传")] });
+        if (wdSourceOf(u) === 1 && wdOf(u) === STRIP) return res({ list: [vod("家族计划外传", { vod_id: 9101 })] });
         return gate(u);
       }
       return cmsBase(false)(u);
@@ -1698,12 +1714,16 @@ describe("⑤ 退步5 两阶段封顶：4秒包含落定/无包含迟到精确�
     await advance(4000);
     await act(async () => {});
     expect(u.queryByText("立即播放")).toBeTruthy();
-    expect(u.getAllByText("家族计划外传").length).toBeGreaterThan(0);
+    // B3-18 标题锁定豆瓣首开；包含候选采用以 enrich ids=9101 证明
+    expect(u.getAllByText(ORIG).length).toBeGreaterThan(0);
+    expect(requested.some((e) => e.u.includes("ids=9101"))).toBe(true);
     await act(async () => {
       gates.forEach((g) => resolveGate(g, res({ list: [vod(ORIG)] })));
     });
     await advance(1000);
-    expect(u.getAllByText("家族计划外传").length).toBeGreaterThan(0);
+    // 迟到精确不抢页：仍停在包含候选详情（标题锁定不变、立即播放在场）
+    expect(u.queryByText("立即播放")).toBeTruthy();
+    expect(u.getAllByText(ORIG).length).toBeGreaterThan(0);
   });
 
   it("R5b 迟到窗口内包含候选丢弃，全落定立即落搜索不等8秒（N1）", async () => {

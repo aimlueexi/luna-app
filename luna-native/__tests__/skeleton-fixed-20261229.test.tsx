@@ -1,7 +1,7 @@
 // QA 修前红用例（2026-12-29 三项整批③，Lu 已确认原型
 // your_files/skeleton-prototype-20261229.png）。只写测试不改业务代码。
-// 原型口径：最新上映区固定 254dp（标题行 46 + 卡行 208）、豆瓣 chips
-// 行 54 先占位（标签未落定显同高骨架 chip、落定原地换真 chip）、
+// 原型口径：最新上映区固定 254dp（标题行 46 + 卡行 208）；B3-30 豆瓣
+// 标签行已删（无 chips 行/骨架行，豆瓣区=标题46+卡行208 同为 254）、
 // 默认源先上屏、快源后到原地换卡补齐至 12，补齐全程豆瓣区顶边 Δ0。
 // 约定接口（Developer 按此实现）：
 // 1) data.fetchSourceLatest(..., {targetCount:12, onProvisional})：
@@ -13,9 +13,8 @@
 //    不等默认源自身 TIMEOUT_LIST、无默认暂定。
 // 2) 首页最新上映区容器（标题+卡行外层）固定 height 或 minHeight
 //    恰 254，骨架态与补齐后真卡态同高（补齐不顶动下方豆瓣区）。
-// 3) 豆瓣标签未落定时 chips 骨架行 testID="home-skeleton-douban-chips"
-//    先占位：行有效高 54（height/minHeight 54，或 44 + marginBottom
-//    10），内含 >=3 个 44 高骨架 pill，不显默认标签文字、不可点。
+// 3) B3-30 后首页无豆瓣标签 chips 行、亦无 chips 骨架行；慢水合时
+//    豆瓣区只显卡骨架，不显默认标签文字、不可点标签。
 // mock 手法参考 residual-fix-app-20261226（seed/gate/慢水合定格）与
 // startup-player-controls-20261225（fetchSourceLatest 暂定回调）。
 import { act, cleanup, render, waitFor } from "@testing-library/react-native";
@@ -86,16 +85,6 @@ async function seed(sources: any[], extra: Record<string, any> = {}) {
 const subjects = (title: string) =>
   res({ subjects: [{ id: "d1", title, cover: "", url: "https://movie.douban.com/subject/1", year: 2024 }] });
 
-const descendants = (node: any): any[] => {
-  const out: any[] = [];
-  const walk = (n: any) => {
-    if (!n || typeof n !== "object") return;
-    out.push(n);
-    (n.children || []).forEach(walk);
-  };
-  walk(node);
-  return out;
-};
 const ancestorsOf = (node: any): any[] => {
   const out: any[] = [];
   let cur = node;
@@ -318,8 +307,8 @@ describe("② 首页最新上映区容器固定254dp（骨架/补齐同高不顶
 });
 
 // ================= ③ 豆瓣 chips 骨架占位 =================
-describe("③ 豆瓣标签未落定 chips骨架行54先占位", () => {
-  it("慢水合标签未落定：chips骨架行54占位、>=3骨架pill、不显默认标签不可点", async () => {
+describe("③ 豆瓣标签行已删（B3-30）无 chips 骨架行", () => {
+  it("慢水合标签未落定：无chips骨架行、无标签文字、豆瓣卡骨架在场", async () => {
     await seed(
       [{ id: "s1", name: "源1", api: "https://s1.example.com/api", enabled: true, isDefault: true }],
       { "luna-language": "en", "luna-douban-movie-tags": ["热门", "最新", "豆瓣高分"] },
@@ -336,24 +325,10 @@ describe("③ 豆瓣标签未落定 chips骨架行54先占位", () => {
     expect(u.queryByText("热门", { includeHiddenElements: true })).toBeNull();
     expect(u.queryByText("Hot", { includeHiddenElements: true })).toBeNull();
     expect(u.queryByLabelText("热门", { includeHiddenElements: true })).toBeNull();
-    // chips 骨架行先占位 54（同真 chips 行 44+10，网格不下移）
-    const row: any = u.queryByTestId("home-skeleton-douban-chips", { includeHiddenElements: true });
-    expect(row).toBeTruthy();
-    const s = flat(row.props?.style);
-    const effH = s.height === 54 || s.minHeight === 54
-      ? 54
-      : Math.max(s.height || 0, s.minHeight || 0) + (s.marginBottom || 0);
-    expect(effH).toBe(54);
-    // 行内 >=3 个 44 高骨架 pill（同真 chip 高），且无文字节点
-    const nodes = descendants(row);
-    const pills = nodes.filter((n) => {
-      const ns = flat(n.props?.style);
-      return ns.height === 44 || ns.minHeight === 44;
-    });
-    expect(pills.length).toBeGreaterThanOrEqual(3);
-    const texts = nodes
-      .flatMap((n) => (Array.isArray(n.children) ? n.children : []))
-      .filter((c: any) => typeof c === "string" && c.trim() !== "");
-    expect(texts).toEqual([]);
+    // B3-30：chips 骨架行不存在（标签行整体删除，不占位）
+    expect(u.queryByTestId("home-skeleton-douban-chips", { includeHiddenElements: true })).toBeNull();
+    // 豆瓣卡骨架在场（区高由标题+卡行 254 预留，不靠 chips 行）
+    expect(u.queryAllByTestId(/^home-skeleton-douban-\d+$/, { includeHiddenElements: true }).length)
+      .toBeGreaterThanOrEqual(1);
   }, 15000);
 });

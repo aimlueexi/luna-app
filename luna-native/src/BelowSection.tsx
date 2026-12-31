@@ -4,7 +4,7 @@
 // 元信息行出现一次，选集区头只写「选集」；选集加载显骨架格无文案；
 // 未更新集（totalEpisodes 超出可播集数）置灰不可点。
 import { useMemo, type ReactNode } from "react";
-import { Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, Share, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { cleanHtmlText, episodeRangeLabel, getEpisodePage, type VideoItem } from "./data";
 import { PosterCard } from "./PosterCard";
@@ -73,6 +73,13 @@ export function BelowSection({
 }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
+  const { width: winW } = useWindowDimensions();
+  // 整改 L6 相关推荐等高：按 3 列 fluid 真卡高预留 2 行
+  // （上限 6 条），条数 3->6/换条目不跳版。cell 内宽=
+  // (屏宽-左右padding32+grid负margin10)/3-左右padding10，
+  // 行高=封面(内宽*1.5)+标题22+副行18+下margin14
+  const relCellInner = Math.max(0, (winW - 32 + 10) / 3 - 10);
+  const relatedMinH = Math.ceil(2 * (relCellInner * 1.5 + 22 + 18 + 14));
   const description = cleanHtmlText(item.description || "");
   const cast = Array.isArray(item.cast) ? (item.cast as string[]) : [];
   const totalEps = episodes?.total || 0;
@@ -154,7 +161,7 @@ export function BelowSection({
           <Feather name="grid" size={17} color={C.purpleBright} />
           <View style={styles.sourceMain}>
             <Text style={styles.sourceName} numberOfLines={1}>{sourceName}</Text>
-            {sourceSub ? <Text style={styles.sourceSub}>{sourceSub}</Text> : null}
+            {sourceSub ? <Text style={styles.sourceSub} numberOfLines={1}>{sourceSub}</Text> : null}
           </View>
           {onSwitchSource ? (
             <Pressable
@@ -189,7 +196,7 @@ export function BelowSection({
           {episodes.loading ? (
             <View testID={episodes.skeletonTestID || "episode-skeleton"} style={styles.epGrid} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
               {Array.from({ length: 10 }).map((_, i) => (
-                <View key={i} style={[styles.epBtn, styles.epSkeleton]} />
+                <View key={i} style={[styles.epBtn, styles.epSkeleton]}><Text style={styles.epSkeletonText}>{i + 1}</Text></View>
               ))}
             </View>
           ) : episodes.failed ? (
@@ -248,7 +255,7 @@ export function BelowSection({
       {show("related") && related && related.length > 0 && onOpenRelated ? (
         <View testID="below-related" style={styles.section}>
           <Text style={styles.relatedTitle}>{t("relatedTitle")}</Text>
-          <View style={styles.gridWrap}>
+          <View style={[styles.gridWrap, { minHeight: relatedMinH }]}>
             {related.map((it) => (
               <View key={`rel-${it.id}`} style={styles.gridCell}>
                 <PosterCard
@@ -290,11 +297,12 @@ const makeStyles = (C: ThemeTokens) =>
       flexDirection: "row", alignItems: "center", backgroundColor: C.surface,
       borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, marginTop: 18, gap: 10,
     },
-    sourceMain: { flex: 1 },
+    sourceMain: { flex: 1, minWidth: 0 },
     sourceName: { color: C.text, fontSize: 14, fontWeight: "600" },
     sourceSub: { color: C.muted, fontSize: 13, marginTop: 2 },
     // 渐变只留详情播放钮：切换资源改描边实色
     sourceSwitch: {
+      flexShrink: 0,
       borderWidth: 1, borderColor: C.border, borderRadius: 999,
       paddingHorizontal: 12, paddingVertical: 8, minHeight: 44,
       justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 5,
@@ -316,11 +324,12 @@ const makeStyles = (C: ThemeTokens) =>
       alignItems: "center", justifyContent: "center",
     },
     epSkeleton: { backgroundColor: C.skeletonCover },
+    epSkeletonText: { color: C.muted, fontSize: 14 },
     epBtnCurrent: { backgroundColor: C.purple },
     epBtnUnavailable: { opacity: 0.4 },
     epBtnText: { color: C.text2, fontSize: 14 },
     epBtnTextCurrent: { color: C.onPurple, fontWeight: "700" },
     relatedTitle: { color: C.text, fontSize: 15, fontWeight: "600", marginBottom: 10 },
-    gridWrap: { flexDirection: "row", flexWrap: "wrap", marginHorizontal: -5 },
+    gridWrap: { flexDirection: "row", flexWrap: "wrap", marginHorizontal: -5, minHeight: 160 },
     gridCell: { width: "33.333%", paddingHorizontal: 5, marginBottom: 14 },
   });

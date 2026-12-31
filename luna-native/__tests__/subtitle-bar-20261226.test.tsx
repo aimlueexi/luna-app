@@ -9,11 +9,11 @@
 //    控件隐竖=12/横=12+insets.bottom（UI 阻断新基线 2026-12-26：
 //    原型值 12 取代旧 40，直播隐同 12、横显 90 不变）。
 //  - 字幕恒视频区内 absolute overlay，testID="player-subtitle-overlay"，
-//    pill 15/20 rgba(0,0,0,0.55) maxFontSizeMultiplier=1.3
+//    pill 13/18（B3-34 竖屏常态下调） rgba(0,0,0,0.55) maxFontSizeMultiplier=1.3
 //    pointerEvents=none；无 cue 不渲染零占位，内容不下移 54；
 //    失败不显、锁屏照显、直播同公式无空槽。
 //  - 中心三钮避让（UI 阻断新基线）：竖屏+字幕轨启用+控件显整体
-//    上移 40（translateY(-40) 或等效 paddingBottom 80，按轨启用判定
+//    上移 38.3125（390/fs1 新 budget40 派生，gap 恰8），按轨启用判定
 //    不按 cue 有无，防 cue 切换跳动）；无轨/轨关/横屏不上移（守护）。
 //  - HUD 避顶栏（UI 阻断新基线）：手势/拖进度 HUD 与双击指示上移
 //    随区高封顶——竖屏矮区 pill 顶边不进顶栏（topbarH），仍保持
@@ -368,8 +368,8 @@ describe("字幕移回播放界面内：竖屏 overlay（撤销 strip）", () =>
     expect(cue.props.numberOfLines).toBeUndefined();
     expect(cue.props.maxFontSizeMultiplier).toBe(1.3);
     const cueStyle = flat(cue.props.style);
-    expect(cueStyle.fontSize).toBe(15);
-    expect(cueStyle.lineHeight).toBe(20);
+    expect(cueStyle.fontSize).toBe(13);
+    expect(cueStyle.lineHeight).toBe(18);
     expect(cueStyle.backgroundColor).toBe("rgba(0,0,0,0.55)");
     expectNoStripNoSlowRow(utils);
     const below = utils.getByTestId("player-below-scroll");
@@ -675,8 +675,8 @@ describe("慢态提示条删除（Lu 追加）：无 chip/pill/慢态行，只�
   });
 });
 
-// ================= UI 阻断新基线：中心三钮上移40 + HUD 封顶不进顶栏 =================
-describe("UI阻断新基线：竖屏字幕轨中心三钮上移40、HUD随区高封顶", () => {
+// ================= UI 阻断新基线：中心三钮上移38.3125 + HUD 封顶不进顶栏 =================
+describe("UI阻断新基线：竖屏字幕轨中心三钮上移38.3125、HUD随区高封顶", () => {
   // 垂直上移量（正=上移）：汇总祖先链 translateY、居中容器
   // paddingBottom/paddingTop 差、marginTop、absolute top/bottom
   // 不对称四种等效实现，不绑实现字段名。
@@ -740,17 +740,17 @@ describe("UI阻断新基线：竖屏字幕轨中心三钮上移40、HUD随区高
     return { shift, pillH, top: zoneH / 2 - shift - pillH / 2 };
   };
 
-  it("竖屏字幕轨+控件显：中心三钮整体上移40，cue 有/无不跳动（按轨判定）", async () => {
+  it("竖屏字幕轨+控件显：中心三钮整体上移38.3125，cue 有/无不跳动（按轨判定）", async () => {
     const { utils } = await renderPlayer();
     await showCue(1);
     utils.getByLabelText("后退10秒");
     utils.getByLabelText("前进10秒");
-    expect(centerShift(utils)).toBe(40);
+    expect(centerShift(utils)).toBeCloseTo(38.3125, 9);
     // cue 消失（轨仍启用）中心钮不得回落正中，防 cue 切换跳动
     await emit("timeUpdate", { currentTime: 25, bufferedPosition: 30 });
     await flush();
     expect(overlayOf(utils)).toBeNull();
-    expect(centerShift(utils)).toBe(40);
+    expect(centerShift(utils)).toBeCloseTo(38.3125, 9);
   });
 
   it("竖屏无字幕轨/轨关控件显：中心三钮正中不上移（守护）", async () => {

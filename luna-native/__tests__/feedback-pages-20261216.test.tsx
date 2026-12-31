@@ -360,7 +360,7 @@ describe("首页操作日志", () => {
     ]);
   });
 
-  it("最新/豆瓣：点卡、追剧增删、豆瓣标签切换", async () => {
+  it("最新/豆瓣：点卡、追剧增删、无豆瓣标签行（B3-30）", async () => {
     await seedApp({});
     const ui = await renderApp();
     await waitFor(() => ui.getByText("科幻片A"), { timeout: 8000 });
@@ -374,9 +374,9 @@ describe("首页操作日志", () => {
     await fireEvent.press(ui.getByText("已追剧"));
     await waitFor(() => expect(ui.queryByText("已追剧")).toBeNull(), { timeout: 5000 });
     await closeOverlay(ui);
-    // 豆瓣标签 chip（默认标签含「热门」，切到另一标签）
-    const tagBtn = ui.queryByText("最新") ?? ui.queryByText("经典");
-    if (tagBtn) await fireEvent.press(tagBtn);
+    // B3-30 首页豆瓣标签行已删：无标签 chip 可点
+    expect(ui.queryByText("热门")).toBeNull();
+    expect(ui.queryByLabelText("热门")).toBeNull();
     await waitFor(() => ui.getByText("豆瓣热片一"), { timeout: 8000 });
     // 最新点卡开详情
     await pressFirst(ui, "科幻片A");
@@ -389,10 +389,11 @@ describe("首页操作日志", () => {
     expectLogs([
       { label: "首页加入追剧", all: [/首页|操作/, /加入追剧|添加追剧|追剧.*添加|收藏/] },
       { label: "首页取消追剧", all: [/首页|操作/, /取消追剧|移除追剧|追剧.*移除|取消收藏/] },
-      { label: "首页豆瓣标签切换", all: [/首页/, /豆瓣/, /标签|切换/, /最新|经典|热门/] },
       { label: "首页最新点卡", all: [/首页/, /点卡|打开详情|最新/, /科幻片A/] },
       { label: "首页豆瓣点卡", all: [/首页/, /豆瓣|点卡|打开详情/, /豆瓣热片一/] },
     ]);
+    // 标签行已删，不得再有标签切换日志
+    expect(entryTexts().some((t) => /豆瓣/.test(t) && /标签切换/.test(t))).toBe(false);
   });
 
   it("直播：分组切换 + 频道点按 + 全部频道", async () => {

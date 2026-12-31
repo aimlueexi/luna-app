@@ -4,7 +4,7 @@
 import { useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
-import { normalizeUrlKey, type VideoSource } from "./data";
+import { normalizeUrlKey, orderProbeRows, probeRowDisplay, type VideoSource } from "./data";
 import { isProbeFresh, type ProbeResult } from "./probe";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
@@ -41,7 +41,21 @@ export function SourcesSheetBody({
     const prevCurrent = !!prev && !!cur && normalizeUrlKey(prev.api) === normalizeUrlKey(cur.cmsSourceApi || "");
     if (!prev || (src.isDefault && !prev.isDefault) || (isCurrent && !prevCurrent)) byApi.set(key, src);
   });
-  const ordered = [...byApi.values()].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
+  const deduped = [...byApi.values()].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
+  // 整改 M4 同名误判：当前源以 api 为准——有 cmsSourceApi 时
+  // 只认 api 归一相等（同名不同 api 不误判当前/不禁用点选）；
+  // 无 api 才回落 sourceId，源名永不单独判当前
+  const isCurrentSrc = (s: VideoSource): boolean => {
+    if (!cur) return false;
+    if (cur.cmsSourceApi) return normalizeUrlKey(s.api) === normalizeUrlKey(cur.cmsSourceApi);
+    return !!cur.sourceId && s.id === cur.sourceId;
+  };
+  // B3-27 排序：在播源置顶、新鲜 ok 按 ms 升序、陈旧/超时沉底
+  const currentSrc = deduped.find(isCurrentSrc);
+  const ordered = orderProbeRows(
+    deduped.map((src) => ({ id: src.id, status: probes[src.id]?.status, ms: probes[src.id]?.ms, probedAt: probes[src.id]?.probedAt, src })),
+    currentSrc?.id,
+  ).map((r) => r.src);
   const msColor = (ms: number) => (ms < 800 ? C.green : ms < 2000 ? C.amber : C.red);
   return (
     <View>
@@ -53,10 +67,7 @@ export function SourcesSheetBody({
       </View>
       {ordered.map((s) => {
         const pr = probes[s.id];
-        const isCurrent = !!cur && (
-          (!!cur.cmsSourceApi && normalizeUrlKey(s.api) === normalizeUrlKey(cur.cmsSourceApi))
-          || (!!cur.cmsSourceName && s.name === cur.cmsSourceName)
-          || (!!cur.sourceId && s.id === cur.sourceId));
+        const isCurrent = isCurrentSrc(s);
         return (
           <Pressable
             key={s.id}
@@ -71,16 +82,18 @@ export function SourcesSheetBody({
               <Text style={styles.name} numberOfLines={1}>
                 {s.name}
               </Text>
-              <Text style={styles.sub}>
+              <Text style={styles.sub} numberOfLines={1}>
                 {!pr || pr.status === "probing"
                   ? t("probingText")
-                  : pr.status === "ok"
-                    ? tf("epCount", { v0: pr.episodes || 0 })
-                    : pr.status === "notfound"
-                      ? t("titleNotAvailable")
-                      : pr.status === "streamfail"
-                        ? t("streamDead")
-                        : t("connectionFailed")}
+                  : probeRowDisplay(pr, Date.now()).kind === "timeout"
+                    ? t("srcTimeout")
+                    : pr.status === "ok"
+                      ? tf("epCount", { v0: pr.episodes || 0 })
+                      : pr.status === "notfound"
+                        ? t("titleNotAvailable")
+                        : pr.status === "streamfail"
+                          ? t("streamDead")
+                          : t("connectionFailed")}
               </Text>
             </View>
             {isCurrent ? <Feather name="check" size={16} color={C.purpleBright} /> : null}
@@ -92,8 +105,8 @@ export function SourcesSheetBody({
             {/* 陈旧/未来/非有限 probedAt 的 ms 不显（L2）：与选源
                 新鲜口径一致，防拿过期耗时误导手动选源；负 ms
                 （时钟回拨/数据损坏）同口径不显 */}
-            {pr && pr.status !== "probing" && typeof pr.ms === "number" && Number.isFinite(pr.ms) && pr.ms >= 0 && isProbeFresh(pr) ? (
-              <Text style={[styles.ms, { color: msColor(pr.ms) }]}>{pr.ms}ms</Text>
+            {pr && probeRowDisplay(pr, Date.now()).kind === "ok" && typeof pr.ms === "number" && Number.isFinite(pr.ms) && pr.ms >= 0 && isProbeFresh(pr) ? (
+              <Text style={[styles.ms, { color: msColor(pr.ms) }]}>{probeRowDisplay(pr, Date.now()).text}</Text>
             ) : null}
           </Pressable>
         );
@@ -119,7 +132,7 @@ const makeStyles = (C: ThemeTokens) =>
     minHeight: 52,
   },
   rowCurrent: { borderWidth: 1, borderColor: C.purple },
-  main: { flex: 1 },
+  main: { flex: 1, minWidth: 0 },
   name: { color: C.text, fontSize: 14, fontWeight: "600" },
   sub: { color: C.muted, fontSize: 13, marginTop: 2 },
   badge: { backgroundColor: C.purple, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3, marginRight: 8 },

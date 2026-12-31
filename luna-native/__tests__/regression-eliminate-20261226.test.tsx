@@ -17,7 +17,7 @@
 //    metrics 已按底栏瘦身 A1 同步：progress20/controls36/
 //    bottomPad 竖4横4+ib、半高34，见 bottom-slim 套件）；
 //    s=clamp(valid fontScale?fontScale:1,0.85,1.3)（valid=
-//    有限且>0，异常回落1）；subtitleBudgetH=2*ceil(20*s)+4；
+//    有限且>0，异常回落1）；subtitleBudgetH=2*ceil(18*s)+4（B3-34 行高18）；
 //    subtitleMaxWidth=max(0,min(w-32-insets.left-insets.right,720))
 //    （审查Low：极窄屏+大inset下限0，不得为负）；
 //    centerHalf=34；
@@ -33,7 +33,7 @@
 //    =topbarH+8；横屏常态66不变）。
 //  - Player 消费：中心钮用 geo.centerShiftUp（删写死16 与横屏
 //    blanket 0）、三处 HUD（手势/拖进度/双击）同用
-//    geo.hudShiftUp 派生 padding、字幕 Text 样式 fontSize15
+//    geo.hudShiftUp 派生 padding、字幕 Text 样式 fontSize13
 //    不变/lineHeight20/paddingVertical2/maxWidth=
 //    geo.subtitleMaxWidth；Player 调用 playerGeometry 须传
 //    fontScale 与 subtitleTrackEnabled。
@@ -264,7 +264,7 @@ const oracle = (input: GeoIn) => {
   const fs = input.fontScale;
   const fsEff = typeof fs === "number" && Number.isFinite(fs) && fs > 0 ? fs : 1;
   const s = clamp(fsEff, 0.85, 1.3);
-  const budgetNormal = 2 * Math.ceil(20 * s) + 4;
+  const budgetNormal = 2 * Math.ceil(18 * s) + 4; // B3-34
   const subtitleMaxWidth = Math.max(0, Math.min(w - 32 - insets.left - insets.right, 720));
   const shiftCap = landscape ? 40 : clamp(zoneH / 2 - 42 - insets.top, 16, 40);
   // 小退步三条同步：compact 档位（metrics 预测）+extraShift 补 gap 到0；
@@ -326,11 +326,11 @@ describe("退步1纯函数：playerGeometry 中心上移/字幕预算/间隙公�
   it("代表组合硬编码登记值：竖点播残留/竖直播达标/横屏达标与残留，gap 不得比登记更小", () => {
     // [input, centerShiftUp, subtitleGap, subtitleBudgetH, subtitleMaxWidth]
     const cases: Array<[GeoIn, number, number, number, number]> = [
-      // 竖点播 390 常态（A1）：needed42.3125>cap40，gap+5.6875 登记
-      [P390, 40, 5.6875, 44, 358],
-      // 竖点播大 inset（top47/bottom34）：baseCap20.6875+extra13.625，
+      // 竖点播 390 常态（B3-34 budget40）：needed38.3125<=cap40，gap恰8
+      [P390, 38.3125, 8, 40, 358],
+      // 竖点播大 inset（top47/bottom34）：baseCap20.6875+extra9.625，
       // gap 补到0（小退步三条；竖 ib 不入 barH，bar 恒60）
-      [{ ...P390, insets: { top: 47, left: 0, right: 0, bottom: 34 } }, 34.3125, 0, 44, 358],
+      [{ ...P390, insets: { top: 47, left: 0, right: 0, bottom: 34 } }, 30.3125, 0, 40, 358],
       // 竖点播窄屏大字体大 inset 最差：320/top47/bottom34/fs1.3
       // tiny budget42，shift56 顶边恰0、gap=4（CR-20261228）
       [{
@@ -338,35 +338,35 @@ describe("退步1纯函数：playerGeometry 中心上移/字幕预算/间隙公�
         insets: { top: 47, left: 0, right: 0, bottom: 34 },
         controlsVisible: true, fontScale: 1.3, subtitleTrackEnabled: true,
       }, 56, 4, 42, 288],
-      // 竖直播 390 fs0.85 达标：needed16.3125<=cap40，gap 恰 8
-      [{ ...P390, isLive: true, fontScale: 0.85 }, 16.3125, 8, 38, 358],
-      // 竖直播 430 fs0.85 达标：shift5.0625，gap 恰 8
-      [{ ...P390, w: 430, isLive: true, fontScale: 0.85 }, 5.0625, 8, 38, 398],
-      // 竖直播 430 fs1.3 达标：needed23.0625，gap 恰 8
-      [{ ...P390, w: 430, isLive: true, fontScale: 1.3 }, 23.0625, 8, 56, 398],
-      // 横屏常态 844x390/bottom21 达标：不需上移 shift0，gap30
+      // 竖直播 390 fs0.85 达标：needed14.3125<=cap40，gap 恰 8
+      [{ ...P390, isLive: true, fontScale: 0.85 }, 14.3125, 8, 36, 358],
+      // 竖直播 430 fs0.85 达标：shift3.0625，gap 恰 8
+      [{ ...P390, w: 430, isLive: true, fontScale: 0.85 }, 3.0625, 8, 36, 398],
+      // 竖直播 430 fs1.3 达标：needed19.0625，gap 恰 8
+      [{ ...P390, w: 430, isLive: true, fontScale: 1.3 }, 19.0625, 8, 52, 398],
+      // 横屏常态 844x390/bottom21 达标：不需上移 shift0，gap34
       [{
         w: 844, h: 390, landscape: true,
         insets: { top: 0, left: 47, right: 47, bottom: 21 },
         controlsVisible: true, fontScale: 1, subtitleTrackEnabled: true,
-      }, 0, 30, 44, 718],
-      // 横屏无 inset 844x390 不需上移：shift0，gap51（守护旧0）
+      }, 0, 34, 40, 718],
+      // 横屏无 inset 844x390 不需上移：shift0，gap55
       [{
         w: 844, h: 390, landscape: true,
         insets: { top: 0, left: 0, right: 0, bottom: 0 },
         controlsVisible: true, fontScale: 1, subtitleTrackEnabled: true,
-      }, 0, 51, 44, 720],
+      }, 0, 55, 40, 720],
       // 横屏矮区 h320/bottom21 点播 fs1/fs1.3 均达标 gap 恰 8
       [{
         w: 568, h: 320, landscape: true,
         insets: { top: 0, left: 47, right: 47, bottom: 21 },
         controlsVisible: true, fontScale: 1, subtitleTrackEnabled: true,
-      }, 13, 8, 44, 442],
+      }, 9, 8, 40, 442],
       [{
         w: 568, h: 320, landscape: true,
         insets: { top: 0, left: 47, right: 47, bottom: 21 },
         controlsVisible: true, fontScale: 1.3, subtitleTrackEnabled: true,
-      }, 25, 8, 56, 442],
+      }, 21, 8, 52, 442],
     ];
     for (const [input, shift, gap, budget, maxW] of cases) {
       const g = geo(input);
@@ -378,7 +378,7 @@ describe("退步1纯函数：playerGeometry 中心上移/字幕预算/间隙公�
     }
   });
 
-  it("竖屏矩阵192组合公式精确：达标72组合gap>=8、残留120组合靠extraShift补到gap>=0", () => {
+  it("竖屏矩阵192组合公式精确：达标92组合gap>=8、残留100组合靠extraShift补到gap>=0（B3-34 budget收紧）", () => {
     const failures: string[] = [];
     let combos = 0, ok = 0, residual = 0;
     for (const w of [320, 360, 390, 430])
@@ -407,8 +407,8 @@ describe("退步1纯函数：playerGeometry 中心上移/字幕预算/间隙公�
               }
             }
     expect(combos).toBe(192);
-    expect(ok).toBe(72);
-    expect(residual).toBe(120);
+    expect(ok).toBe(92);
+    expect(residual).toBe(100);
     expect(failures).toEqual([]);
   });
 
@@ -468,19 +468,19 @@ describe("退步1纯函数：playerGeometry 中心上移/字幕预算/间隙公�
     }
     expect(failures).toEqual([]);
     // 控件缺省视为显（既有口径 controlsVisible!==false）
-    expect(geo({ ...P390, controlsVisible: undefined }).centerShiftUp).toBeCloseTo(40, 9);
+    expect(geo({ ...P390, controlsVisible: undefined }).centerShiftUp).toBeCloseTo(38.3125, 9);
   });
 
-  it("fontScale钳制与异常回落（390点播）：0.5->38/0.85->38/1->44/1.01->46/1.3->46紧凑档/2->46，0/负/NaN/Inf/缺省->44", () => {
+  it("fontScale钳制与异常回落（390点播）：0.5->36/0.85->36/1->40/1.01->42/1.3->46紧凑档/2->46，0/负/NaN/Inf/缺省->40", () => {
     const budgetOf = (fontScale: any) => geo({ ...P390, fontScale }).subtitleBudgetH;
-    expect(budgetOf(0.5)).toBe(38);
-    expect(budgetOf(0.85)).toBe(38);
-    expect(budgetOf(1)).toBe(44);
-    expect(budgetOf(1.01)).toBe(46);
+    expect(budgetOf(0.5)).toBe(36);
+    expect(budgetOf(0.85)).toBe(36);
+    expect(budgetOf(1)).toBe(40);
+    expect(budgetOf(1.01)).toBe(42);
     expect(budgetOf(1.3)).toBe(46); // 390/fs1.3 进紧凑档 12/16
     expect(budgetOf(2)).toBe(46);
     for (const bad of [0, -1, NaN, Infinity, -Infinity, undefined])
-      expect(budgetOf(bad)).toBe(44);
+      expect(budgetOf(bad)).toBe(40);
     // 异常 fs 下 shift/gap 与 fs=1 全等（不 NaN 污染几何）
     const base = geo(P390);
     for (const bad of [0, -1, NaN, Infinity, undefined]) {
@@ -608,8 +608,8 @@ describe("退步2纯函数：hudShiftUp 公式与 pill 顶边封顶", () => {
     for (const bad of [-1, -0.5, -2.5]) {
       const g = geo({ ...P390, fontScale: bad });
       expect(g.hudShiftUp).toBeCloseTo(base, 9);
-      // 与字幕路径同一回落口径：预算同 fs=1 的 44
-      expect(g.subtitleBudgetH).toBe(44);
+      // 与字幕路径同一回落口径：预算同 fs=1 的 40
+      expect(g.subtitleBudgetH).toBe(40);
     }
     // 大 inset 下移场景同样回落：320/top47 负 fs 仍 -33，不被负值抬回
     expect(geo({
@@ -629,10 +629,10 @@ const bottomOf = (node: any): number => {
 };
 const centerShift = (utils: any) => shiftUpOf(utils.getByLabelText("暂停"));
 // 小退步三条+CR-20261228 同步：tiny 档（竖 w<=320/compact）
-// 字号11/14、紧凑档12/16、其余正常档15/20；调用方按档位
+// 字号11/14、紧凑档12/16、其余竖13/18横14/18（B3-34）；调用方按档位
 // 传值，其余样式断言不删减。
 const expectSubtitleStyle = (
-  utils: any, maxWidth: number, fontSize = 15, lineHeight = 20,
+  utils: any, maxWidth: number, fontSize = 13, lineHeight = 18,
 ) => {
   const overlay = utils.getByTestId("player-subtitle-overlay");
   const cue = within(overlay).getByText(/字幕标记文本|第二条字幕|非常长的字幕/);
@@ -687,22 +687,22 @@ const volumeHudShift = async (utils: any, x: number) => {
 };
 
 describe("退步1组件：中心钮消费 geo.centerShiftUp、字幕样式消费 geo", () => {
-  it("竖点播390字幕轨控件显：中心上移40，cue有/无不跳动，字幕样式15/20/2/maxWidth358、bottom66（A1 bar60+6）", async () => {
+  it("竖点播390字幕轨控件显：中心上移38.3125，cue有/无不跳动，字幕样式13/18/2/maxWidth358、bottom66（A1 bar60+6）", async () => {
     const { utils } = await renderPlayer();
     await showCue(1);
-    expect(centerShift(utils)).toBeCloseTo(40, 9);
+    expect(centerShift(utils)).toBeCloseTo(38.3125, 9);
     expect(bottomOf(utils.getByTestId("player-subtitle-overlay"))).toBe(66);
     expectSubtitleStyle(utils, 358);
     await emit("timeUpdate", { currentTime: 25, bufferedPosition: 30 });
     await flush();
     expect(overlayOf(utils)).toBeNull();
-    expect(centerShift(utils)).toBeCloseTo(40, 9); // 按轨判定不按 cue
+    expect(centerShift(utils)).toBeCloseTo(38.3125, 9); // 按轨判定不按 cue
   });
 
-  it("竖直播390字幕轨控件显：中心上移22.3125、字幕bottom46（A1 bar40+6）、样式maxWidth358", async () => {
+  it("竖直播390字幕轨控件显：中心上移18.3125、字幕bottom46（A1 bar40+6）、样式maxWidth358", async () => {
     const { utils } = await renderPlayer({ live: true });
     await showCue(1);
-    expect(centerShift(utils)).toBeCloseTo(22.3125, 9);
+    expect(centerShift(utils)).toBeCloseTo(18.3125, 9);
     expect(bottomOf(utils.getByTestId("player-subtitle-overlay"))).toBe(46);
     expectSubtitleStyle(utils, 358);
   });
@@ -719,7 +719,7 @@ describe("退步1组件：中心钮消费 geo.centerShiftUp、字幕样式消费
     expect(bottomOf(overlay)).toBe(87);
     expect(flat(overlay.props.style).left).toBe(63);
     expect(flat(overlay.props.style).right).toBe(63);
-    expectSubtitleStyle(utils, 718);
+    expectSubtitleStyle(utils, 718, 14, 18);
   });
 
   it("横屏无inset字幕轨中心不上移、bottom66（A1 bar60+6）", async () => {
@@ -732,15 +732,15 @@ describe("退步1组件：中心钮消费 geo.centerShiftUp、字幕样式消费
     expect(bottomOf(utils.getByTestId("player-subtitle-overlay"))).toBe(66);
   });
 
-  it("横屏矮区大字体568x320/bottom21/fs1.3：中心上移25（A1 gap恰8达标）", async () => {
+  it("横屏矮区大字体568x320/bottom21/fs1.3：中心上移21（A1 gap恰8达标）", async () => {
     setWindow(568, 320, 1.3);
     Object.assign(mockInsets, { top: 0, left: 47, right: 47, bottom: 21 });
     const { utils } = await renderPlayer();
     await fireEvent.press(utils.getByLabelText("全屏"));
     await flush();
     await showCue(1);
-    expect(centerShift(utils)).toBeCloseTo(25, 9);
-    expectSubtitleStyle(utils, 442);
+    expect(centerShift(utils)).toBeCloseTo(21, 9);
+    expectSubtitleStyle(utils, 442, 14, 18);
   });
 
   it("竖无轨/轨关中心正中不上移（守护）", async () => {
@@ -753,19 +753,19 @@ describe("退步1组件：中心钮消费 geo.centerShiftUp、字幕样式消费
     expect(centerShift(noUrl.utils)).toBe(0);
   });
 
-  it("竖大inset390/top47/bottom34：中心上移34.3125精确（baseCap20.6875+extra13.625补gap到0），字幕bottom66（竖ib不入bar）", async () => {
+  it("竖大inset390/top47/bottom34：中心上移30.3125精确（baseCap20.6875+extra9.625补gap到0），字幕bottom66（竖ib不入bar）", async () => {
     Object.assign(mockInsets, { top: 47, left: 0, right: 0, bottom: 34 });
     const { utils } = await renderPlayer();
     await showCue(1);
-    expect(centerShift(utils)).toBeCloseTo(34.3125, 9);
+    expect(centerShift(utils)).toBeCloseTo(30.3125, 9);
     expect(bottomOf(utils.getByTestId("player-subtitle-overlay"))).toBe(66);
   });
 
-  it("竖窄屏320：中心上移54（base40+extra14补gap到0）、字幕maxWidth288、bottom66", async () => {
+  it("竖窄屏320：中心上移50（base40+extra10补gap到0）、字幕maxWidth288、bottom66", async () => {
     setWindow(320, 844);
     const { utils } = await renderPlayer();
     await showCue(1);
-    expect(centerShift(utils)).toBeCloseTo(54, 9);
+    expect(centerShift(utils)).toBeCloseTo(50, 9);
     expect(bottomOf(utils.getByTestId("player-subtitle-overlay"))).toBe(66);
     expectSubtitleStyle(utils, 288);
   });
@@ -781,7 +781,7 @@ describe("退步1组件：中心钮消费 geo.centerShiftUp、字幕样式消费
   it("控件自动隐藏：中心钮卸载、字幕落bottom12照显且样式新基线（shift纯函数0）", async () => {
     const { utils } = await renderPlayer();
     await showCue(1);
-    expect(centerShift(utils)).toBeCloseTo(40, 9);
+    expect(centerShift(utils)).toBeCloseTo(38.3125, 9);
     await advance(3300);
     expect(utils.queryByTestId("player-bottom-bar")).toBeNull();
     expect(utils.queryByLabelText("暂停")).toBeNull();
@@ -805,7 +805,7 @@ describe("退步1组件：中心钮消费 geo.centerShiftUp、字幕样式消费
     expectSubtitleStyle(utils, 358);
   });
 
-  it("超长cue三行不截断：全文在场、不限行数、无maxHeight、样式15/20/2/maxWidth358", async () => {
+  it("超长cue三行不截断：全文在场、不限行数、无maxHeight、样式13/18/2/maxWidth358", async () => {
     const longCue =
       "这是一条非常长的字幕文本用来验证三行以上内容完整显示不被截断" +
       "This is a very long English subtitle cue that must wrap fully without truncation";
@@ -892,11 +892,11 @@ describe("退步2组件：三处HUD同用 geo.hudShiftUp、pill顶边=topbarH+8"
     const sharedPadding = (src.match(/hudPaddingBottom/g) || []).length >= 4;
     const directGeo = (src.match(/geo\.hudShiftUp/g) || []).length >= 3;
     expect(sharedPadding || directGeo).toBe(true);
-    // 字幕样式基线已迁 geo 派生（正常15/20、紧凑12/16、tiny
+    // 字幕样式基线已迁 geo 派生（正常竖13/18横14/18、紧凑12/16、tiny
     // 11/14）：静态样式只留 paddingVertical2，不得再写死
     // fontSize/lineHeight 覆盖 geo；Player 使用处须消费
     // geo.subtitleFontSize/subtitleLineHeight，且 landscapeLayout
-    // 三档派生表达式仍锁 tiny11/14、紧凑12/16、正常15/20。
+    // 三档派生表达式仍锁 tiny11/14、紧凑12/16、正常横14/竖13、行高18。
     const styleBlock = src.match(/subtitleText:\s*\{[\s\S]{0,400}?\}/);
     expect(styleBlock).not.toBeNull();
     expect(styleBlock![0]).not.toMatch(/fontSize:/);
@@ -905,7 +905,7 @@ describe("退步2组件：三处HUD同用 geo.hudShiftUp、pill顶边=topbarH+8"
     expect(src).toMatch(/fontSize:\s*geo\.subtitleFontSize/);
     expect(src).toMatch(/lineHeight:\s*geo\.subtitleLineHeight/);
     const geoSrc = fs.readFileSync(path.join(__dirname, "..", "src", "landscapeLayout.ts"), "utf8");
-    expect(geoSrc).toMatch(/subtitleFontSize\s*=\s*subtitleTiny\s*\?\s*11\s*:\s*subtitleCompact\s*\?\s*12\s*:\s*15/);
-    expect(geoSrc).toMatch(/subtitleLineHeight\s*=\s*subtitleTiny\s*\?\s*14\s*:\s*subtitleCompact\s*\?\s*16\s*:\s*20/);
+    expect(geoSrc).toMatch(/subtitleFontSize\s*=\s*subtitleTiny\s*\?\s*11\s*:\s*subtitleCompact\s*\?\s*12\s*:\s*input\.landscape\s*\?\s*14\s*:\s*13/);
+    expect(geoSrc).toMatch(/subtitleLineHeight\s*=\s*subtitleTiny\s*\?\s*14\s*:\s*subtitleCompact\s*\?\s*16\s*:\s*18/);
   });
 });

@@ -241,7 +241,7 @@ const LIVE_ITEM: any = {
   episodes: 1,
   episodeUrls: ["https://live.example.com/cctv1.m3u8"],
 };
-type Opts = { source?: "A" | "B"; ep?: number; live?: boolean; probes?: any };
+type Opts = { source?: "A" | "B"; ep?: number; live?: boolean; probes?: any; sources?: any[] };
 const renderPlayer = async (opts: Opts = {}) => {
   const cur: Required<Opts> = {
     source: "A",
@@ -268,7 +268,7 @@ const renderPlayer = async (opts: Opts = {}) => {
         setQuality: () => {},
         setSpeed: () => {},
         setAspect: () => {},
-        videoSources: SOURCES,
+        videoSources: cur.sources ?? SOURCES,
         adultFilter: true,
         hideAdultSource: false,
         probes: cur.probes,
@@ -1015,15 +1015,13 @@ describe("最新上映骨架占位（修前红）", () => {
 
 // ================= 整页骨架（水合超时/渐进填充/失败/真空态）=================
 const skelOf = (utils: any, kind: "continue" | "latest" | "douban") =>
-  utils.queryAllByTestId(`home-skeleton-${kind}`, { includeHiddenElements: true });
-// 第二批豆瓣骨架为无 testID 纯 View（80×114 同 compact 真卡封面）；
-// 以无子节点+尺寸+圆角识别，真卡 posterWrap 有子节点不误计。
-const doubanSkeletons = (utils: any) =>
-  walkAll(utils).filter((n: any) => {
-    const s = StyleSheet.flatten(n.props?.style) || {};
-    return s.width === 80 && s.height === 114 && s.borderRadius === 14 &&
-      !(n.children || []).some((c: any) => c && typeof c === "object");
-  });
+  utils.queryAllByTestId(
+    kind === "douban" ? /^home-skeleton-douban-\d+$/ : `home-skeleton-${kind}`,
+    { includeHiddenElements: true },
+  );
+// B3-24/25 豆瓣骨架与最新上映同宽 112、封面 112×168+标题灰条，
+// 带唯一 testID home-skeleton-douban-<i>（尺寸识别会与最新骨架混淆，故用 testID 正则计数）。
+const doubanSkeletons = (utils: any) => skelOf(utils, "douban");
 const doubanSubjects = (prefix: string, n = 6) => ({
   subjects: Array.from({ length: n }, (_, i) => ({
     id: `d${i + 1}`,
@@ -1215,8 +1213,10 @@ describe("整页骨架（修前红）", () => {
     expect(skelOf(utils, "douban")).toHaveLength(0);
   }, 20000);
 
-  it("W6 豆瓣切标签保留旧卡：新标签加载期无骨架，数据到整批替换", async () => {
+  it("W6 豆瓣切类型/标签保留旧卡：新标签加载期无骨架，数据到整批替换（B3-30 标签行已删，经设置切换）", async () => {
     await seedHome([FAST], { recommendOn: true });
+    await AsyncStorage.setItem("luna-douban-movie-tags", JSON.stringify(["热门"]));
+    await AsyncStorage.setItem("luna-douban-tv-tags", JSON.stringify(["最新"]));
     const tagGate = gate();
     let phase = 1;
     let tagCalls = 0;
@@ -1236,7 +1236,11 @@ describe("整页骨架（修前红）", () => {
     const utils = await render(<App />);
     await waitFor(() => utils.getByText("豆瓣片6"), WAIT);
     phase = 2;
-    await fireEvent.press(utils.getByLabelText("最新"));
+    // B3-30 首页标签行已删：经 我的→推荐与过滤 切电视剧（tv 首标签=最新）触发新标签请求
+    await fireEvent.press(utils.getByLabelText("我的"));
+    await fireEvent.press(utils.getByText("推荐与过滤"));
+    await fireEvent.press(utils.getByLabelText("电视剧"));
+    await fireEvent.press(utils.getByLabelText("首页"));
     // 条件等待：新标签请求已发出且被门控（加载期），再断言旧卡保留
     await waitFor(() => expect(tagCalls).toBeGreaterThanOrEqual(1), WAIT);
     utils.getByText("豆瓣片6"); // 旧卡保留
@@ -1356,7 +1360,12 @@ describe("退步3 慢源延期切源（修前红）", () => {
   });
 
   it("R3h 延期不烧上限：延期得救后后续两次自动切仍可用", async () => {
-    const { onAutoSwitch, rerenderWith } = await renderPlayer({ probes: slowCandidate });
+    // B3-03 无候选落失败页：两源场景第二次切无候选会落失败页而非切源，
+    // 故补第三源 C 使第二次切有候选，保「延期不烧上限」原判定力
+    const { onAutoSwitch, rerenderWith } = await renderPlayer({
+      probes: slowCandidate,
+      sources: [...SOURCES, { id: "s3", name: "源C", api: "https://cms-c.example.com/api", enabled: true }],
+    });
     await advance(8000); // 延期，不切、不烧次数
     expect(onAutoSwitch).not.toHaveBeenCalled();
     await emit("statusChange", { status: "readyToPlay" }); // 得救
@@ -1547,7 +1556,7 @@ describe("UI验收阻断2+Medium：骨架同构（修前红）", () => {
     slowGate.release();
   }, 20000);
 
-  it("U3 豆瓣横滚骨架12张80×114、行高固定146、无标题灰条（观察项）", async () => {
+  it("U3 豆瓣横滚骨架12张112宽封面112×168、行高固定208、有标题灰条（B3-24/25 与最新同尺寸）", async () => {
     await seedHome([FAST], { recommendOn: true });
     const doubanGate = gate();
     installFetch(
@@ -1561,20 +1570,23 @@ describe("UI验收阻断2+Medium：骨架同构（修前红）", () => {
     );
     const utils = await render(<App />);
     await waitFor(() => expect(doubanSkeletons(utils)).toHaveLength(12), WAIT);
+    expect(utils.queryAllByTestId(/^douban-skeleton-title-\d+$/, { includeHiddenElements: true })).toHaveLength(12); // B3-24 标题灰条
     for (const skel of doubanSkeletons(utils)) {
       const root = uiFlat(skel);
-      expect(root.width).toBe(80); // 同 compact 真卡宽
-      expect(root.height).toBe(114); // 同 compact 真卡封面高
-      expect(root.borderRadius).toBe(14);
+      expect(root.width).toBe(112); // B3-25 与最新上映卡同宽
+      const cover = uiSubtree(skel).slice(1).find((n: any) => uiFlat(n).height === 168);
+      expect(cover).toBeTruthy(); // 封面 112×168
+      expect(uiFlat(cover).width).toBe(112);
+      expect(uiFlat(cover).borderRadius).toBe(14);
       expect(skel.props.onPress).toBeUndefined();
       expect(skel.props.accessibilityLabel).toBeUndefined();
     }
-    // 行高固定 146（封面114+标题行），骨架/真卡同高不顶动下方区
-    expect(walkAll(utils).some((n: any) => uiFlat(n).height === 146)).toBe(true);
+    // 行高固定 208（与最新上映卡行同高），骨架/真卡同高不顶动下方区
+    expect(walkAll(utils).some((n: any) => uiFlat(n).height === 208)).toBe(true);
     doubanGate.release();
     await waitFor(() => utils.getByText("豆瓣片12"), WAIT);
     expect(doubanSkeletons(utils)).toHaveLength(0);
-    expect((StyleSheet.flatten(utils.getByTestId("douban-row").props.style) || {}).height).toBe(146);
+    expect((StyleSheet.flatten(utils.getByTestId("douban-row").props.style) || {}).height).toBe(208);
   }, 20000);
 
   it("U5 继续骨架内构：高134宽85%+标题/副行/进度/按钮占位+shimmer", async () => {

@@ -75,8 +75,10 @@ import {
   mergeLatestIncremental,
   continueWatchingItems,
   nextSearchHistory,
-  dedupeCategoryItems,
   categoryDisplayItems,
+  categorySwitchDisplay,
+  cleanDisplayItems,
+  lockDetailMeta,
   DOUBAN_ROW_HEIGHT,
   doubanRowItems,
   watchlistUpdateState,
@@ -87,6 +89,8 @@ import {
   sanitizeSearchHistory,
   seasonNormalizedTitleKey,
   normalizeIdentityYear,
+  WATCHLIST_CHECK_ENTRY_TIMEOUT_MS,
+  WATCHLIST_CHECK_TOTAL_TIMEOUT_MS,
   WATCHLIST_CHECK_DETAIL_TIMEOUT_MS,
   WATCHLIST_CHECK_SEARCH_TIMEOUT_MS,
   WATCHLIST_CHECK_SEARCH_MAX_SOURCES,
@@ -102,8 +106,8 @@ import { DetailPage } from "./src/Detail";
 import { PlayerSkeletonView, type PlaybackBusyAction, type PlaybackFailureAction, type SkeletonFailReason, type SkeletonPhase } from "./src/PlaybackFailure";
 import {
   factoryResetHealthState, fallbackSettleDecision, isPlayCircuitOpen, isWinnerPlayExcluded,
-  mergeHealthLedgers, partitionPlayCandidates, pickPlayableFallback, planDirectOpen, planResolve,
-  playHostOf, pruneHealthLedger, recordPlayFailureHealth, recordPlayOkHealth, yearCompatible,
+  dispatchForegroundState, mergeHealthLedgers, orderInitialSources, partitionPlayCandidates, pickPlayableFallback, planDirectOpen, planResolve,
+  knownPlayHostsFromLedger, playHealthTierForSource, playHostOf, pruneHealthLedger, recordPlayFailureHealth, recordPlayOkHealth, yearCompatible,
   RESOLVE_KNOWN_SLOW_MS, type HealthEntry, type ResolveFailReason,
   type ResolveMode, type ResolveOrigin,
 } from "./src/playbackResolve";
@@ -145,7 +149,7 @@ import { Sheet, backGuardOpen, landscapeBackGuardOpen } from "./src/Sheet";
 import { loadLockFail, lockRemainingMs, recordLockFail, resetLockFail } from "./src/lockFail";
 import { ThemeContext, darkTokens, getTokens, resolveTheme, useSystemColorScheme, useThemeTokens, type ThemeTokens } from "./src/theme";
 import type { AdRule, AppCtx, NetworkProxy, TvboxSub } from "./src/ctx";
-import { catLabel, resolveLang, tagLabel, tr, trf, type LangCode, type LangSetting } from "./src/i18n";
+import { catLabel, resolveLang, tr, trf, type LangCode, type LangSetting } from "./src/i18n";
 import { FailureRow } from "./src/FailureRow";
 export { stripSeasonSuffix } from "./src/data";
 import {
@@ -616,6 +620,8 @@ function AppContent() {
   useEffect(() => {
     const sub = AppState.addEventListener("change", (state) => {
       if (state === "active") orientationController.reassert("app-foreground");
+      // B3-12 前台恢复续播经同一监听分发给播放器（不另注册监听）
+      dispatchForegroundState(state);
     });
     return () => { try { sub.remove(); } catch { /* 忽略 */ } };
   }, [phase]);
@@ -709,6 +715,7 @@ function AppContent() {
   const [playerLaunchTick, setPlayerLaunchTick] = useState(0);
   // 豆瓣卡点按匹配中指示 + 防重复点按；回落搜索时复用已查结果（每源 wd 只请求一次）
   const [doubanOpening, setDoubanOpening] = useState(false);
+  const [doubanOpeningId, setDoubanOpeningId] = useState("");
   const doubanOpeningRef = useRef(false);
   const doubanOpeningKeyRef = useRef("");
   const doubanMatchCtrlRef = useRef<AbortController | null>(null);
@@ -742,6 +749,7 @@ function AppContent() {
     doubanOpeningRef.current = false;
     doubanOpeningKeyRef.current = "";
     setDoubanOpening(false);
+    setDoubanOpeningId("");
   }, []);
   // S5 匹配中卸载 App：真 abort 在途匹配请求并清封顶/迟到定时器，
   // 不存活到封顶自然触发（代次作废与导航作废同一清理口径）
@@ -892,7 +900,11 @@ function AppContent() {
       guardedSafeSet(K_SOURCE_HEALTH, JSON.stringify(Object.fromEntries(sourceHealthRef.current)));
     }
   }, [guardedSafeSet]);
-  const recordHealthOk = useCallback((api: string, ms: number) => {
+  // searchOk=true 仅搜索接口实证成功（搜索页/豆瓣查源/换源池
+  // 搜索/手动选源搜索腿）才清 unsupportedSearch 标；首页/分类/
+  // 详情列片成功不证明支持搜索，清标会让不支持源被发 wd 请求
+  // （整改轮2 mainline ④）。fails/lastMs/lastOkAt 照常清/记。
+  const recordHealthOk = useCallback((api: string, ms: number, searchOk = false) => {
     const h = sourceHealthRef.current.get(api);
     // lastMs 指数平滑（新样本权重 0.3）：单次快响应不抹掉慢源历史，
     // 健康序不被偶然样本翻转；持续变快/变慢仍逐步修正排序
@@ -901,7 +913,10 @@ function AppContent() {
     const lastMs = sample !== undefined && sample > 0
       ? (prevMs !== undefined && prevMs > 0 ? Math.round(prevMs * 0.7 + sample * 0.3) : sample)
       : prevMs;
-    sourceHealthRef.current.set(api, { ...h, fails: 0, lastMs, lastOkAt: Date.now(), unsupportedSearch: false });
+    sourceHealthRef.current.set(api, {
+      ...h, fails: 0, lastMs, lastOkAt: Date.now(),
+      ...(searchOk ? { unsupportedSearch: false } : {}),
+    });
     persistHealth();
   }, [persistHealth]);
   // 代理/网络层失败不计熔断：连接失败、代理 502/503/504、排队超时多为
@@ -939,6 +954,21 @@ function AppContent() {
   // 熔断账；保留供半开清账/恢复出厂清理兼容）
   const sessionFailedApisRef = useRef(new Set<string>());
   const sessionFailedHostsRef = useRef(new Set<string>());
+  // B3-01 已知播放 host（api->host）：播放失败/成功实证学习，
+  // 候选池按 host 账硬排除换壳同 host 源
+  const knownPlayHostsRef = useRef<Record<string, string>>({});
+  const learnPlayHost = useCallback((api: string | undefined, playUrl: string) => {
+    const host = playHostOf(playUrl);
+    if (!api || !host) return;
+    knownPlayHostsRef.current = { ...knownPlayHostsRef.current, [api]: host };
+    // 整改 M2：映射写进健康账 playHost 随账持久化，重启恢复；
+    // 恢复出厂随账+内存映射一并清空（handleFactoryReset）
+    const prev = sourceHealthRef.current.get(api);
+    if (prev?.playHost !== host) {
+      sourceHealthRef.current.set(api, { ...prev, fails: prev?.fails || 0, playHost: host });
+      persistHealth();
+    }
+  }, [persistHealth]);
   const recordPlayFailure = useCallback((info: {
     api?: string; playUrl: string; errorKind: string;
     attemptId?: string; scope?: "episode" | "source";
@@ -948,6 +978,7 @@ function AppContent() {
     // 只认 >=2 熔断账，会话集仅保留作已试标记兼容清账路径）
     if (info.scope === "episode" || info.errorKind === "episode") return;
     if (!["extractor", "http", "unplayable"].includes(info.errorKind)) return;
+    learnPlayHost(info.api, info.playUrl);
     const ledger = Object.fromEntries(sourceHealthRef.current);
     const next = recordPlayFailureHealth(ledger, { ...info, now: Date.now() });
     if (next === ledger) return;
@@ -955,8 +986,9 @@ function AppContent() {
     const host = playHostOf(info.playUrl);
     persistHealth();
     logFeedback(`操作 播放账 落账: host=${host} kind=${info.errorKind} playFails=${info.api ? next[info.api]?.playFails ?? 0 : 0}`);
-  }, [persistHealth]);
+  }, [persistHealth, learnPlayHost]);
   const recordPlayOk = useCallback((info: { api?: string; playUrl: string }) => {
+    learnPlayHost(info.api, info.playUrl);
     const host = playHostOf(info.playUrl);
     const hadSession = (!!info.api && sessionFailedApisRef.current.has(info.api))
       || (!!host && sessionFailedHostsRef.current.has(host));
@@ -971,8 +1003,19 @@ function AppContent() {
     ));
     persistHealth();
     logFeedback(`操作 播放账 半开清账: host=${host}`);
-  }, [persistHealth]);
+  }, [persistHealth, learnPlayHost]);
   const sortByHealth = useCallback((pool: VideoSource[], defaultFirst = true) => [...pool].sort((a, b) => {
+    // B3-02 播放健康档优先于默认：熔断沉底、近期播放失败次沉底，
+    // 默认源近期播不出不再固定先选
+    const nowMs = Date.now();
+    // 整改 M3 冷却口径统一：与 orderInitialSources 共用播放档
+    // （熔断退避 2–30min，非固定 30min）；轮3 纳入 known
+    // playHost 账，换壳同坏 host 同档沉底
+    const sortLedger = Object.fromEntries(sourceHealthRef.current);
+    const sortKnownHosts = { ...knownPlayHostsFromLedger(sortLedger), ...knownPlayHostsRef.current };
+    const playTier = (x: VideoSource) => playHealthTierForSource(sortLedger, x.api, nowMs, sortKnownHosts);
+    const pa = playTier(a); const pb = playTier(b);
+    if (pa !== pb) return pa - pb;
     // 只有有效默认（启用 https 非成人非测试）优先，http/无效默认不抢健康序；
     // M-B：分类竞速传 defaultFirst=false 纯健康序（熔断档+lastMs），
     // 慢默认不得凭默认优先占竞速槽把快源挤出
@@ -1065,6 +1108,15 @@ function AppContent() {
   const [recentSubtitleUrls, setRecentSubtitleUrls] = useState<string[]>([]);
   const [doubanMovieTags, setDoubanMovieTags] = useState<string[]>(DEFAULT_DOUBAN_MOVIE_TAGS);
   const [doubanTvTags, setDoubanTvTags] = useState<string[]>(DEFAULT_DOUBAN_TV_TAGS);
+  // 整改 M1 豆瓣 type+tag 原子：切类型同 tick 同步切到该类型
+  // 首标签（React 批处理一帧落定），不出现 tv+电影标签的中间
+  // 态发错请求；取数另以 doubanTagEff 派生兜底标签表编辑
+  const setDoubanDisplayTypeAtomic = useCallback((v: SetStateAction<"movie" | "tv">) => {
+    const next = typeof v === "function" ? (v as (p: "movie" | "tv") => "movie" | "tv")(doubanDisplayType) : v;
+    setDoubanDisplayType(next);
+    const list = next === "movie" ? doubanMovieTags : doubanTvTags;
+    if (list.length > 0) setDoubanTag(list[0]);
+  }, [doubanDisplayType, doubanMovieTags, doubanTvTags]);
   const [networkProxy, setNetworkProxy] = useState<NetworkProxy>({ general: "", hls: "", auth: false });
   // 代理水合守卫（修复二期）：主键/备份任一成功读出才允许回写；读失败/坏数据
   // 且无备份时禁止空值覆盖已存代理，用户显式保存（dirty）才落盘并同步备份键
@@ -1190,6 +1242,7 @@ function AppContent() {
         doubanOpeningRef.current = true;
         doubanOpeningKeyRef.current = openingKey;
         setDoubanOpening(true);
+        setDoubanOpeningId(item.id);
         // 整轮可重跑（2026-12-30 证据三值化）：attempt 0=首轮，含
         // 可重试未知且无包含候选时 land 内等 2 秒以 attempt+1 重跑，
         // 最多重试 3 次，等待期保持转圈不落搜索；总封顶 20 秒自
@@ -1296,6 +1349,7 @@ function AppContent() {
             if (!isCurrent()) return;
             doubanOpeningRef.current = false;
             doubanOpeningKeyRef.current = "";
+            setDoubanOpeningId("");
             if (doubanMatchCtrlRef.current === ctrl) doubanMatchCtrlRef.current = null;
             setDoubanOpening(false);
           };
@@ -1313,7 +1367,7 @@ function AppContent() {
             const roundOk = srcStates.filter((x) => x.anySuccess).length;
             ordered.forEach((src, i) => {
               const st = srcStates[i];
-              if (st.anySuccess) { recordHealthOk(src.api, st.successMs ?? 0); return; }
+              if (st.anySuccess) { recordHealthOk(src.api, st.successMs ?? 0, true); return; }
               // §4.3 在途超时实证记 slow 账（抬 lastMs 降健康序）
               // M9 slow 账记实测耗时（在途=now-启动时刻），不记预算
               const slowMs = st.anySlowMs || (!st.anySettled && st.taskStates.some((x) => x === "pending") && st.anyStartedAt
@@ -1411,7 +1465,7 @@ function AppContent() {
             if (contains.length > 0 && skipped.length === 0) {
               contains.sort((a, b) => a.srcIdx - b.srcIdx || a.queryIdx - b.queryIdx || a.lenDiff - b.lenDiff);
               const { hit, src } = contains[0];
-              openCmsDetail(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""));
+              openCmsDetail(lockDetailMeta(item, mapCmsVod(hit, src.name, src.api, src.detailUrl || ""), lang));
               return;
             }
             // 续查集：可重试未知 + 熔断跳过；排除成功空/不支持/
@@ -1655,13 +1709,14 @@ function AppContent() {
           setDetailFailedId(item.id);
           return;
         }
-        setActiveDetailItem((prev) => (prev && prev.id === item.id ? enrichCmsVod(prev, v) : prev));
+        // B3-18 元信息锁定首开：enrich 只补空缺/播放字段，不换元信息
+        setActiveDetailItem((prev) => (prev && prev.id === item.id ? lockDetailMeta(prev, enrichCmsVod(prev, v, lang), lang) : prev));
       })
       .catch(() => {
         setDetailLoadingId((prev) => (prev === item.id ? null : prev));
         setDetailFailedId(item.id);
       });
-  }, [invalidateDoubanMatch, invalidateSourceSwitch, dismissKeyboardProgrammatic]);
+  }, [invalidateDoubanMatch, invalidateSourceSwitch, dismissKeyboardProgrammatic, lang]);
 
   // 详情换源：优先用新鲜测速命中的条目（陈旧 hit 不复用 L2），
   // 否则去目标源按片名重新搜索，命中后用该源数据重开详情
@@ -1675,7 +1730,7 @@ function AppContent() {
       // 不符不直达，落下方按名重搜核验
       const hitOk = (hit: any) => probeHitOk(cur, hit);
       if (probeHit && probeHit.status === "ok" && probeHit.hit && isProbeFresh(probeHit) && hitOk(probeHit.hit)) {
-        openCmsDetail(probeHit.hit);
+        openCmsDetail(lockDetailMeta(cur, probeHit.hit, lang));
         return;
       }
       if (typeof fetch !== "function") {
@@ -1697,7 +1752,7 @@ function AppContent() {
             showToast(t("sourceTitleNotFound"));
             return;
           }
-          openCmsDetail(mapCmsVod(hit, src.name, src.api, src.detailUrl || ""));
+          openCmsDetail(lockDetailMeta(cur, mapCmsVod(hit, src.name, src.api, src.detailUrl || ""), lang));
         })
         .catch(() => {
           if (gen !== sourceSwitchGenRef.current) return;
@@ -1708,7 +1763,7 @@ function AppContent() {
           if (ctrl) sourceSwitchControllersRef.current.delete(ctrl);
         });
     },
-    [activeDetailItem, sourceProbes, openCmsDetail, showToast, t, beginSourceSwitch],
+    [activeDetailItem, sourceProbes, openCmsDetail, showToast, t, beginSourceSwitch, lang],
   );
 
   // ---- 启动播放 ----
@@ -1790,12 +1845,22 @@ function AppContent() {
         deduped.push(s);
       }
       const searched = partitionSearchPool(deduped, false, false).ordered;
-      // 播放熔断/会话已失败源自动跳过（全跳过半开 1 个不死胡同）
-      return partitionPlayCandidates(searched, Object.fromEntries(sourceHealthRef.current), {
+      // B3-02 初始源按播放健康账排序（熔断/近期失败沉底、lastMs
+      // 升序、默认只作同速 tiebreak），不再固定先选默认/虎牙
+      const initialOrdered = orderInitialSources(searched, Object.fromEntries(sourceHealthRef.current), Date.now(),
+        { ...knownPlayHostsFromLedger(Object.fromEntries(sourceHealthRef.current)), ...knownPlayHostsRef.current });
+      // B3-01 播放熔断硬排除（含已知播放 host 换壳源），排除原因进日志
+      const partitioned = partitionPlayCandidates(initialOrdered, Object.fromEntries(sourceHealthRef.current), {
         now: Date.now(),
         sessionFailedApis: sessionFailedApisRef.current,
         sessionFailedHosts: sessionFailedHostsRef.current,
-      }).ordered;
+        knownPlayHosts: { ...knownPlayHostsFromLedger(Object.fromEntries(sourceHealthRef.current)), ...knownPlayHostsRef.current },
+        excludeAdult: adultFilter || hideAdultSource,
+      });
+      if (partitioned.skippedReasons.length > 0) {
+        logFeedback(`操作 播放取址 候选池排除: ${partitioned.skippedReasons.map((r) => `${r.id}:${r.reason}`).join(",")}`);
+      }
+      return partitioned.ordered;
     },
     [videoSources, adultFilter, hideAdultSource, partitionSearchPool],
   );
@@ -1904,10 +1969,8 @@ function AppContent() {
           logFeedback(`操作 播放取址 成功: ${item.title} 第${ep}集 源=${outcome.winner.cmsSourceName || ""} via=${outcome.via} 耗时=${Date.now() - startedAt}ms attempt=${attemptId}`);
           setPlayerSkeleton(null);
           setSourceSwitching(false);
-          // M1：自动切源以实际赢家 Toast（校正探活乐观 Toast）
-          if (mode === "auto-switch" && outcome.winner.cmsSourceName) {
-          }
-          launchPlayer(outcome.winner, ep, resumeSeconds);
+          // B3-18 换源赢家元信息锁定首开条目，播放字段取赢家
+          launchPlayer(lockDetailMeta(item, outcome.winner, lang), ep, resumeSeconds);
         } else {
           logFeedback(`操作 播放取址 失败: ${item.title} 第${ep}集 reason=${outcome.reason} 耗时=${Date.now() - startedAt}ms attempt=${attemptId}`);
           abortSourceSwitchControllers();
@@ -2076,7 +2139,7 @@ function AppContent() {
             // 内容缺失，不记源失败），与搜索/豆瓣查源口径统一
             interfaceOk = true;
             roundOk += 1;
-            recordHealthOk(src.api, Math.max(0, Date.now() - t0 - queueWaitMs));
+            recordHealthOk(src.api, Math.max(0, Date.now() - t0 - queueWaitMs), true);
             const hits = sanitizeCmsList(d?.list).filter((v: any) => {
               const name = String(v?.vod_name || "").trim();
               const exact = name === item.title.trim() || normalizeTitle(name) === normalizeTitle(item.title);
@@ -2102,7 +2165,7 @@ function AppContent() {
               if (remain <= 0) { attemptOutcome = "budget-exhausted"; return; }
               const detail = await fetchCmsDetail(candidate, remain, ctrl?.signal, undefined, () => { interfaceOk = true; }, "interactive", { bypassSlot });
               if (!isCurrent() || !detail) continue;
-              const enriched = enrichCmsVod(candidate, detail);
+              const enriched = enrichCmsVod(candidate, detail, lang);
               if (hasTargetEpisodeUrl(enriched, ep)) {
                 const verdict = await trySettleVerified(enriched, "pool", poolDeadlineAt - Date.now(), ctrl?.signal);
                 attemptOutcome = verdict === "settled" ? "winner" : `verify-${verdict}`;
@@ -2174,11 +2237,11 @@ function AppContent() {
         const healthApi = mode === "manual-source" && intent.manualSource && !intent.manualHit
           ? intent.manualSource.api
           : (intent.manualHit || item).cmsSourceApi;
-        const markInterfaceOk = () => {
+        const markInterfaceOk = (searchOk = false) => {
           interfaceOk = true;
           if (!healthOkRecorded && healthApi) {
             healthOkRecorded = true;
-            recordHealthOk(healthApi, Math.max(0, Date.now() - t0));
+            recordHealthOk(healthApi, Math.max(0, Date.now() - t0), searchOk);
             roundOk += 1;
           }
         };
@@ -2189,7 +2252,7 @@ function AppContent() {
             const d = await searchCmsByTitle(src.api, item.title, plan.currentBudgetMs, ctrl?.signal);
             if (!isCurrent()) return;
             if (String(d?.msg || "").includes("不支持搜索")) { recordHealthFail(src.api, true); interfaceOk = true; }
-            else markInterfaceOk();
+            else markInterfaceOk(true);
             const hit = sanitizeCmsList(d?.list).find((v: any) => {
               const name = String(v?.vod_name || "").trim();
               return (name === item.title.trim() || normalizeTitle(name) === normalizeTitle(item.title))
@@ -2202,7 +2265,7 @@ function AppContent() {
               const remain = plan.currentBudgetMs - (Date.now() - t0);
               const detail = remain > 0 ? await fetchCmsDetail(candidate, remain, ctrl?.signal, undefined, markInterfaceOk) : null;
               if (detail) {
-                const enriched = enrichCmsVod(candidate, detail);
+                const enriched = enrichCmsVod(candidate, detail, lang);
                 if (hasTargetEpisodeUrl(enriched, ep)) winner = enriched;
               }
             }
@@ -2212,7 +2275,7 @@ function AppContent() {
             const v = await fetchCmsDetail(target, budget, ctrl?.signal, undefined, markInterfaceOk);
             if (!isCurrent()) return;
             if (v) {
-              const enriched = enrichCmsVod(target, v);
+              const enriched = enrichCmsVod(target, v, lang);
               if (hasTargetEpisodeUrl(enriched, ep)) winner = enriched;
             }
           }
@@ -2277,7 +2340,7 @@ function AppContent() {
         }, detailDeadlineMs);
       }
     },
-    [beginSourceSwitch, fastestSourcePool, launchPlayer, recordHealthFail, recordHealthOk, recordPlayFailure, recordPlayOk, isProxyNetworkError, abortSourceSwitchControllers, registerResolverTimer, unregisterResolverTimer, clearResolverTimers, showToast, t, sourceProbes, networkProxy.hls],
+    [beginSourceSwitch, fastestSourcePool, launchPlayer, recordHealthFail, recordHealthOk, recordPlayFailure, recordPlayOk, isProxyNetworkError, abortSourceSwitchControllers, registerResolverTimer, unregisterResolverTimer, clearResolverTimers, showToast, t, sourceProbes, networkProxy.hls, lang],
   );
 
   // CMS 条目播放（auto）：当前源先行、慢/失败自动换源池
@@ -2676,6 +2739,8 @@ function AppContent() {
                   ...(typeof hv.playFailAt === "number" ? { playFailAt: hv.playFailAt } : {}),
                   ...(typeof hv.playOkAt === "number" ? { playOkAt: hv.playOkAt } : {}),
                   ...(typeof hv.lastPlayAttemptId === "string" ? { lastPlayAttemptId: hv.lastPlayAttemptId } : {}),
+                  // M2：api->播放host 映射水合恢复（仅合法 hostname）
+                  ...(typeof hv.playHost === "string" && /^[a-z0-9.-]+$/i.test(hv.playHost) ? { playHost: hv.playHost.toLowerCase() } : {}),
                 };
               }
             }
@@ -2685,6 +2750,11 @@ function AppContent() {
               mergeHealthLedgers(stored, Object.fromEntries(sourceHealthRef.current)),
               Date.now(),
             )));
+            // M2：持久化 host 映射恢复进内存（内存新学优先）
+            knownPlayHostsRef.current = {
+              ...knownPlayHostsFromLedger(Object.fromEntries(sourceHealthRef.current)),
+              ...knownPlayHostsRef.current,
+            };
           }
         } catch { /* 坏健康数据回退空 */ }
       }
@@ -2777,7 +2847,8 @@ function AppContent() {
       if (keys.has(K_DOUBAN_MOVIE_TAGS)) {
         const tagList = (Array.isArray(v(K_DOUBAN_MOVIE_TAGS)) ? v(K_DOUBAN_MOVIE_TAGS) : []).filter((x: any) => typeof x === "string");
         if (tagList.length > 0) setDoubanMovieTags(tagList);
-        setDoubanTag(tagList[0] || DEFAULT_DOUBAN_MOVIE_TAGS[0]);
+        const firstDoubanTag = tagList[0] || DEFAULT_DOUBAN_MOVIE_TAGS[0];
+        setDoubanTag(firstDoubanTag);
       }
       if (keys.has(K_DOUBAN_TV_TAGS)) {
         const tvTagList = (Array.isArray(v(K_DOUBAN_TV_TAGS)) ? v(K_DOUBAN_TV_TAGS) : []).filter((x: any) => typeof x === "string");
@@ -3162,6 +3233,10 @@ function AppContent() {
     fetchSourceLatest(videoSources, adultFilter, hideAdultSource, {
       targetCount: 12,
       topUpDeadlineMs: 4000,
+      // 整改 M3：首页竞速接健康排序（orderInitialSources，含
+      // known playHost 熔断；慢默认源门控不拖 4s 非默认先上屏）
+      healthLedger: Object.fromEntries(sourceHealthRef.current),
+      knownPlayHosts: { ...knownPlayHostsFromLedger(Object.fromEntries(sourceHealthRef.current)), ...knownPlayHostsRef.current },
       // 暂定只上屏：不写缓存/健康/active 源/分类表，终局才落账
       onProvisional: (r) => {
         if (cancelled || gen !== latestGenRef.current || r.items.length === 0) return;
@@ -3272,6 +3347,10 @@ function AppContent() {
   // M4 门控对应键：当前类型标签+推荐+接口+显示类型全 settled-ok
   // 才发请求；布尔派生进 deps，无关键落定不重跑 effect、不重置
   // 12 秒总预算/attempt（预算只随标签/类型/手动重试开新轮）
+  // M1 有效标签原子派生：当前标签不在当前类型表内（切类型/
+  // 删标签中间态）直接以该类型首标签取数，不等纠正 effect
+  const doubanTagList = doubanDisplayType === "movie" ? doubanMovieTags : doubanTvTags;
+  const doubanTagEff = doubanTagList.includes(doubanTag) ? doubanTag : (doubanTagList[0] || doubanTag);
   const doubanGateOk =
     keyStates[doubanDisplayType === "movie" ? K_DOUBAN_MOVIE_TAGS : K_DOUBAN_TV_TAGS] === "ok" &&
     keyStates[K_RECOMMEND_SETTINGS] === "ok" &&
@@ -3312,7 +3391,7 @@ function AppContent() {
       setDoubanItems([]);
       setDoubanState("fail");
     });
-    logFeedback(`操作 首页 豆瓣 加载开始: 标签=${doubanTag} 类型=${doubanDisplayType}`);
+    logFeedback(`操作 首页 豆瓣 加载开始: 标签=${doubanTagEff} 类型=${doubanDisplayType}`);
     setDoubanState("loading");
     // attempt 上限 2（首载+自动重试 1 次，局部计数禁 nonce 自环）：
     // 首败仅可重试类（超时/网络/408/429/5xx）保持 loading 间隔重试，
@@ -3324,12 +3403,12 @@ function AppContent() {
         let items: VideoItem[];
         try {
           const remainMs = Math.max(0, roundDeadline - Date.now());
-          items = await fetchDouban(doubanEndpoint, doubanDisplayType, doubanTag, ctrl?.signal, (info) => { routeInfo = info; }, Math.min(8000, remainMs));
+          items = await fetchDouban(doubanEndpoint, doubanDisplayType, doubanTagEff, ctrl?.signal, (info) => { routeInfo = info; }, Math.min(8000, remainMs));
         } catch (e: any) {
           if (cancelled || ctrl?.signal.aborted) return;
           // 退步4：仅超时/网络抖动/408/429/5xx 自动重试，真故障直接落失败
           if (attempt < 2 && isRetryableFetchError(e) && roundDeadline - Date.now() >= 2000) {
-            logFeedback(`操作 首页 豆瓣 加载失败自动重试: 标签=${doubanTag} 第${attempt}次失败`);
+            logFeedback(`操作 首页 豆瓣 加载失败自动重试: 标签=${doubanTagEff} 第${attempt}次失败`);
             const ra = typeof e?.__lunaRetryAfterMs === "number" ? e.__lunaRetryAfterMs : 500;
             await waitRetry(Math.min(3000, Math.max(500, ra)));
             if (roundDeadline - Date.now() < 2000) {
@@ -3339,7 +3418,7 @@ function AppContent() {
             }
             continue;
           }
-          logFeedback(`操作 首页 豆瓣 加载失败: 标签=${doubanTag}`);
+          logFeedback(`操作 首页 豆瓣 加载失败: 标签=${doubanTagEff}`);
           setDoubanItems([]);
           stopWatchdog(); setDoubanState("fail");
           return;
@@ -3349,13 +3428,13 @@ function AppContent() {
         const routeText = route ? ` 路由=${route.route === "direct" ? "直连" : "代理"} 耗时=${route.ms}ms` : "";
         if (items.length > 0) {
           setDoubanItems(items);
-          logFeedback(`操作 首页 豆瓣 加载完成成功: ${items.length}条 标签=${doubanTag}${routeText} 第${attempt}次`);
+          logFeedback(`操作 首页 豆瓣 加载完成成功: ${items.length}条 标签=${doubanTagEff}${routeText} 第${attempt}次`);
           stopWatchdog(); setDoubanState("ok");
           return;
         }
         // 退步4：0 条不重试，直接落失败行
         setDoubanItems(items);
-        logFeedback(`操作 首页 豆瓣 加载失败: 0条 标签=${doubanTag}${routeText}`);
+        logFeedback(`操作 首页 豆瓣 加载失败: 0条 标签=${doubanTagEff}${routeText}`);
         stopWatchdog(); setDoubanState("fail");
         return;
       }
@@ -3367,7 +3446,7 @@ function AppContent() {
       if (wakeRetry) { const wake = wakeRetry; wakeRetry = null; wake(); }
       ctrl?.abort();
     };
-  }, [ready, recommendOn, doubanEndpoint, doubanDisplayType, doubanTag, doubanRetryNonce, doubanGateOk]);
+  }, [ready, recommendOn, doubanEndpoint, doubanDisplayType, doubanTagEff, doubanRetryNonce, doubanGateOk]);
 
   // ---- 直播频道（内存缓存，不持久化） ----
   const [liveChannels, setLiveChannels] = useState<Record<string, LiveChannel[]>>({});
@@ -3592,6 +3671,10 @@ function AppContent() {
     categoryPageCountRef.current = 1;
     setCategoryPage(1);
     setCategoryPageCount(1);
+    // 整改 M6 切签同步清旧：同 tick 清旧列表+置 loading，
+    // 不等 effect 才清（旧类目内容不滞留一帧/数秒）
+    setCategoryItems([]);
+    setCategoryState("loading");
     setSelectedCategory(key);
   }, []);
   const fetchCategoryPage = useCallback(
@@ -4039,17 +4122,21 @@ function AppContent() {
           won = true;
           contentWon = true;
           ctrl?.abort();
-          writeCategoryCache(`${cand.api}|t:${parentId}`, pageItems, aggregateHasMore(state) ? 2 : 1, { adultFilter, hideAdultSource, proxy: proxyMetaValue(networkProxy.general) });
+          // B3-16 虚拟分页页数不封顶：hasMore 时页数=已显页+1，
+          // 翻页后继续 +1 直到子签 exhausted（loadMore 同口径）
+          const aggShownPage = 1;
+          const aggPageCount = aggregateHasMore(state) ? aggShownPage + 1 : aggShownPage;
+          writeCategoryCache(`${cand.api}|t:${parentId}`, pageItems, aggPageCount, { adultFilter, hideAdultSource, proxy: proxyMetaValue(networkProxy.general) });
           recordHealthOk(cand.api, Math.max(0, Date.now() - attemptT0));
           aggregateStateRef.current = { key: `${cand.api}|t:${parentId}`, state, shownPage: 1 };
           categoryReqKeyRef.current = `${cand.api}|t:${parentId}|${categoryRetryNonce}|${adultFilter ? 1 : 0}${hideAdultSource ? 1 : 0}|${networkProxy.general}`;
           if (cand.id !== src.id) categoryFallbackApiRef.current = cand.api;
           logFeedback(`操作 分类 父签聚合完成: ${curName} 合并${pageItems.length}条 部分失败${failedChildren}个子签 源=${cand.name}`);
           const aggItems = pageItems.map((v: any) => mapCmsVod(v, cand.name, cand.api, cand.detailUrl || ""));
-          categoryLastGoodRef.current = { key: `t:${parentId}`, api: cand.api, meta: lastGoodMeta, items: aggItems, pageCount: aggregateHasMore(state) ? 2 : 1 };
+          categoryLastGoodRef.current = { key: `t:${parentId}`, api: cand.api, meta: lastGoodMeta, items: aggItems, pageCount: aggPageCount };
           setCategoryItems(aggItems);
-          setCategoryPageCount(aggregateHasMore(state) ? 2 : 1);
-          categoryPageCountRef.current = aggregateHasMore(state) ? 2 : 1;
+          setCategoryPageCount(aggPageCount);
+          categoryPageCountRef.current = aggPageCount;
           setCategoryState("ok");
           if (cls.length > 0) {
             setCmsClasses(cls);
@@ -4895,7 +4982,8 @@ function AppContent() {
     // contributing 的最大值，不回退、不在「N 个源」与源名之间跳变
     const shown = searchCountShownRef.current;
     const displayCount = Math.max(contributing, shown.seq === seq ? shown.count : 0);
-    setSourceSearchResults(merged);
+    // B3-17 搜索结果过滤垃圾条目+标题年份去重
+    setSourceSearchResults(cleanDisplayItems(merged));
     setSearchSourceCount(displayCount);
     searchCountShownRef.current = { seq, count: displayCount };
   }, []);
@@ -5185,7 +5273,7 @@ function AppContent() {
               evidenceMap.set(src.api, "deterministic");
               putSettled(src.api, { status: "rejected", reason: new Error("响应形状错误") });
             } else {
-              recordHealthOk(src.api, Math.max(0, Date.now() - t0 - queueWaitMs));
+              recordHealthOk(src.api, Math.max(0, Date.now() - t0 - queueWaitMs), true);
               roundOk += 1;
               evidenceMap.set(src.api, "success");
               const items = sanitizeCmsList(d?.list).map((v: any) => mapCmsVod(v, src.name, src.api, src.detailUrl || ""));
@@ -5249,7 +5337,8 @@ function AppContent() {
     const q = normalizeTitle(searchQuery.trim());
     if (!q) return [];
     const seen = new Set<string>();
-    return [...watchHistory, ...sourceLatest].filter((item) => {
+    // 轮3：本地结果同过 cleanDisplayItems（垃圾/重复条目不进搜索页）
+    return cleanDisplayItems([...watchHistory, ...sourceLatest].filter((item) => {
       if (!item || typeof item.id !== "string") return false;
       const titleKey = normalizeTitle(item.title || "");
       if (!(titleKey.includes(q) || (titleKey.length >= 2 && q.includes(titleKey)))) return false;
@@ -5262,7 +5351,7 @@ function AppContent() {
       if (remoteSame.length === 0) return true;
       if (y) return !remoteSame.some((r) => normalizeIdentityYear((r as any).year) === y);
       return remoteSame.length !== 1;
-    });
+    }));
   })();
 
   // ---- 首页派生数据 ----
@@ -5316,10 +5405,11 @@ function AppContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只随 ready/历史/源池变化补海报；doubanItems/sourceLatest 只作本地已有海报快照检查，补入会在豆瓣/最新落定后 cleanup 取消在途补图（已标记 tried 的条目不再重试）；adultFilter/hideAdultSource 只过滤本轮候选源快照，切换过滤不应中断已开始的补图，稳定 guardedSafeSet 已补入
   }, [ready, watchHistory, videoSources, guardedSafeSet]);
   // 首页三区跨区去重（继续>豆瓣>最新），同片只出现一次
+  // B3-17 首页豆瓣/最新过滤垃圾条目+去重后再跨区去重
   const homeSections = dedupeHomeSections({
     continueItems: unfinishedWatching,
-    doubanItems: doubanRowItems(doubanItems),
-    latestItems: sourceLatest,
+    doubanItems: doubanRowItems(cleanDisplayItems(doubanItems)),
+    latestItems: cleanDisplayItems(sourceLatest),
   });
   const latestRowItems = homeSections.latestItems;
   const doubanRow = homeSections.doubanItems;
@@ -5374,9 +5464,9 @@ function AppContent() {
     // 行高18+marginBottom10）+ chips行54（触控44+marginBottom10）
     // + 网格2行（卡宽=(屏宽-22)/3-10、封面1.5倍、标题/副行40、
     // 行距14），loading/ok/fail 三态共用同一 minHeight 不塌
-    const doubanTagList = doubanDisplayType === "movie" ? doubanMovieTags : doubanTvTags;
-    // 豆瓣横滚行高固定 DOUBAN_ROW_HEIGHT（146），不随评分/标题跳动
-    const doubanReservedH = 46 + (doubanTagList.length > 1 || (!tagsSettled && !tagsFailed) ? 54 : 0) + DOUBAN_ROW_HEIGHT;
+    // B3-30 豆瓣标签行删除、卡宽与最新上映一致：预留=标题46+
+    // 横滚行高 DOUBAN_ROW_HEIGHT（208，同最新卡行），不跳动
+    const doubanReservedH = 46 + DOUBAN_ROW_HEIGHT;
     // §A4/L新3 直播区预留含标题动作钮：标题行 18(marginTop)+44
     // (全部频道钮高)+10(marginBottom)+chips恒预留54+卡行84=210；
     // 全部落定 0 频道整区塌陷（真空结论）
@@ -5412,7 +5502,7 @@ function AppContent() {
     return (
       <ScrollView style={styles.flex} contentContainerStyle={styles.homeContent} scrollEnabled={!hydrationUnknown} scrollEventThrottle={16} onScroll={(e) => logFeedbackThrottled("home", `操作 首页 滚动: y=${Math.round(e.nativeEvent.contentOffset.y)}`)}>
         {unfinishedWatching.length > 0 || continueSkeleton || historyFailed ? (
-          <View>
+          <View testID="continue-section" style={styles.continueSection}>
             <SectionTitle title={t("homeContinue")} color={C.purple} />
             {historyFailed && unfinishedWatching.length === 0 ? (
               <View style={{ paddingHorizontal: 16 }}>
@@ -5542,35 +5632,7 @@ function AppContent() {
         {(recommendOn || tagsFailed) && (doubanItems.length > 0 || doubanState === "fail" || doubanSkeletonCount > 0 || tagsFailed) ? (
           <View style={{ minHeight: doubanReservedH }}>
             <SectionTitle title={t("homeDouban")} color={C.amber} />
-            {!tagsSettled && !tagsFailed ? (
-              // 标签未落定：chips 骨架行先占位 54（44+marginBottom10
-              // 同真 chips 行），无标签文字不可点，落定原地换真 chip
-              <View
-                testID="home-skeleton-douban-chips"
-                style={styles.homeSkeletonChipsRow}
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-              >
-                {[64, 88, 72, 96].map((w) => (
-                  <View key={w} style={[styles.homeSkeletonChip, { width: w }]} />
-                ))}
-              </View>
-            ) : tagsSettled && doubanTagList.length > 1 ? (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-                {(doubanDisplayType === "movie" ? doubanMovieTags : doubanTvTags).map((tag) => (
-                  <Pressable
-                    key={tag}
-                    style={[styles.chip, doubanTag === tag ? styles.chipActive : null]}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: doubanTag === tag }}
-                    accessibilityLabel={tagLabel(lang, tag)}
-                    onPress={() => { logFeedback(`操作 首页 豆瓣 标签切换: ${tag}`); setDoubanTag(tag); }}
-                  >
-                    <Text style={[styles.chipText, doubanTag === tag ? styles.chipTextActive : null]}>{tagLabel(lang, tag)}</Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
-            ) : null}
+            {/* B3-30 豆瓣标签行已删除（Lu 定），只留横滚卡行 */}
             {tagsFailed ? (
               hydrationRetrySlot === "tags" ? (
                 <View style={{ paddingHorizontal: 16 }}>
@@ -5593,18 +5655,27 @@ function AppContent() {
             ) : doubanSkeletonCount > 0 ? (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent} style={{ height: DOUBAN_ROW_HEIGHT }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                 {Array.from({ length: doubanSkeletonCount }).map((_, i) => (
-                  // 同构真卡 compact：封面 80x114+标题灰条（高16
-                  // marginTop6 同 cardTitle 行高），总高136≤行高146
-                  <View key={`douban-skel-${i}`} testID="home-skeleton-douban" style={styles.doubanSkeletonWrap}>
+                  // 同构真卡（B3-30 卡宽112）：封面112x168+标题/
+                  // 副行两灰条（高16 marginTop6/2 同 cardTitle/
+                  // cardSub），总高208=DOUBAN_ROW_HEIGHT 不跳高
+                  <View key={`douban-skel-${i}`} testID={`home-skeleton-douban-${i}`} style={styles.doubanSkeletonWrap}>
                     <View style={styles.doubanSkeletonCard} />
-                    <View style={styles.homeSkeletonBarTitle} />
+                    <View testID={`douban-skeleton-title-${i}`} style={styles.homeSkeletonBarTitle} />
+                    <View testID={`douban-skeleton-sub-${i}`} style={styles.homeSkeletonBarSub} />
                   </View>
                 ))}
               </ScrollView>
             ) : (
               <ScrollView testID="douban-row" horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent} style={{ height: DOUBAN_ROW_HEIGHT }}>
                 {doubanRow.map((item) => (
-                  <PosterCard key={item.id} item={item} compact showRating={!!item.rating} onPress={() => { logFeedback(`操作 首页 豆瓣 点卡打开详情: ${item.title}`); openItem(item); }} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
+                  <View key={item.id} style={styles.doubanCardWrap}>
+                    <PosterCard item={item} showRating={!!item.rating} onPress={() => { logFeedback(`操作 首页 豆瓣 点卡打开详情: ${item.title}`); openItem(item); }} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
+                    {doubanOpening && doubanOpeningId === item.id ? (
+                      <View testID="douban-open-loading" pointerEvents="none" style={styles.doubanTapSpinnerWrap}>
+                        <ActivityIndicator testID={`douban-tap-spinner-${item.id}`} color={C.purpleBright} />
+                      </View>
+                    ) : null}
+                  </View>
                 ))}
               </ScrollView>
             )}
@@ -5661,10 +5732,17 @@ function AppContent() {
   const renderCategory = () => {
     const catSrc = categorySource();
     const effectiveClasses = catSrc && cmsClassesApi === catSrc.api ? visibleCmsClasses(cmsClasses, adultFilter, hideAdultSource) : [];
+    // B3-25 类目去重：同 key 只留一签；同名不同 type_id 是源站
+    // 原样 distinct 分类（按自身 t 查询），不得按名合并
+    const seenChipKeys = new Set<string>();
     const categoryList: CategoryChip[] = [
       { key: "全部", label: "全部" },
       ...effectiveClasses.map((c: any) => ({ key: `t:${String(c.type_id)}`, label: String(c.type_name || "").trim() })),
-    ];
+    ].filter((chip) => {
+      if (!chip.label || seenChipKeys.has(chip.key)) return false;
+      seenChipKeys.add(chip.key);
+      return true;
+    });
     return (
       <CategoryBody
         lang={lang}
@@ -5758,7 +5836,7 @@ function AppContent() {
                     accessibilityLabel={tf("ariaDelete", { v0: h.keyword })}
                     style={styles.searchHistIconBtn}
                   >
-                    <Feather name="x" size={16} color={C.muted} />
+                    <Feather name="trash-2" size={16} color={C.muted} />
                   </Pressable>
                   <Pressable
                     onPress={() => {
@@ -5824,9 +5902,9 @@ function AppContent() {
           {searchLoading ? <ActivityIndicator testID="search-loading-spinner" size="small" color={C.purple} /> : searchHeadRight}
         </View>
 
-        {/* 继续查找钮只在无结果 partial 时出现（方案§2.13：有结果
-            删横幅/钮零文案；续查集保留，total=0 时仍可手动续查） */}
-        {searchPartial && !searchLoading && total === 0 ? (
+        {/* B3-28 空态自动续查优先：自动波次/预算耗尽后才显手动
+            继续查找钮（autoContinueExhausted），有结果不显 */}
+        {(() => { const autoContinueExhausted = searchPartial && !searchLoading; return autoContinueExhausted && total === 0; })() ? (
           <View style={styles.searchContinueWrap}>
             <Pressable style={styles.secondaryBtn} onPress={() => { logFeedback(`操作 搜索 继续查找重试: 关键词=${searchQuery.trim()}`); searchContinueRef.current = true; setSearchRetryNonce((n) => n + 1); }}>
               <Text style={styles.secondaryBtnText}>{t("continueSearch")}</Text>
@@ -5976,7 +6054,7 @@ function AppContent() {
     doubanEndpoint,
     setDoubanEndpoint: explicitSetter(K_DOUBAN_ENDPOINT, setDoubanEndpoint),
     doubanDisplayType,
-    setDoubanDisplayType: explicitSetter(K_DOUBAN_DISPLAY_TYPE, setDoubanDisplayType),
+    setDoubanDisplayType: explicitSetter(K_DOUBAN_DISPLAY_TYPE, setDoubanDisplayTypeAtomic),
     doubanMovieTags,
     setDoubanMovieTags: explicitSetter(K_DOUBAN_MOVIE_TAGS, setDoubanMovieTags),
     doubanTvTags,
@@ -6097,6 +6175,10 @@ function AppContent() {
     const enabled = videoSources.filter((src) => src.enabled && !((adultFilter || hideAdultSource) && src.isAdult));
     void checkWatchlistEpisodes(entries, {
       concurrency: 4,
+      // B3-20 单部查集封顶 9 秒，超时停转保留旧状态（finally 清 checking）
+      entryTimeoutMs: WATCHLIST_CHECK_ENTRY_TIMEOUT_MS,
+      // 整改 M8：整轮总预算 15 秒封顶停转保留旧状态
+      totalTimeoutMs: WATCHLIST_CHECK_TOTAL_TIMEOUT_MS,
       validSourceApis: enabled.map((src) => src.api),
       fetchDetail: async (entry) => {
         const item = poolById.get(entry.id);
@@ -6195,6 +6277,8 @@ function AppContent() {
     sourceHealthRef.current = new Map(Object.entries(healthReset.ledger));
     sessionFailedApisRef.current = new Set(healthReset.sessionFailedApis);
     sessionFailedHostsRef.current = new Set(healthReset.sessionFailedHosts);
+    // M2 出厂清：host 映射内存+账内一并清空不残留
+    knownPlayHostsRef.current = {};
     guardedSafeSet(K_SOURCE_HEALTH, JSON.stringify(healthReset.ledger));
     setVideoSources([]);
     setLiveSources([]);
@@ -6344,7 +6428,7 @@ function AppContent() {
         importantForAccessibility={phase === "unknown" ? "no-hide-descendants" : undefined}
       >
       {showSearch ? (
-        <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+        <KeyboardAvoidingView testID="search-page" style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : "height"}>
           <View style={styles.searchBarRow}>
             <Pressable style={styles.searchBack} onPress={closeSearch} accessibilityRole="button" accessibilityLabel={t("back")}>
               <Feather name="arrow-left" size={22} color={C.text} />
@@ -6560,6 +6644,7 @@ function AppContent() {
           videoSources={videoSources}
           adultFilter={adultFilter}
           hideAdultSource={hideAdultSource}
+          getHealthLedger={() => Object.fromEntries(sourceHealthRef.current)}
           probes={sourceProbes}
           probe={probeSourcesByTitle}
           resumePosition={(() => {
@@ -6720,12 +6805,6 @@ function AppContent() {
         </View>
       ) : null}
 
-      {doubanOpening ? (
-        <View testID="douban-open-loading" pointerEvents="none" style={styles.doubanOpening}>
-          <ActivityIndicator color={C.purpleBright} />
-        </View>
-      ) : null}
-
       {toast ? (
         <View style={[styles.toast, toastLayout(windowWidth, windowHeight, insets)]}>
           <View style={[styles.toastDot, toastKind === "success" ? styles.toastDotOk : toastKind === "error" ? styles.toastDotErr : styles.toastDotInfo]} />
@@ -6832,14 +6911,29 @@ function CategoryBody({
   const [filtersOpen, setFiltersOpen] = useState(false);
   const currentIdentity = { categoryKey: selectedCategory, sourceApi: sourceApi || "", adultFilter: !!adultFilter, hideAdultSource: !!hideAdultSource };
   const prevRef = useRef<{ items: VideoItem[]; identity: typeof currentIdentity }>({ items: [], identity: currentIdentity });
-  if ((cmsItems || []).length > 0 && cmsState === "ok") prevRef.current = { items: cmsItems, identity: currentIdentity };
-  const displayItemsRaw = dedupeCategoryItems(categoryDisplayItems({
+  // 整改 M6：切签后旧 items 引用未变而类目已变时是陈旧内容，
+  // 不得把 prevRef 身份刷成新类目冒充新内容；同步清旧显示
+  const staleSwitch = (cmsItems || []).length > 0
+    && cmsItems === prevRef.current.items
+    && prevRef.current.identity.categoryKey !== selectedCategory;
+  if ((cmsItems || []).length > 0 && cmsState === "ok" && !staleSwitch) prevRef.current = { items: cmsItems, identity: currentIdentity };
+  const categoryBusy = cmsState === "loading" || !!classesLoading || !!fetching || staleSwitch;
+  const displayBase = categoryDisplayItems({
     previous: prevRef.current.items,
-    items: cmsItems || [],
-    loading: cmsState === "loading" || !!classesLoading || !!fetching,
+    items: staleSwitch ? [] : cmsItems || [],
+    loading: categoryBusy,
     failed: cmsState === "fail",
     previousIdentity: prevRef.current.identity,
     currentIdentity,
+  });
+  // B3-25 切不同类目清旧内容不滞留（同类目保旧）+ B3-17 垃圾过滤去重
+  const displayItemsRaw = cleanDisplayItems(categorySwitchDisplay({
+    prevCategory: prevRef.current.identity.categoryKey,
+    nextCategory: selectedCategory,
+    previous: displayBase,
+    items: staleSwitch ? [] : cmsItems || [],
+    loading: categoryBusy,
+    failed: cmsState === "fail",
   }));
   const filterYears = [...new Set(displayItemsRaw.map((i) => String(i.year || "").trim()).filter(Boolean))].sort().reverse();
   const filterAreas = [...new Set(displayItemsRaw.map((i) => String(i.area || "").trim()).filter(Boolean))].sort();
@@ -6883,9 +6977,9 @@ function CategoryBody({
           <Pressable
             key={chip.key}
             style={[styles.chip, selectedCategory === chip.key ? styles.chipActive : null]}
+            accessibilityState={{ selected: selectedCategory === chip.key }}
             onPress={() => { logFeedback(`操作 分类 chip切换选择: ${chip.label}`); setSelectedCategory(chip.key); }}
             accessibilityLabel={chip.key === "全部" ? catLabel(lang, "全部") : chip.label}
-            accessibilityState={{ selected: selectedCategory === chip.key }}
           >
             <Text style={[styles.chipText, selectedCategory === chip.key ? styles.chipTextActive : null]}>{chip.key === "全部" ? catLabel(lang, "全部") : chip.label}</Text>
           </Pressable>
@@ -7225,6 +7319,7 @@ const makeStyles = (C: ThemeTokens) =>
   modalExit: { color: C.muted, fontSize: 14, paddingHorizontal: 12, paddingVertical: 14 },
   // ---- 分类页 ----
   categoryContent: { paddingBottom: 24 },
+  // B3-25 筛选钮位置固定：头区恒高 44，loading 转圈/筛选钮不跳位
   categoryHead: {
     flexDirection: "row",
     alignItems: "center",
@@ -7232,6 +7327,7 @@ const makeStyles = (C: ThemeTokens) =>
     paddingHorizontal: 16,
     marginTop: 6,
     marginBottom: 10,
+    minHeight: 44,
   },
   filterToggle: { backgroundColor: C.surface2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
   filterToggleActive: { backgroundColor: C.selected },
@@ -7332,6 +7428,9 @@ const makeStyles = (C: ThemeTokens) =>
   },
   searchEmptyTitle: { color: C.text, fontSize: 15, fontWeight: "600", textAlign: "center" },
   searchEmptyDesc: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 8 },
-  doubanSkeletonWrap: { width: 80 },
-  doubanSkeletonCard: { width: 80, height: 114, borderRadius: 14, backgroundColor: C.skeletonCover },
+  doubanSkeletonWrap: { width: 112 },
+  doubanSkeletonCard: { width: 112, height: 168, borderRadius: 14, backgroundColor: C.skeletonCover },
+  doubanCardWrap: { position: "relative" },
+  doubanTapSpinnerWrap: { position: "absolute", left: 0, right: 0, top: 0, height: 168, alignItems: "center", justifyContent: "center" },
+  continueSection: { paddingTop: 4 },
 });

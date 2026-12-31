@@ -5,7 +5,7 @@
 // 移植自 luna-prototype 播放器（hls.js 部分由 expo-video 原生 HLS 对应）。
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AccessibilityInfo, ActivityIndicator, Animated, BackHandler, PanResponder, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { AccessibilityInfo, ActivityIndicator, Animated, AppState, BackHandler, Dimensions, PanResponder, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { isPictureInPictureSupported, useVideoPlayer, VideoView } from "expo-video";
@@ -23,6 +23,7 @@ import {
   getGeneralProxyBase,
   getHlsProxyBase,
   isM3u8Url,
+  isTestSource,
   normalizeQuality,
   normalizeUrlKey,
   qualityTierHeight,
@@ -40,10 +41,10 @@ import { candidateGateStreamMs, fastestOtherSource, type ProbeResult } from "./p
 import { Sheet, backGuardOpen, pushBackGuard, pushLandscapeBackGuard } from "./Sheet";
 import { logFeedback } from "./feedbackLog";
 import { SourcesSheetBody } from "./SourcesSheet";
-import { PlaybackFailureActions, belowSectionsForPhase, failedContentHeight, playerLayout, type PlaybackBusyAction } from "./PlaybackFailure";
+import { PlaybackFailureActions, belowSectionsForPhase, failedContentHeight, failureLayout, playerLayout, type PlaybackBusyAction } from "./PlaybackFailure";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 import { bottomBarMetrics, landscapeVideoGeometry, playerGeometry } from "./landscapeLayout";
-import { classifyPlayErrorKind, freezePositionIntent, gateDecision, positionToApply, seekDecision } from "./playbackResolve";
+import { autoSwitchDecision, classifyPlayErrorKind, foregroundResumeDecision, freezePositionIntent, isSearchCircuitOpen, isUnsupportedSearch, playHealthTierForSource, registerForegroundStateHandler, gateDecision, playbackPhase, positionToApply, seekDecision, sourceSpinnerVisible, type HealthLedger } from "./playbackResolve";
 import { buildPlayerMeta } from "./playerMeta";
 
 
@@ -132,6 +133,7 @@ export function PlayerPage({
   showToast,
   myWatchlist,
   onToggleWatchlist,
+  getHealthLedger,
 }: {
   item: VideoItem;
   // App 每次 launch 递增：同源同地址重试也强制 replace+清错误态
@@ -178,6 +180,9 @@ export function PlayerPage({
   showToast: (msg: string) => void;
   myWatchlist?: string[];
   onToggleWatchlist?: (id: string, item?: VideoItem) => void;
+  // 轮3 L2：gate 候选计数读最新健康账（getter 防计时闭包旧账），
+  // 排除播放/搜索熔断、不支持搜索与测试源，与换源池同口径
+  getHealthLedger?: () => HealthLedger;
 }) {
   void setQuality;
   void switchFastestDisabled; void switchFastestHidden; void onSwitchFastest;
@@ -1439,14 +1444,20 @@ export function PlayerPage({
   // 即切（证据迟到不拖用户，池竞速收集证据）；slow-confirmed
   // （合格候选 streamMs>=4000 实证全慢）短延期硬上限 +2000ms；
   // fast/无证据立即切。S3 流层口径不变（总 ms 不替代 streamMs）。
+  // 源池最新引用：gate 计时闭包跨渲染，候选判定必须读最新池
+  // （重试后补入候选源时旧闭包会误判无候选落失败页）
+  const videoSourcesRef = useRef(videoSources);
+  videoSourcesRef.current = videoSources;
+  const getHealthLedgerRef = useRef(getHealthLedger);
+  getHealthLedgerRef.current = getHealthLedger;
   const candidateGate = () => {
     const st = autoSwitchRef.current;
     const tried = st.title === item.title ? st.tried : undefined;
     const opts = { title: item.title, year: item.year, targetEpisode: selectedEpisode, adultFilter, hideAdultSource };
-    const gateStreamMs = candidateGateStreamMs(probesRef.current, videoSources, item.cmsSourceApi, tried, opts);
+    const gateStreamMs = candidateGateStreamMs(probesRef.current, videoSourcesRef.current, item.cmsSourceApi, tried, opts);
     const curKey = normalizeUrlKey(item.cmsSourceApi || "");
     const triedKeys = new Set([...(tried || [])].map((a) => normalizeUrlKey(a)));
-    const anyProbing = videoSources.some((src) =>
+    const anyProbing = videoSourcesRef.current.some((src) =>
       src.enabled && normalizeUrlKey(src.api) !== curKey && !triedKeys.has(normalizeUrlKey(src.api)) &&
       !((adultFilter || hideAdultSource) && src.isAdult) &&
       probesRef.current[src.id]?.status === "probing");
@@ -1457,13 +1468,68 @@ export function PlayerPage({
     thresholdMs: number,
     key: string,
     guard: () => boolean,
+    elapsedMs: number = thresholdMs,
   ) => {
     const timers: ReturnType<typeof setTimeout>[] = [];
     let done = false;
     const fire = () => {
       if (done || switchTimerSuspended(key) || !guard()) return;
       done = true;
-      triggerAutoSwitchRef.current(reason);
+      // B3-03 gate 判定行进日志：超时必换、无候选/达上限落失败页
+      const st = stateRef.current;
+      const tried = autoSwitchRef.current.title === item.title ? autoSwitchRef.current.tried : new Set<string>();
+      // 整改 L2 gate 候选计数：按 api 归一去重（同 api 多行只算
+      // 1 个候选，与换源池 deduped 口径一致，不虚报有候选）。
+      // 轮3：排除播放熔断（含 known playHost）/搜索熔断/不支持
+      // 搜索/测试源——这些进不了换源池（partitionPlayCandidates
+      // 硬排除），计入会虚报有候选、switch 后才落 no-candidate。
+      // 全为熔断类时半开恰 1 个（与池半开口径一致不死胡同）；
+      // 不支持搜索/测试源永不半开。
+      const gateLedger: HealthLedger = (() => {
+        try { return getHealthLedgerRef.current?.() || {}; } catch { return {}; }
+      })();
+      const gateNow = Date.now();
+      const candidateKeys = new Set<string>();
+      const halfOpenKeys = new Set<string>();
+      for (const src of videoSourcesRef.current) {
+        if (!src.enabled) continue;
+        const k = normalizeUrlKey(src.api);
+        if (!k || k === normalizeUrlKey(item.cmsSourceApi || "")) continue;
+        if ([...tried].some((a) => normalizeUrlKey(a) === k)) continue;
+        if ((adultFilter || hideAdultSource) && src.isAdult) continue;
+        if (isTestSource(src)) continue;
+        if (isUnsupportedSearch(gateLedger, src.api, gateNow)) continue;
+        if (playHealthTierForSource(gateLedger, src.api, gateNow) === 2
+          || isSearchCircuitOpen(gateLedger, src.api, gateNow)) {
+          halfOpenKeys.add(k);
+          continue;
+        }
+        candidateKeys.add(k);
+      }
+      const candidateCount = candidateKeys.size > 0
+        ? candidateKeys.size
+        : (halfOpenKeys.size > 0 ? 1 : 0);
+      const decision = autoSwitchDecision({
+        reason, elapsedMs, thresholdMs: elapsedMs,
+        frameSeen: !!st.frameSeen, buffering: !!st.buffering, isLive: !!st.isLive,
+        userPaused: !!st.userPaused, sheetOpen: !!st.sheet, locked: !!st.locked,
+        error: !!st.error,
+        attempts: autoSwitchRef.current.title === item.title ? autoSwitchRef.current.count : 0,
+        maxAttempts: 2, candidateCount,
+      });
+      logFeedback(`操作 播放器 gate判定: ${item.title} 第${selectedEpisode}集 thresholdMs=${thresholdMs} elapsedMs=${elapsedMs} ${decision.logReason}`);
+      const landFailure = (why: string) => {
+        errorSuppressedRef.current = key;
+        errorIdentityRef.current = playIdentity;
+        errorLaunchTickRef.current = launchTick ?? 0;
+        patchAttempt({ error: true, buffering: false, slowBuffer: false }, key);
+        setIsPlaying(false);
+        logFeedback(`操作 播放器 自动切源落失败页: ${item.title} 第${selectedEpisode}集 reason=${reason} 原因=${why}`);
+      };
+      if (decision.action === "fail") { landFailure(decision.logReason); return; }
+      if (decision.action !== "switch") return;
+      const ok = triggerAutoSwitchRef.current(reason);
+      if (!ok && autoSwitchPendingRef.current !== key) landFailure("no-candidate");
     };
     const first = setTimeout(() => {
       if (done || switchTimerSuspended(key) || !guard()) return;
@@ -1507,7 +1573,7 @@ export function PlayerPage({
     cur.since = Date.now();
     const remainingMs = Math.max(0, bufferSwitchMs - cur.accumulatedMs);
     const cleanupGate = scheduleAutoSwitchGate("buffering", remainingMs, key,
-      () => bufferingRef.current && frameSeenKeyRef.current === key);
+      () => bufferingRef.current && frameSeenKeyRef.current === key, bufferSwitchMs);
     return () => {
       cleanupGate();
       if (cur.since > 0) {
@@ -1809,7 +1875,58 @@ export function PlayerPage({
   const endedNext = ended && isDrama && selectedEpisode < (item.episodes || 1);
   const rawLoading = buffering || !hasFrame;
   const intentPlaying = !ended && (isPlaying || (rawLoading && !userPaused && !ended && !error)) && !userPaused;
-  const isLoading = intentPlaying && rawLoading && !locked && !error && !ended;
+  // B3-06 阶段判定：首帧前只转圈、播放态控件（进度行/正在播放
+  // 标签）不显；中心暂停入口保留（第二批唯一暂停入口口径不变）
+  const phaseInfo = playbackPhase({ frameSeen: hasFrame, error, buffering, playing: isPlaying });
+  const isLoading = intentPlaying && phaseInfo.showSpinner && rawLoading && !locked && !error && !ended;
+  // B3-09 横屏几何取真实屏幕尺寸（非 PiP/竖屏 window）：screen
+  // 为横屏口径时才采用，竖屏/分屏仍用 window。整改 L3 window
+  // 校验：window 须同为横屏且接近全屏（宽高均 >=screen 的
+  // 80%），PiP/分屏小窗不得套全屏 screen 几何溢出
+  const screenDims = Dimensions.get("screen");
+  const useScreenDims = landscape
+    && Number.isFinite(screenDims.width) && Number.isFinite(screenDims.height)
+    && screenDims.width > screenDims.height
+    && windowWidth > windowHeight
+    && windowWidth >= screenDims.width * 0.8
+    && windowHeight >= screenDims.height * 0.8;
+  const geoWidth = useScreenDims ? screenDims.width : windowWidth;
+  const geoHeight = useScreenDims ? screenDims.height : windowHeight;
+  useEffect(() => {
+    if (!landscape) return;
+    logFeedback(`操作 播放器 横屏几何: screen=${Math.round(screenDims.width)}x${Math.round(screenDims.height)} window=${Math.round(windowWidth)}x${Math.round(windowHeight)} geo=${Math.round(geoWidth)}x${Math.round(geoHeight)}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在进横屏时记一行几何校准日志，尺寸取当刻快照
+  }, [landscape]);
+  // B3-12 系统打断前台恢复：进后台记 wasPlaying，回前台按判定续播
+  const wasPlayingRef = useRef(false);
+  useEffect(() => {
+    // 经 App 唯一 AppState 监听分发（AppState.currentState 定初态）
+    if (AppState.currentState === "background" || AppState.currentState === "inactive") {
+      wasPlayingRef.current = !!stateRef.current.isPlaying && !stateRef.current.userPaused;
+    }
+    const unregister = registerForegroundStateHandler((state) => {
+      const st = stateRef.current;
+      if (state === "background" || state === "inactive") {
+        wasPlayingRef.current = !!st.isPlaying && !st.userPaused && !st.error && !st.ended;
+        return;
+      }
+      if (state !== "active") return;
+      const decision = foregroundResumeDecision({
+        wasPlaying: wasPlayingRef.current, userPaused: !!st.userPaused,
+        error: !!st.error, isLive: !!st.isLive, ended: !!st.ended,
+      });
+      wasPlayingRef.current = false;
+      // L7：已播完回前台不续播且按钮回播放态，不显假暂停
+      if (st.ended) setIsPlaying(false);
+      if (decision.resume) {
+        try { player.play(); } catch { /* 忽略 */ }
+        setIsPlaying(decision.showPause);
+        logFeedback("操作 播放器 前台恢复自动续播");
+      }
+    });
+    return unregister;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 处理器只注册一次，状态全读 stateRef 最新值、player 恒定引用
+  }, []);
   useEffect(() => {
     if (hasFrame || error) setSwitchingSource(false);
   }, [hasFrame, error]);
@@ -1838,7 +1955,7 @@ export function PlayerPage({
   // playerGeometry 派生（退步消除 2026-12-26），此处只消费。
   const subtitleTrackEnabled = subtitlesOn && !!(prefs.subtitleUrl || "").trim();
   const geo = playerGeometry({
-    w: windowWidth, h: windowHeight, landscape, insets, isLive,
+    w: geoWidth, h: geoHeight, landscape, insets, isLive,
     bottomBarHeight: bottomBarHeight > 0 ? bottomBarHeight : barMetrics.totalH,
     topbarH, controlsVisible, fontScale, subtitleTrackEnabled,
   });
@@ -1961,7 +2078,7 @@ export function PlayerPage({
           player={player}
           style={styles.video}
           contentFit={landscape
-            ? landscapeVideoGeometry({ w: windowWidth, h: windowHeight, aspect: prefs.aspect === "fill" ? "fill" : "fit", insets }).contentFit
+            ? landscapeVideoGeometry({ w: geoWidth, h: geoHeight, aspect: prefs.aspect === "fill" ? "fill" : "fit", insets }).contentFit
             : prefs.aspect === "fill" ? "cover" : "contain"}
           nativeControls={false}
           allowsPictureInPicture={pipSupported}
@@ -2116,7 +2233,7 @@ export function PlayerPage({
               { paddingTop: 6 + insets.top + 44, paddingBottom: 16 + insets.bottom },
             ]}
           >
-            <View style={styles.errorInner}>
+            <View style={[styles.errorInner, { width: "100%", maxWidth: failureLayout(windowWidth, fontScale).contentWidth }]}>
               <View testID="playback-failure-icon" style={styles.errorIcon}>
                 <Feather name="play-circle" size={40} color={C.muted} />
               </View>
@@ -2174,7 +2291,7 @@ export function PlayerPage({
             </Text>
             {!isLive && !error ? (
               <View style={styles.topSourceWrap}>
-                {switchingSource ? (
+                {sourceSpinnerVisible({ switching: switchingSource, buffering }) ? (
                   <ActivityIndicator testID="source-switch-spinner" size="small" color={C.textOnMedia} />
                 ) : null}
                 <Text style={styles.topSource} numberOfLines={1}>
@@ -2209,7 +2326,7 @@ export function PlayerPage({
                 onLayout 实测扣垫层再入 geo，禁布局高直当 barH。 */}
             <View pointerEvents="none" style={[styles.bottomBg, { top: barMetrics.progressHitPadTop }]} />
             {!isLive && !error ? (
-              <View style={styles.progressRow} pointerEvents="box-none">
+              <View style={[styles.progressRow, phaseInfo.showPlayingControls ? null : styles.progressRowHidden]} pointerEvents={phaseInfo.showPlayingControls ? "box-none" : "none"}>
                 <Text style={styles.timeText} pointerEvents="none" maxFontSizeMultiplier={1.3}>{formatPlayerTime(scrubbing ? scrubTime : currentTime)}</Text>
                 {/* CR-20261231 进度条改 PanResponder View 直挂（旧
                     Pressable 桥接 onPressOut 延迟 130ms 且拖动出区
@@ -2322,7 +2439,7 @@ export function PlayerPage({
               },
             ]}
           >
-            {/* L新4 不双缩放：字号/行高由 geo 派生（正常 15/20、
+            {/* L新4 不双缩放：字号/行高由 geo 派生（正常 13/18（横14/18）、
                 紧凑 12/16、tiny 11/14），只靠 maxFontSizeMultiplier 封顶系统
                 fontScale 缩放一次（旧写法 fontSize 先按 fontScale
                 放大、multiplier 再放大一遍） */}
@@ -2336,6 +2453,7 @@ export function PlayerPage({
       <ScrollView
         ref={belowScrollRef}
         testID="player-below-scroll"
+        showsVerticalScrollIndicator={false}
         style={styles.flex}
         contentContainerStyle={styles.content}
         contentOffset={{ x: 0, y: belowOffsetRef.current }}
@@ -2352,7 +2470,7 @@ export function PlayerPage({
           tf={tf}
           sections={belowSectionsForPhase(error ? "failed" : "playing")}
           showWatchlistShare={!isLive}
-          nowPlayingLabel={!isLive && !error ? tf("nowPlayingEp", { v0: selectedEpisode }) : undefined}
+          nowPlayingLabel={!isLive && !error && phaseInfo.showPlayingControls ? tf("nowPlayingEp", { v0: selectedEpisode }) : undefined}
           descExpanded={descExpanded}
           onToggleDesc={() => setDescExpanded(!descExpanded)}
           sourceName={!isLive && enabledCount >= 1
@@ -2564,7 +2682,8 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     paddingHorizontal: 24,
   },
   // 海报压暗单层 .55（同骨架 posterShade），不与遮罩底色双层叠暗
-  errorInner: { width: "100%", maxWidth: playerLayout.errorMaxWidth, alignItems: "center", gap: 14 },
+  errorInner: { width: "100%", maxWidth: playerLayout.errorMaxWidth, alignItems: "center", gap: 14, alignSelf: "center" },
+  progressRowHidden: { opacity: 0 },
   errorIcon: {
     width: 64, height: 64, borderRadius: 32,
     backgroundColor: C.mediaTrack,

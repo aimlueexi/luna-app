@@ -207,7 +207,7 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
         )}
       </View>
 
-      <ScrollView style={styles.flex} contentContainerStyle={styles.listContent} scrollEventThrottle={16} onScroll={(e) => logFeedbackThrottled("hub", `操作 追剧 滚动: ${hubTab} y=${Math.round(e.nativeEvent.contentOffset.y)}`)}>
+      <ScrollView key={`hub-${hubTab}`} style={styles.flex} contentContainerStyle={styles.listContent} scrollEventThrottle={16} onScroll={(e) => logFeedbackThrottled("hub", `操作 追剧 滚动: ${hubTab} y=${Math.round(e.nativeEvent.contentOffset.y)}`)}>
         {!hydrated && sectionCount === 0 ? (
           <View style={styles.empty}>
             <ActivityIndicator size="small" color={C.purple} />
@@ -287,7 +287,7 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
                           } });
                         }}
                       >
-                        <Feather name="x" size={17} color={C.text2} />
+                        <Feather name="trash-2" size={17} color={C.text2} />
                       </Pressable>
                     </Pressable>
                   );

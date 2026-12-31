@@ -402,7 +402,7 @@ export function RecommendPage({ ctx }: { ctx: AppCtx }) {
             <View key={tag} style={styles.tagChip}>
               <Text style={styles.tagChipText} numberOfLines={1}>{tagLabel(lang, tag)}</Text>
               <Pressable style={styles.tagDel} accessibilityLabel={tf("deleteTagAria", { v0: tagLabel(lang, tag) })} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => removeTag(tag)}>
-                <Feather name="x" size={14} color={C.muted} />
+                <Feather name="trash-2" size={14} color={C.muted} />
               </Pressable>
             </View>
           ))}

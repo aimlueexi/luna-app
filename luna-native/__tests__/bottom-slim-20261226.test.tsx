@@ -13,7 +13,7 @@
 //    neededShift=subtitleBottom+budget+8-(zoneH/2-34)；
 //    shiftCap 横40/竖 clamp(zoneH/2-42-it,16,40)；
 //    subtitleGap=zoneH/2-34+centerShiftUp-(subtitleBottom+budget)。
-//    budget/maxWidth/HUD 公式不变。390/fs1/it0/ib0 gap=+5.6875。
+//    budget 按 B3-34 行高18。390/fs1/it0/ib0 gap=8。
 //  - Player：progressRow/track 高20、timeText lineHeight15 +
 //    maxFontSizeMultiplier=1.3、ctlBtn/ctlBtnWide/ctlTextBtn 高36
 //    且每个底栏 Pressable hitSlop 上下各4（触摸高44）、底栏
@@ -259,7 +259,7 @@ const oracle = (input: GeoIn) => {
   const fs = input.fontScale;
   const fsEff = typeof fs === "number" && Number.isFinite(fs) && fs > 0 ? fs : 1;
   const s = clamp(fsEff, 0.85, 1.3);
-  const budgetNormal = 2 * Math.ceil(20 * s) + 4;
+  const budgetNormal = 2 * Math.ceil(18 * s) + 4; // B3-34
   const shiftCap = landscape ? 40 : clamp(zoneH / 2 - 42 - insets.top, 16, 40);
   const predAnchor = metrics.totalH + 6;
   const gapNormalBase = zoneH / 2 - 34
@@ -373,18 +373,18 @@ describe("A1 metrics 三值：progress20/controls36/bottomPad竖4横4+ib", () =>
 });
 
 describe("A1 几何矩阵：gap 逐格/包络>=0/残留登记", () => {
-  it("390/fs1 目标格：bar60、锚66、shift顶cap40、gap=+5.6875（旧-30.3125）", () => {
+  it("390/fs1 目标格：bar60、锚66、shift38.3125、gap=8（旧-30.3125）", () => {
     const g = geo(P390);
     expect(g.bottomBar.totalH).toBe(60);
     expect(g.subtitleBottom).toBe(66);
-    expect(g.centerShiftUp).toBeCloseTo(40, 9);
-    expect(g.subtitleGap).toBeCloseTo(5.6875, 9);
+    expect(g.centerShiftUp).toBeCloseTo(38.3125, 9);
+    expect(g.subtitleGap).toBeCloseTo(8, 9);
     expect(g.subtitleGap).toBeGreaterThanOrEqual(0);
     // ib 任意竖屏同值（ib 退出竖屏公式）
     for (const ib of [21, 34, 48]) {
       const gi = geo({ ...P390, insets: { top: 0, left: 0, right: 0, bottom: ib } });
       expect(gi.subtitleBottom).toBe(66);
-      expect(gi.subtitleGap).toBeCloseTo(5.6875, 9);
+      expect(gi.subtitleGap).toBeCloseTo(8, 9);
     }
   });
 
@@ -392,14 +392,13 @@ describe("A1 几何矩阵：gap 逐格/包络>=0/残留登记", () => {
     // [w, 点播四格, 直播四格]（方案 §4.1 精确值）
     // 小退步三条后登记（compact+extraShift）：矩阵内全>=0；
     // CR-20261228 tiny 同步：320 点播 fs1.15/1.3 gap0->4、
-    // 直播 fs1.3 gap4->8（直播 fs1.15 无 deficit 不降档仍0），
-    // 非 320 行逐值不变。
+    // B3-34 budget收紧后全表按新公式登记，gap 无一劣于旧表。
     const table: Array<[number, number[], number[]]> = [
-      [320, [0, 0, 4, 4], [8, 6, 0, 8]],
-      [360, [3.25, 0, 0, 0], [8, 8, 8, 5.25]],
-      [390, [8, 5.6875, 7.6875, 3.6875], [8, 8, 8, 8]],
-      [412, [8, 8, 5.875, 0], [8, 8, 8, 8]],
-      [430, [8, 8, 8, 4.9375], [8, 8, 8, 8]],
+      [320, [0, 0, 4, 4], [8, 8, 4, 8]],
+      [360, [5.25, 1.25, 0, 0], [8, 8, 8, 8]],
+      [390, [8, 8, 3.6875, 3.6875], [8, 8, 8, 8]],
+      [412, [8, 8, 8, 3.875], [8, 8, 8, 8]],
+      [430, [8, 8, 8, 8], [8, 8, 8, 8]],
     ];
     const failures: string[] = [];
     let cells = 0;
@@ -427,10 +426,10 @@ describe("A1 几何矩阵：gap 逐格/包络>=0/残留登记", () => {
     // 小退步三条后登记：extraShift 补负 gap 到0（非 deficit 格
     // it 大时只补到0，不恢复 it0 的正 gap）
     const table: Array<[number, number[][]]> = [
-      [0, [[0, 0], [5.6875, 3.6875], [8, 4.9375]]],
-      [24, [[0, 0], [5.6875, 3.6875], [8, 4.9375]]],
-      [36, [[0, 0], [0, 0], [8, 4.9375]]],
-      [44, [[0, 0], [0, 0], [8, 0]]],
+      [0, [[1.25, 0], [8, 3.6875], [8, 8]]],
+      [24, [[0, 0], [8, 3.6875], [8, 8]]],
+      [36, [[0, 0], [1.375, 0], [8, 8]]],
+      [44, [[0, 0], [0, 0], [8, 3.875]]],
     ];
     const failures: string[] = [];
     for (const [it, rows] of table)
@@ -519,7 +518,7 @@ describe("A1 几何矩阵：gap 逐格/包络>=0/残留登记", () => {
     expect(combos).toBe(810);
     expect(envelope).toBe(342);
     expect(residual).toBe(0);
-    expect(saturated).toBe(303); // CR-20261228：320直播fs1.3/2 it0 共6格 gap4->8 入饱和
+    expect(saturated).toBe(345); // B3-34 budget收紧后 gap恰8 格数
     expect(failures).toEqual([]);
   });
 
@@ -539,15 +538,15 @@ describe("A1 几何矩阵：gap 逐格/包络>=0/残留登记", () => {
     expect(geo({ ...land, controlsVisible: false }).subtitleBottom).toBe(33); // 12+21
   });
 
-  it("shiftCap+extraShift：竖 baseCap clamp(zoneH/2-42-it,16,40)，extra 补 gap 到0（390/it47 shift34.3125、320大it shift56顶边0、430/it0上限40）", () => {
+  it("shiftCap+extraShift：竖 baseCap clamp(zoneH/2-42-it,16,40)，extra 补 gap 到0（390/it47 shift30.3125、320大it shift56顶边0、430/fs1.3 shift39.0625）", () => {
     expect(geo({ ...P390, insets: { top: 47, left: 0, right: 0, bottom: 34 } }).centerShiftUp)
-      .toBeCloseTo(34.3125, 9);
+      .toBeCloseTo(30.3125, 9);
     expect(geo({
       w: 320, h: 844, landscape: false,
       insets: { top: 47, left: 0, right: 0, bottom: 34 },
       controlsVisible: true, fontScale: 1.3, subtitleTrackEnabled: true,
     }).centerShiftUp).toBe(56);
-    expect(geo({ ...P390, w: 430, fontScale: 1.3 }).centerShiftUp).toBeCloseTo(40, 9);
+    expect(geo({ ...P390, w: 430, fontScale: 1.3 }).centerShiftUp).toBeCloseTo(39.0625, 9);
     // 无轨/控件隐 shift 恒0（守护）
     expect(geo({ ...P390, subtitleTrackEnabled: false }).centerShiftUp).toBe(0);
     expect(geo({ ...P390, controlsVisible: false }).centerShiftUp).toBe(0);
@@ -619,7 +618,7 @@ const bottomOf = (node: any): number => {
 };
 
 describe("A1 Player 组件：实测栏高=metrics、逐钮 hitSlop 触摸44", () => {
-  it("竖点播390/ib34：段高20+36+4=60=metrics、5钮逐钮36+hitSlop4/4=44、字幕锚66、中心上移40", async () => {
+  it("竖点播390/ib34：段高20+36+4=60=metrics、5钮逐钮36+hitSlop4/4=44、字幕锚66、中心上移38.3125", async () => {
     Object.assign(mockInsets, { top: 0, left: 0, bottom: 34, right: 0 });
     const utils = await renderPlayer();
     await showCue();
@@ -636,10 +635,10 @@ describe("A1 Player 组件：实测栏高=metrics、逐钮 hitSlop 触摸44", ()
     expect(seg.total).toBe(60);
     expectButtonsTouch44(seg.buttons, VOD_LABELS);
     expect(bottomOf(utils.getByTestId("player-subtitle-overlay"))).toBe(66);
-    expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(40, 9);
+    expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(38.3125, 9);
   });
 
-  it("竖直播390：无进度行、段高36+4=40=metrics、5钮逐钮触摸44、字幕锚46、中心上移22.3125", async () => {
+  it("竖直播390：无进度行、段高36+4=40=metrics、5钮逐钮触摸44、字幕锚46、中心上移18.3125", async () => {
     const utils = await renderPlayer({ live: true });
     await showCue();
     const bar = utils.getByTestId("player-bottom-bar");
@@ -649,7 +648,7 @@ describe("A1 Player 组件：实测栏高=metrics、逐钮 hitSlop 触摸44", ()
     expect(seg.total).toBe(40);
     expectButtonsTouch44(seg.buttons, LIVE_LABELS);
     expect(bottomOf(utils.getByTestId("player-subtitle-overlay"))).toBe(46);
-    expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(22.3125, 9);
+    expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(18.3125, 9);
   });
 
   it("横点播844x390/ib21：段高20+36+25=81=metrics、5钮逐钮触摸44、字幕锚87、中心不上移", async () => {

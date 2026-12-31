@@ -4,6 +4,7 @@
 
 import { tr, trf, type LangCode } from "./i18n";
 import { logFeedback } from "./feedbackLog";
+import { isSearchCircuitOpen, orderInitialSources, playHealthTierForSource, type HealthLedger } from "./playbackResolve";
 
 // 网络生产者：请求失败写入诊断环形日志（host/状态/脱敏 URL；开关关
 // 时 logFeedback 自行不记）。外部主动 abort（切页/竞速落败）不记，
@@ -1312,9 +1313,14 @@ export function mapCmsVod(v0: any, sourceName: string, sourceApi: string, source
     videoUrl: eps.find((e) => e.url)?.url || "",
   };
 }
-export function enrichCmsVod(item: any, detail: any): any {
+export function enrichCmsVod(item: any, detail: any, lang: string = "zh-CN"): any {
   const eps = parseCmsPlayUrl(detail.vod_play_url || "");
-  const desc = typeof detail.vod_content === "string" ? cleanHtmlText(detail.vod_content) : item.description;
+  // 整改 L4：界面语言透传简介优选，不再写死 zh-CN
+  const desc = pickSynopsis([
+    typeof detail.vod_content === "string" ? cleanHtmlText(detail.vod_content) : "",
+    typeof detail.vod_blurb === "string" ? cleanHtmlText(detail.vod_blurb) : "",
+    item.description,
+  ], lang);
   return {
     ...item,
     poster: validPosterUrl(detail.vod_pic, item.cmsSourceApi || item.cmsDetailUrl) || validPosterUrl(item.poster, item.cmsSourceApi || item.cmsDetailUrl) || "",
@@ -1643,6 +1649,12 @@ export type SourceLatestOptions = {
   targetCount?: number;
   topUpDeadlineMs?: number;
   onProvisional?: (r: SourceLatestResult) => void;
+  // 整改 M3：首页竞速接 orderInitialSources 健康排序（熔断/近期
+  // 播放失败沉底、lastMs 升序），不再默认源固定占首波/门控
+  healthLedger?: HealthLedger;
+  // 轮3 M3：内存新学 api->播放host 映射（账内 playHost 之外），
+  // 排序纳入 known playHost 熔断
+  knownPlayHosts?: Record<string, string>;
 };
 
 // 最新上映=启动测速竞速（v3，并发 4）：去默认源 1.2 秒优先窗口，最快
@@ -1661,8 +1673,10 @@ export type SourceLatestOptions = {
 // 4000）内仍无满额源，或全源落定，取条数最多者终局。暂定胜出源的
 // ac=list 迟到到达时回填 best.classes（仅当它仍是 best），终局取已
 // 到达的分类表；截止先到则 abort 在途 ac=list、取当时已到达者。
-// 默认源先上屏（2026-12-29 原型）：传 opts 且池内有有效默认源时，
-// 默认源未落定前非默认源的暂定/满额终局一律扣住不发；默认源非空
+// 默认源先上屏（2026-12-29 原型，轮3 M3 收窄）：传 opts 且池内
+// 有健康且健康序首位的有效默认源时，默认源未落定前非默认源的
+// 暂定/满额终局扣住不发；慢/不健康默认源不设门控，非默认结果
+// 先上屏不拖 4 秒。门控内默认源非空
 // <targetCount 先经 onProvisional 暂定上屏，其后扣住的满额源终局
 // 替换（无满额则扣住的条数更多者再暂定、继续补齐）；默认源满额
 // 直接终局；默认源空/失败（含超时）立即放行扣住结果，不死等、
@@ -1680,7 +1694,33 @@ export async function fetchSourceLatest(
 ): Promise<SourceLatestResult> {
   const pool0 = videoSources.filter((x) => x.enabled && !((adultFilter || hideAdultSource) && x.isAdult));
   const nonTest = pool0.filter((x) => !isTestSource(x));
-  const ordered = orderSourcesForData(nonTest.length > 0 ? nonTest : pool0);
+  const basePool = nonTest.length > 0 ? nonTest : pool0;
+  // 整改轮2：搜索熔断源不进首页竞速（有可用源时硬排除，与分类
+  // 竞速/换源池同口径）——否则陈旧快 lastMs 排首波胜出清账，
+  // 熔断源随即进换源池被搜索；全池熔断半开恰 1 个（失败最早）
+  // 不死胡同。不支持搜索源可正常列片，不排除（标定由 App
+  // recordHealthOk 非搜索成功不清标守护）。
+  const racePool = (() => {
+    if (!opts?.healthLedger) return basePool;
+    const now = Date.now();
+    const usable = basePool.filter((s) => !isSearchCircuitOpen(opts.healthLedger as HealthLedger, s.api, now));
+    if (usable.length > 0) return usable;
+    if (basePool.length === 0) return basePool;
+    const failAt = (s: VideoSource) => {
+      const at = opts.healthLedger?.[s.api]?.lastFailAt;
+      return typeof at === "number" && Number.isFinite(at) && at > 0 ? at : 0;
+    };
+    return [[...basePool].sort((a, b) => failAt(a) - failAt(b))[0]];
+  })();
+  const dataOrdered = orderSourcesForData(racePool);
+  // M3：有健康账时 https 池内按 orderInitialSources 排竞速序
+  // （http 池仍沉底不凭快 ms 抢首波）；无账保持原 data 序
+  const ordered = opts?.healthLedger
+    ? [
+      ...orderInitialSources(dataOrdered.filter((s) => isHttpsApi(s.api)), opts.healthLedger, Date.now(), opts.knownPlayHosts),
+      ...orderInitialSources(dataOrdered.filter((s) => !isHttpsApi(s.api)), opts.healthLedger, Date.now(), opts.knownPlayHosts),
+    ]
+    : dataOrdered;
   const failures: SourceFailure[] = [];
   if (ordered.length === 0) return { items: [], classes: [], source: null, fellBack: false, failures, elapsedMs: 0 };
   const raceT0 = Date.now();
@@ -1692,8 +1732,17 @@ export async function fetchSourceLatest(
     let settled = 0;
     let cursor = 0;
     let best: SourceLatestResult | null = null;
-    // 默认源先上屏门控：有效默认源未落定前扣住非默认暂定/满额终局
-    const defaultSrc = topUp ? ordered.find((s) => s.isDefault && canBeDefaultSource(s)) : undefined;
+    // 默认源先上屏门控：有效默认源未落定前扣住非默认暂定/满额终局。
+    // 轮3 M3：门控只留给健康且健康序首位的默认源——默认源播放
+    // 不健康（熔断/近期失败，含 known playHost 账）或已被更快/
+    // 更健康源排到前面（慢默认源）时不再扣住，非默认结果先上屏，
+    // 不拖满 topUpDeadlineMs(4s) 门控截止。无健康证据时默认源
+    // 仍居 data 序首位，门控口径不变（Lu 2026-12-29 原型）。
+    const rawDefault = topUp ? ordered.find((s) => s.isDefault && canBeDefaultSource(s)) : undefined;
+    const defaultGateWorthy = !!rawDefault && ordered[0] === rawDefault
+      && !(opts?.healthLedger
+        && playHealthTierForSource(opts.healthLedger, rawDefault.api, Date.now(), opts.knownPlayHosts) > 0);
+    const defaultSrc = defaultGateWorthy ? rawDefault : undefined;
     let defaultPending = !!defaultSrc && ordered.length > 1;
     let heldFull: SourceLatestResult | null = null;
     let provisionalEmitted = false;
@@ -2368,8 +2417,9 @@ export function categoryDisplayItems(opts: {
   return previous as VideoItem[];
 }
 
-// 豆瓣横滚：12 条全显（不再 slice 6），行高固定含标题行（原型 146）
-export const DOUBAN_ROW_HEIGHT = 146;
+// 豆瓣横滚：12 条全显，卡宽与最新上映一致 112（B3-30），
+// 行高固定含标题行与最新区卡行同高 208（封面168+标题/副行）
+export const DOUBAN_ROW_HEIGHT = 208;
 export function doubanRowItems(items: LooseItem[]): VideoItem[] {
   return (Array.isArray(items) ? items : []).slice(0, 12) as VideoItem[];
 }
@@ -2493,6 +2543,9 @@ export const WATCHLIST_CHECK_DETAIL_TIMEOUT_MS = 4000;
 export const WATCHLIST_CHECK_SEARCH_TIMEOUT_MS = 3000;
 export const WATCHLIST_CHECK_SEARCH_MAX_SOURCES = 3;
 export const WATCHLIST_CHECK_ENTRY_TIMEOUT_MS = 9000;
+// 整改 M8：整轮查集总预算 15 秒封顶停转（多部追剧不再逐部
+// 9 秒串行转圈数分钟）；到期未查/在途一律保留旧状态
+export const WATCHLIST_CHECK_TOTAL_TIMEOUT_MS = 15000;
 export async function checkWatchlistEpisodes(
   entries: WatchlistEntryLike[],
   deps: {
@@ -2500,6 +2553,7 @@ export async function checkWatchlistEpisodes(
     searchByTitle: (title: string, entry: WatchlistEntryLike) => Promise<LooseItem[]>;
     concurrency?: number;
     entryTimeoutMs?: number;
+    totalTimeoutMs?: number;
     validSourceApis?: string[];
   },
 ): Promise<WatchlistCheckResult[]> {
@@ -2537,14 +2591,24 @@ export async function checkWatchlistEpisodes(
       ]);
     } finally { if (timer) clearTimeout(timer); }
   };
+  const totalDeadline = Date.now()
+    + Math.max(1000, deps.totalTimeoutMs || WATCHLIST_CHECK_TOTAL_TIMEOUT_MS);
   let cursor = 0;
   const worker = async () => {
     while (cursor < list.length) {
       const idx = cursor++;
       const entry = list[idx];
       const old = Math.max(0, Math.floor(entry?.lastKnownEpisodes || 0));
+      // M8：总预算到期不再开新查，保留旧状态直接落结果
+      if (Date.now() >= totalDeadline) {
+        out[idx] = { id: entry.id, checkOk: false, currentEpisodes: old, reason: "total-timeout" };
+        continue;
+      }
       let reason = "no-source";
-      const entryDeadline = Date.now() + Math.max(1000, deps.entryTimeoutMs || WATCHLIST_CHECK_ENTRY_TIMEOUT_MS);
+      const entryDeadline = Math.min(
+        totalDeadline,
+        Date.now() + Math.max(1000, deps.entryTimeoutMs || WATCHLIST_CHECK_ENTRY_TIMEOUT_MS),
+      );
       const remainMs = () => Math.max(0, entryDeadline - Date.now());
       try {
         const sourceValid = !deps.validSourceApis
@@ -2630,3 +2694,133 @@ export function watchlistUpdateCount(states: Array<{ hasUpdate?: boolean } | nul
   if (!Array.isArray(states)) return 0;
   return states.filter((x) => x && x.hasUpdate === true).length;
 }
+
+// ---- 第三批（2026-12-31）纯函数层 ----
+// B3-17 垃圾条目：标题特征精确匹配（整串/前缀），不误杀含同词真片
+const GARBAGE_TITLE_RE = /^(同步图片|图片同步|同步中|图片同步中|占位|占位图|占位条目|测试条目|测试数据|同步图片中|正在同步|同步占位)([\s:：\-—_·.。…]*\d*)?$/;
+export function isGarbageItem(item: LooseItem | null | undefined): boolean {
+  if (!item || typeof item !== "object") return true;
+  const title = String(item.title ?? "").trim();
+  if (!title) return true;
+  return GARBAGE_TITLE_RE.test(title);
+}
+// 分类/搜索/首页共用：过滤垃圾+标题年份去重（异年保留、保序、
+// 海报非空者胜出同 dedupeCategoryItems 口径）
+export function cleanDisplayItems(items: LooseItem[] | null | undefined): VideoItem[] {
+  if (!Array.isArray(items)) return [];
+  return dedupeByIdentity(items.filter((x) => x && typeof x === "object" && !isGarbageItem(x)), true);
+}
+// B3-18 元信息锁定首开：title/year/genre/director/cast/description/
+// rating/area/lang 取 first 非空，播放字段取 next，换源不换元信息
+const META_FIELDS = ["title", "year", "genre", "director", "cast", "description", "rating", "area", "lang", "poster", "category"] as const;
+const metaNonEmpty = (v: unknown): boolean =>
+  Array.isArray(v) ? v.length > 0 : typeof v === "string" ? v.trim().length > 0 : v !== undefined && v !== null && v !== "";
+export function lockDetailMeta(first: LooseItem | null | undefined, next: LooseItem | null | undefined, lang: string = "zh-CN"): VideoItem {
+  const f = (first && typeof first === "object" ? first : {}) as LooseItem;
+  const n = (next && typeof next === "object" ? next : {}) as LooseItem;
+  const out: LooseItem = { ...f, ...n };
+  for (const k of META_FIELDS) {
+    if (metaNonEmpty(f[k])) out[k] = f[k];
+  }
+  // 简介双候选中文优先（B3-31）：首开英文+新源中文时取中文，
+  // 两者皆中文/皆非中文保持首开锁定口径
+  const fDesc = typeof f.description === "string" ? f.description : "";
+  const nDesc = typeof n.description === "string" ? n.description : "";
+  if (fDesc && nDesc) out.description = pickSynopsis([fDesc, nDesc], lang) === nDesc && pickSynopsis([fDesc], lang) !== pickSynopsis([fDesc, nDesc], lang) ? nDesc : fDesc;
+  return out as VideoItem;
+}
+// B3-25 分类切换：切不同类目 loading/failed 即清旧不滞留；
+// 同类目刷新保旧（batch2 口径）；已有新 items 直接显新
+export function categorySwitchDisplay(opts: {
+  prevCategory?: string; nextCategory?: string;
+  previous?: LooseItem[]; items?: LooseItem[];
+  loading?: boolean; failed?: boolean;
+}): VideoItem[] {
+  const previous = Array.isArray(opts?.previous) ? opts.previous : [];
+  const items = Array.isArray(opts?.items) ? opts.items : [];
+  if (items.length > 0) return items as VideoItem[];
+  if (!(opts?.loading || opts?.failed)) return items as VideoItem[];
+  if (String(opts?.prevCategory ?? "") !== String(opts?.nextCategory ?? "")) return [];
+  return previous as VideoItem[];
+}
+// B3-26 播放文案口径：电影/单集正片、电视剧第1集、综艺第1期
+export function playButtonLabel(item: LooseItem | null | undefined): { key: string; episodeNoun: string } {
+  const cat = String(item?.category ?? "");
+  const eps = typeof item?.episodes === "number" ? item.episodes : 0;
+  if (/综艺|真人秀/.test(cat)) return { key: "playEp1Variety", episodeNoun: "第1期" };
+  if (eps <= 1 || /电影|影片/.test(cat)) return { key: "playNow", episodeNoun: "正片" };
+  return { key: "playEp1", episodeNoun: "第1集" };
+}
+// B3-27 测速行：超时显「超时」不显封顶毫秒；ok 显 ms
+export function probeRowDisplay(
+  pr: { status?: string; ms?: number; probedAt?: number } | null | undefined,
+  now: number = Date.now(),
+): { text: string; kind: "ok" | "timeout" | "probing" | "failed" | "notfound" } {
+  void now;
+  const status = String(pr?.status || "");
+  const ms = typeof pr?.ms === "number" && Number.isFinite(pr.ms) && pr.ms >= 0 ? pr.ms : null;
+  if (status === "timeout" || (status === "fail" && ms !== null && ms >= TIMEOUT_CMS)) {
+    return { text: "超时", kind: "timeout" };
+  }
+  if (status === "ok") return { text: ms !== null ? `${Math.round(ms)}ms` : "", kind: "ok" };
+  if (status === "probing" || !status) return { text: "测速中", kind: "probing" };
+  if (status === "notfound") return { text: "未找到", kind: "notfound" };
+  return { text: "连接失败", kind: "failed" };
+}
+// 在播源置顶，其余新鲜 ok 按 ms 升序，probing 次之，陈旧 ok
+// （整改 M5：probedAt 超 10 分钟/未来/非有限，ms 不显也不参与
+// 排序，沉到 probing 后）、超时/失败/未找到沉底。无 probedAt
+// 存量结果照常新鲜（同 probe.isProbeFresh 口径）
+export const PROBE_ROW_FRESH_MS = 10 * 60 * 1000;
+export function orderProbeRows<T extends { id: string; status?: string; ms?: number; probedAt?: number }>(
+  rows: T[],
+  currentId?: string,
+  now: number = Date.now(),
+): T[] {
+  const fresh = (r: T): boolean => {
+    if (r.probedAt === undefined) return true;
+    if (typeof r.probedAt !== "number" || !Number.isFinite(r.probedAt)) return false;
+    const age = now - r.probedAt;
+    return age >= 0 && age <= PROBE_ROW_FRESH_MS;
+  };
+  const rank = (r: T): number => {
+    if (currentId && r.id === currentId) return 0;
+    const kind = probeRowDisplay(r, now).kind;
+    if (kind === "ok") return fresh(r) ? 1 : 3;
+    return kind === "probing" ? 2 : 4;
+  };
+  return (Array.isArray(rows) ? rows : [])
+    .map((r, idx) => ({ r, idx }))
+    .sort((a, b) => {
+      const ra = rank(a.r); const rb = rank(b.r);
+      if (ra !== rb) return ra - rb;
+      if (ra === 1) {
+        const ma = typeof a.r.ms === "number" && Number.isFinite(a.r.ms) && a.r.ms >= 0 ? a.r.ms : Number.POSITIVE_INFINITY;
+        const mb = typeof b.r.ms === "number" && Number.isFinite(b.r.ms) && b.r.ms >= 0 ? b.r.ms : Number.POSITIVE_INFINITY;
+        if (ma !== mb) return ma - mb;
+      }
+      return a.idx - b.idx;
+    })
+    .map(({ r }) => r);
+}
+// B3-31 简介本地化：中文界面有中文简介优先，无中文回落首个非空
+export function pickSynopsis(candidates: unknown, lang?: string): string {
+  const list = (Array.isArray(candidates) ? candidates : [candidates])
+    .map((c) => (typeof c === "string" ? c.trim()
+      : c && typeof c === "object" && typeof (c as LooseItem).description === "string"
+        ? String((c as LooseItem).description).trim() : ""))
+    .filter(Boolean);
+  if (list.length === 0) return "";
+  if (!lang || /^zh/i.test(lang)) {
+    const zh = list.find((s) => /[\u4e00-\u9fff]/.test(s));
+    if (zh) return zh;
+  } else {
+    // L4：非中文界面优先非中文简介，无则回落首个非空
+    const nonZh = list.find((s) => !/[\u4e00-\u9fff]/.test(s));
+    if (nonZh) return nonZh;
+  }
+  return list[0];
+}
+// B3-30 豆瓣卡宽与最新上映卡宽一致（PosterCard card 112）
+export const LATEST_CARD_WIDTH = 112;
+export const DOUBAN_CARD_WIDTH = LATEST_CARD_WIDTH;

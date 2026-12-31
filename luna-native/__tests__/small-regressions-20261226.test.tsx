@@ -17,7 +17,7 @@
 //     (w<=320?fs有效>1.05:w<=390&&fs有效>=1.15)（metrics 预测、
 //     与显隐/cue 无关；CR-20261228 审查 M1：320 档门槛降至
 //     fs>1.05，非 320 档门槛不变）；tiny=!横&&w<=320&&compact，
-//     字号/行高 tiny 11/14、compact 12/16、否则 15/20；
+//     字号/行高 tiny 11/14、compact 12/16、否则竖13/横14、行高18（B3-34）；
 //     budget=2*ceil(行高*s)+4，s=clamp(0.85,fs有效,1.3)，
 //     fs 非有限/<=0 回落1；shift 按旧 compact/normal budget
 //     派生不变，tiny 节省量全数转为 gap 余量（320 大字号
@@ -273,7 +273,7 @@ const oracle = (input: GeoIn) => {
   const fsRaw = input.fontScale;
   const fsEff = typeof fsRaw === "number" && Number.isFinite(fsRaw) && fsRaw > 0 ? fsRaw : 1;
   const s = clamp(fsEff, 0.85, 1.3);
-  const budgetNormal = 2 * Math.ceil(20 * s) + 4;
+  const budgetNormal = 2 * Math.ceil(18 * s) + 4; // B3-34 行高18
   const budgetCompact = 2 * Math.ceil(16 * s) + 4;
   const budgetTiny = 2 * Math.ceil(14 * s) + 4;
   const baseCap = landscape ? 40 : clamp(zoneH / 2 - 42 - insets.top, 16, 40);
@@ -288,8 +288,8 @@ const oracle = (input: GeoIn) => {
   const subtitleCompact = !landscape && gapNormalBase < 0
     && (w <= 320 ? fsEff > 1.05 : w <= 390 && fsEff >= 1.15);
   const subtitleTiny = !landscape && w <= 320 && subtitleCompact;
-  const subtitleFontSize = subtitleTiny ? 11 : subtitleCompact ? 12 : 15;
-  const subtitleLineHeight = subtitleTiny ? 14 : subtitleCompact ? 16 : 20;
+  const subtitleFontSize = subtitleTiny ? 11 : subtitleCompact ? 12 : landscape ? 14 : 13;
+  const subtitleLineHeight = subtitleTiny ? 14 : subtitleCompact ? 16 : 18;
   const subtitleBudgetH = subtitleTiny ? budgetTiny : subtitleCompact ? budgetCompact : budgetNormal;
   // shift 按旧 compact/normal budget 派生（中心钮位置不变），
   // tiny 节省量全数转为 subtitleGap 余量。
@@ -444,23 +444,23 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
   it("竖屏登记表逐格硬编码（方案§4.2+CR-20261228）：点播/直播 gap、shift、档位精确，320大字号gap=4有余量", () => {
     // [w, isLive, fs, gap, shift, compact, budget]
     const table: Array<[number, boolean, number, number, number, boolean, number]> = [
-      [320, false, 1, 0, 54, false, 44],
+      [320, false, 1, 0, 50, false, 40],
       [320, false, 1.3, 4, 56, true, 42], // tiny 11/14，gap0->4
       [320, false, 1.5, 4, 56, true, 42],
-      [360, false, 1, 0, 42.75, false, 44],
+      [360, false, 1, 1.25, 40, false, 40],
       [360, false, 1.3, 0, 44.75, true, 46],
-      [390, false, 1, 5.6875, 40, false, 44],
+      [390, false, 1, 8, 38.3125, false, 40],
       [390, false, 1.3, 3.6875, 40, true, 46],
-      [320, true, 1, 6, 40, false, 44],
+      [320, true, 1, 8, 38, false, 40],
       [320, true, 1.3, 8, 40, true, 42], // tiny，gap4->8
       // 直播非 deficit 格 shift=neededShift（§1 公式：锚46+budget+8
       // -(zoneH/2-34)），gap 恰 8；旧硬编码多加 2~4 与 oracle 矛盾，
-      // 按公式更正（360/fs1 needed30.75、390/fs1 22.3125、
-      // 390/fs1.3 34.3125），断言口径不变。
-      [360, true, 1, 8, 30.75, false, 44],
-      [360, true, 1.3, 5.25, 40, false, 56],
-      [390, true, 1, 8, 22.3125, false, 44],
-      [390, true, 1.3, 8, 34.3125, false, 56],
+      // 按公式更正（360/fs1 needed26.75、390/fs1 18.3125、
+      // 390/fs1.3 30.3125），断言口径不变。
+      [360, true, 1, 8, 26.75, false, 40],
+      [360, true, 1.3, 8, 38.75, false, 52],
+      [390, true, 1, 8, 18.3125, false, 40],
+      [390, true, 1.3, 8, 30.3125, false, 52],
     ];
     const failures: string[] = [];
     for (const [w, isLive, fontScale, gap, shift, compact, budget] of table) {
@@ -478,7 +478,7 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
     expect(failures).toEqual([]);
   });
 
-  it("横屏 ib 敏感性：ib24 全格 gap>=8，ib48 仅 H320点播fs1.3/1.5 靠 extra4 补到0（顶边82>=54）", () => {
+  it("横屏 ib 敏感性：ib24 全格 gap>=8，ib48 仅 H320点播fs1.3/1.5 gap恰0（baseCap40 顶满、extra0，顶边86>=54）", () => {
     const failures: string[] = [];
     for (const ib of [24, 48])
       for (const h of [320, 360, 390])
@@ -498,10 +498,10 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
               failures.push(`${tag} gap=${g.subtitleGap} 应>=8`);
             if (worst) {
               if (Math.abs(g.subtitleGap) > 1e-9) failures.push(`${tag} gap=${g.subtitleGap} want=0`);
-              if (Math.abs(g.centerExtraShiftUp - 4) > 1e-9)
-                failures.push(`${tag} extra=${g.centerExtraShiftUp} want=4`);
-              if (Math.abs(g.centerShiftUp - 44) > 1e-9)
-                failures.push(`${tag} shift=${g.centerShiftUp} want=44`);
+              if (Math.abs(g.centerExtraShiftUp - 0) > 1e-9)
+                failures.push(`${tag} extra=${g.centerExtraShiftUp} want=0`);
+              if (Math.abs(g.centerShiftUp - 40) > 1e-9)
+                failures.push(`${tag} shift=${g.centerShiftUp} want=40`);
             }
           }
     expect(failures).toEqual([]);
@@ -540,12 +540,13 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
     expect(failures).toEqual([]);
   });
 
-  it("档位边界：w390进/w391不进、fs1.14不进/fs1.15进、直播360不降档、横屏不降档、412靠extra闭合不降档", () => {
+  it("档位边界：w390进/w391不进、fs1.22不进/fs1.23进（B3-34 budget收紧后390/fs1.15不再deficit）、直播360不降档、横屏不降档、412不降档gap3.875", () => {
     const cases: Array<[GeoIn, boolean, string]> = [
       [{ w: 390, h: 844, landscape: false, insets: Z, controlsVisible: true, fontScale: 1.3, subtitleTrackEnabled: true }, true, "w390/fs1.3"],
       [{ w: 391, h: 844, landscape: false, insets: Z, controlsVisible: true, fontScale: 1.3, subtitleTrackEnabled: true }, false, "w391/fs1.3"],
-      [{ w: 390, h: 844, landscape: false, insets: Z, controlsVisible: true, fontScale: 1.14, subtitleTrackEnabled: true }, false, "w390/fs1.14"],
-      [{ w: 390, h: 844, landscape: false, insets: Z, controlsVisible: true, fontScale: 1.15, subtitleTrackEnabled: true }, true, "w390/fs1.15"],
+      [{ w: 390, h: 844, landscape: false, insets: Z, controlsVisible: true, fontScale: 1.15, subtitleTrackEnabled: true }, false, "w390/fs1.15新口径不deficit"],
+      [{ w: 390, h: 844, landscape: false, insets: Z, controlsVisible: true, fontScale: 1.22, subtitleTrackEnabled: true }, false, "w390/fs1.22"],
+      [{ w: 390, h: 844, landscape: false, insets: Z, controlsVisible: true, fontScale: 1.23, subtitleTrackEnabled: true }, true, "w390/fs1.23"],
       [{ w: 360, h: 844, landscape: false, insets: Z, isLive: true, controlsVisible: true, fontScale: 1.3, subtitleTrackEnabled: true }, false, "直播360/fs1.3无deficit"],
       [{ w: 320, h: 844, landscape: false, insets: Z, isLive: true, controlsVisible: true, fontScale: 1.3, subtitleTrackEnabled: true }, true, "直播320/fs1.3有deficit"],
       [{ w: 844, h: 320, landscape: true, insets: Z, controlsVisible: true, fontScale: 1.3, subtitleTrackEnabled: true }, false, "横H320/fs1.3"],
@@ -558,10 +559,10 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
       if (!(g.subtitleGap >= -1e-9)) failures.push(`${tag} gap=${g.subtitleGap}<0`);
     }
     expect(failures).toEqual([]);
-    // 412 格 gap 恰0（extra 0.125 闭合，字号不动）
-    const g412 = geo(cases[7][0]);
-    expect(g412.subtitleGap).toBeCloseTo(0, 9);
-    expect(g412.subtitleFontSize).toBe(15);
+    // 412 格 gap3.875（B3-34 budget52，extra0，字号13）
+    const g412 = geo(cases[8][0]);
+    expect(g412.subtitleGap).toBeCloseTo(3.875, 9);
+    expect(g412.subtitleFontSize).toBe(13);
   });
 
   it("档位不随显隐/cue 门控跳变：控件隐/无轨时 compact 与字号同控件显，shift/extra 恒0", () => {
@@ -587,25 +588,25 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
     expect(failures).toEqual([]);
   });
 
-  it("控件隐加载转圈：竖320 fs1 spinnerGap=2、fs1.3/1.5 tiny档=4，360/390逐格精确（直播大字号不降档非同值）", () => {
+  it("控件隐加载转圈：竖320 fs1 spinnerGap=6、fs1.3/1.5 tiny档=4，360/390逐格精确（直播大字号不降档非同值）", () => {
     // 方案 §4.3「360/390>=11、直播同值」与 §3 档位判定矛盾：
-    // 直播 360/390 fs1.3 无 deficit 不降档，budget56（非紧凑46），
-    // spinnerGap=zoneH/2-44-budget 分别 1.25/9.6875（仍>=0）。
+    // 直播 360/390 fs1.3 无 deficit 不降档，budget52（非紧凑46），
+    // spinnerGap 分别 5.25/13.6875（仍>=0）。
     // 按 §1/§3 公式逐格精确锁定（比 >=11 更严），不删减断言。
     const failures: string[] = [];
     // [w][isLive][fs] 精确 spinnerGap
     const wantGap: Record<number, Record<string, Record<string, number>>> = {
       320: {
-        false: { "1": 2, "1.3": 4, "1.5": 4 },
-        true: { "1": 2, "1.3": 4, "1.5": 4 },
+        false: { "1": 6, "1.3": 4, "1.5": 4 },
+        true: { "1": 6, "1.3": 4, "1.5": 4 },
       },
       360: {
-        false: { "1": 13.25, "1.3": 11.25, "1.5": 11.25 },
-        true: { "1": 13.25, "1.3": 1.25, "1.5": 1.25 },
+        false: { "1": 17.25, "1.3": 11.25, "1.5": 11.25 },
+        true: { "1": 17.25, "1.3": 5.25, "1.5": 5.25 },
       },
       390: {
-        false: { "1": 21.6875, "1.3": 19.6875, "1.5": 19.6875 },
-        true: { "1": 21.6875, "1.3": 9.6875, "1.5": 9.6875 },
+        false: { "1": 25.6875, "1.3": 19.6875, "1.5": 19.6875 },
+        true: { "1": 25.6875, "1.3": 13.6875, "1.5": 13.6875 },
       },
     };
     for (const isLive of [false, true])
@@ -627,7 +628,7 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
     expect(failures).toEqual([]);
   });
 
-  it("异常 fs：0/负/NaN/Inf/缺省回落1（不降档、budget44、几何与 fs1 全等、不 NaN 污染）", () => {
+  it("异常 fs：0/负/NaN/Inf/缺省回落1（不降档、budget40、几何与 fs1 全等、不 NaN 污染）", () => {
     const baseIn: GeoIn = {
       w: 320, h: 844, landscape: false, insets: Z,
       controlsVisible: true, fontScale: 1, subtitleTrackEnabled: true,
@@ -636,9 +637,9 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
     for (const bad of [0, -1, NaN, Infinity, -Infinity, undefined]) {
       const g = geo({ ...baseIn, fontScale: bad as any });
       expect(g.subtitleCompact).toBe(false);
-      expect(g.subtitleFontSize).toBe(15);
-      expect(g.subtitleLineHeight).toBe(20);
-      expect(g.subtitleBudgetH).toBe(44);
+      expect(g.subtitleFontSize).toBe(13);
+      expect(g.subtitleLineHeight).toBe(18);
+      expect(g.subtitleBudgetH).toBe(40);
       expect(g.centerShiftUp).toBeCloseTo(base.centerShiftUp, 9);
       expect(g.centerExtraShiftUp).toBeCloseTo(base.centerExtraShiftUp, 9);
       expect(g.subtitleGap).toBeCloseTo(base.subtitleGap, 9);
@@ -656,9 +657,9 @@ describe("②③ 几何矩阵：gap>=0、转圈 gap>=0、逐格精确", () => {
     }
   });
 
-  it("矩阵外 w280 饱和登记：顶边恰0不裁切、gap 残留负值精确（fs1.3 tiny 约-18.5、fs1 -20.5），不假称达标", () => {
+  it("矩阵外 w280 饱和登记：顶边恰0不裁切、gap 残留负值精确（fs1.3 tiny 约-18.5、fs1 -16.5，B3-34 改善4），不假称达标", () => {
     const failures: string[] = [];
-    for (const [fontScale, wantGap] of [[1.3, -18.5], [1, -20.5]] as Array<[number, number]>) {
+    for (const [fontScale, wantGap] of [[1.3, -18.5], [1, -16.5]] as Array<[number, number]>) {
       const input: GeoIn = {
         w: 280, h: 844, landscape: false, insets: Z,
         controlsVisible: true, fontScale, subtitleTrackEnabled: true,
@@ -862,35 +863,35 @@ describe("②③ Player 组件：tiny/紧凑档字幕、中心上移、非320转
     expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(56, 9);
   });
 
-  it("竖390/fs1 正常档（守护）：字幕15/20、中心上移40、锚66", async () => {
+  it("竖390/fs1 正常档（守护）：字幕13/18、中心上移38.3125、锚66", async () => {
     const utils = await renderPlayer();
     await showCue();
     const { overlay, cs } = cueStyleOf(utils);
-    expect(cs.fontSize).toBe(15);
-    expect(cs.lineHeight).toBe(20);
+    expect(cs.fontSize).toBe(13);
+    expect(cs.lineHeight).toBe(18);
     expect(bottomOf(overlay)).toBe(66);
-    expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(40, 9);
+    expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(38.3125, 9);
   });
 
-  it("竖360/fs1 靠extra闭合不降档：字幕15/20、中心上移42.75", async () => {
+  it("竖360/fs1 不降档gap1.25：字幕13/18、中心上移40", async () => {
     setWindow(360, 844, 1);
     const utils = await renderPlayer();
     await showCue();
     const { cs } = cueStyleOf(utils);
-    expect(cs.fontSize).toBe(15);
-    expect(cs.lineHeight).toBe(20);
-    expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(42.75, 9);
+    expect(cs.fontSize).toBe(13);
+    expect(cs.lineHeight).toBe(18);
+    expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(40, 9);
   });
 
-  it("竖直播360/fs1.3 无deficit不降档（守护）：字幕15/20、锚46、中心上移40", async () => {
+  it("竖直播360/fs1.3 无deficit不降档（守护）：字幕13/18、锚46、中心上移38.75", async () => {
     setWindow(360, 844, 1.3);
     const utils = await renderPlayer({ live: true });
     await showCue();
     const { overlay, cs } = cueStyleOf(utils);
-    expect(cs.fontSize).toBe(15);
-    expect(cs.lineHeight).toBe(20);
+    expect(cs.fontSize).toBe(13);
+    expect(cs.lineHeight).toBe(18);
     expect(bottomOf(overlay)).toBe(46);
-    expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(40, 9);
+    expect(shiftUpOf(utils.getByLabelText("暂停"))).toBeCloseTo(38.75, 9);
   });
 
   it("竖390独立转圈右上角（第二批）：small、absolute、pointerEvents none 不挡暂停", async () => {

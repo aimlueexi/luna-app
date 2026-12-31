@@ -105,6 +105,9 @@ export type HealthEntry = {
   // 同 attempt 双报去重标记（验可播 unplayable + Player error 同
   // attempt 只落账一次，整改 H6）；旧账无此字段兼容
   lastPlayAttemptId?: string;
+  // 整改 M2：该 api 实证播放 host（api->host 映射随健康账持久化，
+  // 重启后换壳同 host 仍可按 host 账硬排除；恢复出厂随账清空）
+  playHost?: string;
 };
 // key = 源 api 原样，或 `host:<播放host>`（跨源同 host 换壳防线）
 export type HealthLedger = Record<string, HealthEntry>;
@@ -186,6 +189,8 @@ export function recordPlayFailureHealth(
       playFails: finiteNonNeg(prev?.playFails) + 1,
       playFailAt: opts.now,
       ...(attemptId ? { lastPlayAttemptId: attemptId } : {}),
+      // M2：api 条目记实证播放 host 随账持久化（host: 条目不记）
+      ...(key === opts.api && host ? { playHost: host } : {}),
     };
   }
   return next;
@@ -205,9 +210,24 @@ export function recordPlayOkHealth(
   for (const key of keys) {
     const prev = next[key];
     if (!prev) continue;
-    next[key] = { ...prev, fails: finiteNonNeg(prev.fails), playFails: 0, playOkAt: opts.now };
+    // M2：成功实证同样学习 api->host 映射并随账持久化
+    next[key] = {
+      ...prev, fails: finiteNonNeg(prev?.fails), playFails: 0, playOkAt: opts.now,
+      ...(key === opts.api && host ? { playHost: host } : {}),
+    };
   }
   return next;
+}
+
+// M2：从健康账派生 api->播放host 映射（持久化载体，重启即恢复）
+export function knownPlayHostsFromLedger(ledger: HealthLedger): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(ledger || {})) {
+    if (key.startsWith("host:")) continue;
+    const host = typeof entry?.playHost === "string" ? entry.playHost.trim().toLowerCase() : "";
+    if (host) out[key] = host;
+  }
+  return out;
 }
 
 // 冷却：2 次=2min、3 次=4min、翻倍封顶 30min（Lu 拍板 2–30 分钟）
@@ -228,6 +248,38 @@ function entryCircuitOpen(entry: HealthEntry | undefined, now: number): boolean 
   return now - at < playCircuitCooldownMs(playFails);
 }
 
+// 整改 M3 冷却口径统一唯一实现：2=熔断冷却内（指数退避
+// 2–30min，entryCircuitOpen）、1=近期播放失败（playFails>=1 且
+// 30min 内，含冷却已到期）、0=健康。orderInitialSources 与
+// App sortByHealth 共用，禁一处固定 30min 另一处退避口径漂移。
+export function playHealthTier(entry: HealthEntry | undefined, now: number): 0 | 1 | 2 {
+  if (entryCircuitOpen(entry, now)) return 2;
+  const pf = finiteNonNeg(entry?.playFails);
+  const at = typeof entry?.playFailAt === "number" && Number.isFinite(entry.playFailAt) ? entry.playFailAt : 0;
+  if (pf >= 1 && at > 0 && now - at >= 0 && now - at <= 30 * 60 * 1000) return 1;
+  return 0;
+}
+
+// 整改轮3 M3：源播放健康档纳入 known playHost 账——换壳源 api
+// 账干净但已知播放 host 熔断/近期失败时同档沉底（取 api/host
+// 两账较高档），排序与 partitionPlayCandidates 硬排除同口径，
+// 不再凭陈旧快 lastMs 排进首波。knownPlayHosts 缺省从账内
+// playHost 派生，调用方内存新学映射显式传入优先。
+export function playHealthTierForSource(
+  ledger: HealthLedger,
+  api: string,
+  now: number,
+  knownPlayHosts?: Record<string, string>,
+): 0 | 1 | 2 {
+  const apiTier = playHealthTier(ledger?.[api], now);
+  const host = String(
+    (knownPlayHosts && knownPlayHosts[api]) || ledger?.[api]?.playHost || "",
+  ).trim().toLowerCase();
+  if (!host) return apiTier;
+  const hostTier = playHealthTier(ledger?.[hostLedgerKey(host)], now);
+  return (Math.max(apiTier, hostTier) as 0 | 1 | 2);
+}
+
 // 任一账（源 api 或播放 host）熔断即开
 export function isPlayCircuitOpen(
   ledger: HealthLedger,
@@ -239,13 +291,43 @@ export function isPlayCircuitOpen(
   return false;
 }
 
-export type PlayCandidateSource = { id: string; api: string; [k: string]: unknown };
+export type PlayCandidateSource = { id: string; api: string; isAdult?: boolean; [k: string]: unknown };
 
-// 候选分区：自动只跳过播放熔断（>=2）源；单次失败的会话集合
-// 不再整进程排除（整改 H3，强于 >=2 熔断口径废止），session
-// 集合仅作同轮已试标记不得单独拦候选。manual 不拦（用户
-// 显式意图优先，失败继续记账）；全跳过时半开恰 1 个（playFailAt
-// 最早者、无账者优先），禁止 0 候选死胡同。保序，不重排健康序。
+// 搜索熔断（与 App isCircuitOpen 同口径唯一公式）：连续失败
+// >=2 且在冷却内（2min 起指数退避封顶 30min），24h 衰减清账。
+export function isSearchCircuitOpen(ledger: HealthLedger, api: string, now: number): boolean {
+  const entry = ledger?.[api];
+  const fails = finiteNonNeg(entry?.fails);
+  if (fails < 2) return false;
+  const at = typeof entry?.lastFailAt === "number" && Number.isFinite(entry.lastFailAt) ? entry.lastFailAt : 0;
+  if (!at || now - at > 24 * 3600 * 1000) return false;
+  return now - at < playCircuitCooldownMs(fails);
+}
+
+// 不支持搜索标定（24h 衰减与 App healthDecayed 同口径）：标定
+// 只限搜索域，非搜索成功（首页/分类/详情）不得清除此标。
+export function isUnsupportedSearch(ledger: HealthLedger, api: string, now: number): boolean {
+  const entry = ledger?.[api];
+  if (!entry?.unsupportedSearch) return false;
+  const at = typeof entry.lastFailAt === "number" && Number.isFinite(entry.lastFailAt) ? entry.lastFailAt : 0;
+  return !(at > 0 && now - at > 24 * 3600 * 1000);
+}
+
+// 候选分区：自动硬排除播放熔断（>=2，api/host 双账）、搜索
+// 熔断（fails>=2 冷却内）、不支持搜索与成人源（excludeAdult
+// 缺省 true，调用方按成人过滤开关显式传参）；有可用候选时
+// 熔断源绝不进池。单次失败的会话集合不再整进程排除（整改
+// H3），session 集合仅作同轮已试标记不得单独拦候选。manual
+// 不拦（用户显式意图优先，失败继续记账）；全排除时半开恰
+// 1 个且只放熔断类（失败最早者），不支持搜索/成人永不半开
+// ——全为不支持/成人时 ordered 为空落无候选，不发注定失败
+// 的搜索。保序，不重排健康序。
+export type PlayCandidateSkipReason =
+  | "play-circuit-api" | "play-circuit-host" | "search-circuit"
+  | "unsupported-search" | "adult-source";
+const HALF_OPEN_REASONS: ReadonlySet<PlayCandidateSkipReason> = new Set([
+  "play-circuit-api", "play-circuit-host", "search-circuit",
+]);
 export function partitionPlayCandidates<T extends PlayCandidateSource>(
   sources: T[],
   ledger: HealthLedger,
@@ -254,24 +336,145 @@ export function partitionPlayCandidates<T extends PlayCandidateSource>(
     manual?: boolean;
     sessionFailedApis?: Iterable<string>;
     sessionFailedHosts?: Iterable<string>;
+    // 第三批 B3-01：已知播放 host（api->host，历史实证学习）；
+    // 换壳源 api 不同但播放 host 同坏 host 时按 host 账硬排除
+    knownPlayHosts?: Record<string, string>;
+    // 成人过滤开（adultFilter/hideAdultSource）时 true；用户关
+    // 过滤显式传 false 才放成人源进池
+    excludeAdult?: boolean;
   },
-): { ordered: T[]; skipped: T[] } {
-  if (opts.manual) return { ordered: [...sources], skipped: [] };
+): { ordered: T[]; skipped: T[]; skippedReasons: Array<{ id: string; reason: PlayCandidateSkipReason }> } {
+  if (opts.manual) return { ordered: [...sources], skipped: [], skippedReasons: [] };
   // 整改 H3：session 集合不单独排除（只认 >=2 熔断账）
   void opts.sessionFailedApis;
   void opts.sessionFailedHosts;
-  const isSkipped = (src: T): boolean => entryCircuitOpen(ledger[src.api], opts.now);
-  const ordered = sources.filter((s) => !isSkipped(s));
-  const skipped = sources.filter((s) => isSkipped(s));
+  // M2：调用方内存映射与账内持久化映射合并（内存新学优先）
+  const knownHosts = { ...knownPlayHostsFromLedger(ledger), ...(opts.knownPlayHosts || {}) };
+  const skipReason = (src: T): PlayCandidateSkipReason | null => {
+    // 成人/不支持优先判定：同源兼熔断时也不得半开
+    if (opts.excludeAdult !== false && src.isAdult) return "adult-source";
+    if (isUnsupportedSearch(ledger, src.api, opts.now)) return "unsupported-search";
+    if (entryCircuitOpen(ledger[src.api], opts.now)) return "play-circuit-api";
+    const host = String(knownHosts[src.api] || "").toLowerCase();
+    if (host && entryCircuitOpen(ledger[hostLedgerKey(host)], opts.now)) return "play-circuit-host";
+    if (isSearchCircuitOpen(ledger, src.api, opts.now)) return "search-circuit";
+    return null;
+  };
+  const ordered = sources.filter((s) => !skipReason(s));
+  const skipped = sources.filter((s) => !!skipReason(s));
+  const reasonsOf = (list: T[]) => list.map((s) => ({ id: s.id, reason: skipReason(s) as PlayCandidateSkipReason }));
   if (ordered.length === 0 && skipped.length > 0) {
-    const failAt = (src: T): number => {
-      const at = ledger[src.api]?.playFailAt;
-      return typeof at === "number" && Number.isFinite(at) && at > 0 ? at : 0;
-    };
-    const halfOpen = [...skipped].sort((a, b) => failAt(a) - failAt(b))[0];
-    return { ordered: [halfOpen], skipped: skipped.filter((s) => s !== halfOpen) };
+    const eligible = skipped.filter((s) => HALF_OPEN_REASONS.has(skipReason(s) as PlayCandidateSkipReason));
+    if (eligible.length > 0) {
+      const failAt = (src: T): number => {
+        const host = String(knownHosts[src.api] || "").toLowerCase();
+        const ats = [
+          ledger[src.api]?.playFailAt, ledger[src.api]?.lastFailAt,
+          host ? ledger[hostLedgerKey(host)]?.playFailAt : undefined,
+        ].filter((at): at is number => typeof at === "number" && Number.isFinite(at) && at > 0);
+        return ats.length ? Math.min(...ats) : 0;
+      };
+      const halfOpen = [...eligible].sort((a, b) => failAt(a) - failAt(b))[0];
+      const rest = skipped.filter((s) => s !== halfOpen);
+      return { ordered: [halfOpen], skipped: rest, skippedReasons: reasonsOf(rest) };
+    }
   }
-  return { ordered, skipped };
+  return { ordered, skipped, skippedReasons: reasonsOf(skipped) };
+}
+
+// ---- 第三批 B3-02 初始源健康排序：播放熔断沉底、近期播放失败
+// (playFails>=1 且 30min 内)次沉底、其余 lastMs 升序；isDefault
+// 只作同档同速 tiebreak，不得压过健康档（不再固定先选默认源）。
+// 整改轮2：搜索熔断/不支持搜索同沉底档——陈旧 lastMs 快不得把
+// 已熔断/不支持源排进首波竞速，胜出清账后又进换源/搜索池。
+// 无 lastMs 视为未知慢（1500 口径同 sortByHealth）；全无账保原序。
+export function orderInitialSources<T extends PlayCandidateSource & { isDefault?: boolean }>(
+  sources: T[],
+  ledger: HealthLedger,
+  now: number,
+  knownPlayHosts?: Record<string, string>,
+): T[] {
+  const list = Array.isArray(sources) ? sources : [];
+  // 轮3 M3：播放档含 known playHost 熔断/近期失败（换壳同 host 沉底）
+  const tier = (src: T): number =>
+    isSearchCircuitOpen(ledger, src.api, now) || isUnsupportedSearch(ledger, src.api, now)
+      ? 2
+      : playHealthTierForSource(ledger, src.api, now, knownPlayHosts);
+  const msOf = (src: T): number | null => {
+    const ms = ledger?.[src.api]?.lastMs;
+    return typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? ms : null;
+  };
+  return list
+    .map((src, idx) => ({ src, idx }))
+    .sort((a, b) => {
+      const ta = tier(a.src); const tb = tier(b.src);
+      if (ta !== tb) return ta - tb;
+      const ma = msOf(a.src); const mb = msOf(b.src);
+      if (ma !== null && mb !== null && ma !== mb) return ma - mb;
+      if (ma !== null && mb === null) return -1;
+      if (ma === null && mb !== null) return 1;
+      if (ma !== null && mb !== null && ma === mb) {
+        const da = a.src.isDefault ? 1 : 0; const db = b.src.isDefault ? 1 : 0;
+        if (da !== db) return db - da;
+      }
+      return a.idx - b.idx;
+    })
+    .map(({ src }) => src);
+}
+
+// ---- 第三批 B3-03/04 自动换源判定（gate 判定行日志数据源）：
+// 超时到点必 switch；无候选/attempts 达上限 fail 落失败页记原因；
+// 直播/用户暂停/抽屉/锁屏 none 不误切；未到点 wait。error 原因
+// 不等阈值（elapsed 不参与），其余守卫同口径。
+export function autoSwitchDecision(opts: {
+  reason: "first-frame-timeout" | "buffering" | "error";
+  elapsedMs: number; thresholdMs: number;
+  frameSeen: boolean; buffering: boolean; isLive: boolean;
+  userPaused: boolean; sheetOpen: boolean; locked: boolean;
+  error: boolean; attempts: number; maxAttempts: number;
+  candidateCount: number;
+}): { action: "switch" | "wait" | "fail" | "none"; logReason: string } {
+  const base = `gate reason=${opts.reason} elapsed=${Math.round(opts.elapsedMs || 0)} threshold=${Math.round(opts.thresholdMs || 0)} attempts=${opts.attempts}/${opts.maxAttempts} candidates=${opts.candidateCount}`;
+  if (opts.isLive) return { action: "none", logReason: `${base} decision=none live` };
+  if (opts.userPaused) return { action: "none", logReason: `${base} decision=none user-paused` };
+  if (opts.sheetOpen) return { action: "none", logReason: `${base} decision=none sheet-open` };
+  if (opts.locked) return { action: "none", logReason: `${base} decision=none locked` };
+  const due = opts.reason === "error" || opts.error
+    || (typeof opts.elapsedMs === "number" && typeof opts.thresholdMs === "number"
+      && opts.thresholdMs > 0 && opts.elapsedMs >= opts.thresholdMs);
+  if (!due) return { action: "wait", logReason: `${base} decision=wait not-due` };
+  if (!(opts.candidateCount > 0)) return { action: "fail", logReason: `${base} decision=fail no-candidate` };
+  if (opts.attempts >= opts.maxAttempts) return { action: "fail", logReason: `${base} decision=fail attempts-exhausted` };
+  return { action: "switch", logReason: `${base} decision=switch due` };
+}
+
+// ---- 第三批 B3-06 播放阶段：首帧前只转圈不显正在播放控件；
+// error 优先 failed；首帧后 buffering 显控件+转圈，playing 显控件
+export function playbackPhase(opts: {
+  frameSeen: boolean; error: boolean; buffering: boolean; playing: boolean;
+}): { phase: "loading" | "playing" | "buffering" | "failed"; showPlayingControls: boolean; showSpinner: boolean } {
+  if (opts.error) return { phase: "failed", showPlayingControls: false, showSpinner: false };
+  if (!opts.frameSeen) return { phase: "loading", showPlayingControls: false, showSpinner: true };
+  if (opts.buffering) return { phase: "buffering", showPlayingControls: true, showSpinner: true };
+  return { phase: "playing", showPlayingControls: true, showSpinner: false };
+}
+
+// ---- 第三批 B3-08 源名转圈只绑切换状态，纯缓冲不转
+export function sourceSpinnerVisible(opts: { switching: boolean; buffering: boolean }): boolean {
+  void opts.buffering;
+  return !!opts.switching;
+}
+
+// ---- 第三批 B3-12 系统打断前台恢复：打断前在播且非用户暂停/
+// 非 error 时自动续播，按钮显暂停（与实际一致）；直播同口径续播
+export function foregroundResumeDecision(opts: {
+  wasPlaying: boolean; userPaused: boolean; error: boolean; isLive: boolean;
+  // 整改 L7：回前台时已播完（ended）不得续播，按钮回播放态
+  ended?: boolean;
+}): { resume: boolean; showPause: boolean } {
+  void opts.isLive;
+  const resume = !!opts.wasPlaying && !opts.userPaused && !opts.error && !opts.ended;
+  return { resume, showPause: resume };
 }
 
 // 赢家落定前复核：只认源/host >=2 熔断（跨源同 host 也拦）；
@@ -477,6 +680,7 @@ export function pruneHealthLedger(ledger: HealthLedger, now: number): HealthLedg
     );
     const empty = finiteNonNeg(next.fails) === 0
       && finiteNonNeg(next.playFails) === 0
+      && !next.playHost
       && !next.unsupportedSearch
       && !recentOk
       && !(typeof next.lastMs === "number" && Number.isFinite(next.lastMs) && next.lastMs > 0);
@@ -500,7 +704,7 @@ export function pruneHealthLedger(ledger: HealthLedger, now: number): HealthLedg
 // playFails=2 熔断 + 水合前搜索成功新账 => 熔断保留、搜索取新；
 // 反向同理。异键并集不丢。
 const SEARCH_HEALTH_FIELDS = ["fails", "lastMs", "lastFailAt", "lastOkAt", "unsupportedSearch"] as const;
-const PLAY_HEALTH_FIELDS = ["playFails", "playFailAt", "playOkAt", "lastPlayAttemptId"] as const;
+const PLAY_HEALTH_FIELDS = ["playFails", "playFailAt", "playOkAt", "lastPlayAttemptId", "playHost"] as const;
 type HealthField = (typeof SEARCH_HEALTH_FIELDS)[number] | (typeof PLAY_HEALTH_FIELDS)[number];
 
 function mergeHealthEntry(stored: HealthEntry, inMemory: HealthEntry): HealthEntry {
@@ -555,4 +759,16 @@ export function factoryResetHealthState(): {
   sessionFailedHosts: string[];
 } {
   return { ledger: {}, sessionFailedApis: [], sessionFailedHosts: [] };
+}
+
+// 前台状态分发注册表：App 唯一 AppState 监听分发，Player 注册
+// 续播处理器（避免多监听互相覆盖/重复补锁）
+type ForegroundStateHandler = (state: string) => void;
+let foregroundStateHandler: ForegroundStateHandler | null = null;
+export function registerForegroundStateHandler(handler: ForegroundStateHandler): () => void {
+  foregroundStateHandler = handler;
+  return () => { if (foregroundStateHandler === handler) foregroundStateHandler = null; };
+}
+export function dispatchForegroundState(state: string): void {
+  try { foregroundStateHandler?.(state); } catch { /* 忽略 */ }
 }

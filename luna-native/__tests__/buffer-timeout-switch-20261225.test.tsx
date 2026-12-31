@@ -8,7 +8,7 @@
 //   起播计时锚 attempt 落定、不依赖 buffering（覆盖无 loading 挂死）；
 //   抽屉/骨架遮盖/用户暂停挂起并在恢复时重计；直播永不切；
 //   与报错共用上限 2 次、tried 排除、triggerAutoSwitch 新 reason
-//   "first-frame-timeout"；上限耗尽保持转圈、不伪造 error。
+//   "first-frame-timeout"；B3-03：上限耗尽/无候选落失败页（带重试+日志原因），不再无限转圈。
 // 注入小值：起播 1000 / 中途 3000，假时钟精确推进（规范 7：禁真实等
 // 8/15s、禁固定 sleep、条件/边界断言）。harness 复用 p0-autoswitch 的
 // expo-video mock 模式与 useBufferFakeTimers，不新造 mock；组件级直测
@@ -357,7 +357,7 @@ describe("缓冲超时自动换源 B+ 双阶段（架构师 19 条）", () => {
     expect(onAutoSwitch).toHaveBeenCalledTimes(1);
   });
 
-  it("7 切后仍起播超时第二次切；第三源超时不再切、保持转圈无 error 层", async () => {
+  it("7 切后仍起播超时第二次切；第三源超时上限耗尽落失败页（B3-03，不再无限转圈）", async () => {
     const { utils, onAutoSwitch, rerenderWith } = await renderPlayer();
     await emit("statusChange", { status: "loading" });
     await advance(FIRST_MS);
@@ -373,9 +373,11 @@ describe("缓冲超时自动换源 B+ 双阶段（架构师 19 条）", () => {
     await emit("statusChange", { status: "loading" });
     await advance(MID_MS * 2);
     expect(onAutoSwitch).toHaveBeenCalledTimes(2); // 上限耗尽不切
-    expect(utils.queryByText("播放失败")).toBeNull(); // 不伪造 error
+    utils.getByText("播放失败"); // B3-03 落失败页
+    utils.getByText("重试"); // 手动重试入口在场
     expect(utils.queryByTestId("player-buffering")).toBeNull();
-    expect(spinners(utils).length).toBeGreaterThanOrEqual(1); // 保持转圈
+    expect(spinners(utils)).toHaveLength(0); // 不再无限转圈
+    expect(getFeedbackLogs().map((e) => e.message).join("\n")).toMatch(/decision=fail|落失败页/);
   });
 
   it("8 报错 1 次 + 起播超时 1 次共用上限，第三次（报错）不再切", async () => {
@@ -641,7 +643,7 @@ describe("缓冲超时自动换源 B+ 双阶段（架构师 19 条）", () => {
     expect(showToast).not.toHaveBeenCalledWith(expect.stringContaining("自动切换"));
   });
 
-  it("17b 无候选源：起播超时不崩、不成环、不伪造 error，保持转圈", async () => {
+  it("17b 无候选源：起播超时不崩、不成环、落失败页（B3-03）", async () => {
     const { utils, onSwitchSource } = await renderPlayer({
       withAutoSwitch: false,
       probes: {},
@@ -650,9 +652,11 @@ describe("缓冲超时自动换源 B+ 双阶段（架构师 19 条）", () => {
     await emit("statusChange", { status: "loading" });
     await advance(MID_MS * 3);
     expect(onSwitchSource).not.toHaveBeenCalled();
-    expect(utils.queryByText("播放失败")).toBeNull();
+    utils.getByText("播放失败"); // B3-03 无候选落失败页
+    utils.getByText("重试");
     expect(utils.queryByTestId("player-buffering")).toBeNull();
-    expect(spinners(utils).length).toBeGreaterThanOrEqual(1);
+    expect(spinners(utils)).toHaveLength(0);
+    expect(getFeedbackLogs().map((e) => e.message).join("\n")).toMatch(/no-candidate/);
   });
 
   it("18a 日志：起播超时切源 reason=first-frame-timeout", async () => {

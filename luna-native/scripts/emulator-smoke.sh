@@ -610,48 +610,71 @@ for _ in range(n):
         x, y = pt(); print(f"longpress {x} {y}")
 PY
   # 清 logcat 建基线：之后扫到的 FATAL/ANR 都是对抗期间新发生的
-  "$ADB" logcat -c >/dev/null 2>&1 || true
+  "$ADB" logcat -c >/dev/null 2>&1 </dev/null || true
   log "chaos start: events=$CHAOS_EVENTS seed=$CHAOS_SEED screen=${cw}x${ch}"
   chaos_exits=0
   chaos_i=0
+  chaos_adb_failures=0
   chaos_check_crash() { # 扫崩溃/ANR；命中收集日志+截图并 FAIL（原始结果交 Test Runner，不在此判定根因）
     local hits
-    hits="$("$ADB" logcat -d 2>/dev/null | grep -E 'FATAL EXCEPTION|ANR in '"$PKG" || true)"
+    hits="$("$ADB" logcat -d 2>/dev/null </dev/null | grep -E 'FATAL EXCEPTION|ANR in '"$PKG" || true)"
     if [ -n "$hits" ]; then
       printf '%s\n' "$hits" | tee -a "$LOG" "$CHAOS_LOG" >/dev/null
-      "$ADB" logcat -d > "$OUT/chaos-crash-logcat.txt" 2>&1 || true
-      shot "chaos-crash.png" || true
+      "$ADB" logcat -d > "$OUT/chaos-crash-logcat.txt" 2>&1 </dev/null || true
+      shot "chaos-crash.png" </dev/null || true
       log "chaos result: events_done=$chaos_i crashes=1 exits=$chaos_exits seed=$CHAOS_SEED"
       die "chaos crash detected at event $chaos_i (see chaos-crash-logcat.txt + chaos-events.log)"
     fi
   }
   while IFS= read -r ev; do
-    chaos_i=$((chaos_i + 1))
-    echo "$chaos_i $ev" >> "$CHAOS_LOG"
+    # 轮3 M7：循环 stdin 是事件文件，循环内全部 adb（含
+    # chaos_check_crash/shot/launch_app 内部 adb，靠调用处
+    # 重定向继承）一律 </dev/null，防 adb shell 吃掉后续事件行
+    # 整改 M7：adb input 失败计数且不计入 events_done，
+    # 失败>0 最终判 FAIL（旧写法 || true 吞失败仍计数假绿）
     # shellcheck disable=SC2086
     set -- $ev
+    chaos_rc=0
     case "$1" in
-      tap)       "$ADB" shell input tap "$2" "$3" >/dev/null 2>&1 || true ;;
-      swipe)     "$ADB" shell input swipe "$2" "$3" "$4" "$5" 200 >/dev/null 2>&1 || true ;;
-      back)      "$ADB" shell input keyevent 4 >/dev/null 2>&1 || true ;;
-      longpress) "$ADB" shell input swipe "$2" "$3" "$2" "$3" 800 >/dev/null 2>&1 || true ;;
+      tap)       "$ADB" shell input tap "$2" "$3" >/dev/null 2>&1 </dev/null || chaos_rc=$? ;;
+      swipe)     "$ADB" shell input swipe "$2" "$3" "$4" "$5" 200 >/dev/null 2>&1 </dev/null || chaos_rc=$? ;;
+      back)      "$ADB" shell input keyevent 4 >/dev/null 2>&1 </dev/null || chaos_rc=$? ;;
+      longpress) "$ADB" shell input swipe "$2" "$3" "$2" "$3" 800 >/dev/null 2>&1 </dev/null || chaos_rc=$? ;;
+      *)         chaos_rc=1 ;;
     esac
+    if [ "$chaos_rc" -ne 0 ]; then
+      chaos_adb_failures=$((chaos_adb_failures + 1))
+      echo "adb-failure rc=$chaos_rc $ev" >> "$CHAOS_LOG"
+      continue
+    fi
+    chaos_i=$((chaos_i + 1))
+    echo "$chaos_i $ev" >> "$CHAOS_LOG"
     sleep 0.3
     if [ $((chaos_i % 20)) -eq 0 ]; then
-      chaos_check_crash
-      shot "chaos-$(printf '%03d' "$chaos_i").png"
+      chaos_check_crash </dev/null
+      shot "chaos-$(printf '%03d' "$chaos_i").png" </dev/null
       # 进程没了但无崩溃日志 = 返回键退出等正常退出：重拉继续，不误判崩溃
-      if [ -z "$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r' || true)" ]; then
+      if [ -z "$("$ADB" shell pidof "$PKG" 2>/dev/null </dev/null | tr -d '\r' || true)" ]; then
         chaos_exits=$((chaos_exits + 1))
         log "chaos: app exited without crash at event $chaos_i, relaunching"
-        launch_app >/dev/null 2>&1 || true
+        launch_app </dev/null >/dev/null 2>&1 || true
         sleep 3
       fi
     fi
   done < "$OUT/.chaos-events.txt"
-  chaos_check_crash
-  shot "chaos-final.png"
-  log "chaos result: events_done=$chaos_i crashes=0 exits=$chaos_exits seed=$CHAOS_SEED"
+  chaos_check_crash </dev/null
+  shot "chaos-final.png" </dev/null
+  # B3-32 事件数不足目标判 FAIL 不假绿（生成/读取中断、循环提前退出）
+  # M7：adb 失败>0 同判 FAIL，events_done 只算成功投递事件
+  if [ "$chaos_adb_failures" -gt 0 ]; then
+    log "chaos result: events_done=$chaos_i crashes=0 exits=$chaos_exits adb_failures=$chaos_adb_failures seed=$CHAOS_SEED incomplete"
+    die "chaos adb failures: events_done=$chaos_i adb_failures=$chaos_adb_failures FAIL"
+  fi
+  if [ "$chaos_i" -lt "$CHAOS_EVENTS" ]; then
+    log "chaos result: events_done=$chaos_i crashes=0 exits=$chaos_exits adb_failures=$chaos_adb_failures seed=$CHAOS_SEED incomplete"
+    die "chaos incomplete: events_done=$chaos_i < $CHAOS_EVENTS FAIL"
+  fi
+  log "chaos result: events_done=$chaos_i crashes=0 exits=$chaos_exits adb_failures=$chaos_adb_failures seed=$CHAOS_SEED"
 fi
 
 "$ADB" shell dumpsys window windows > "$OUT/final-window.txt" 2>&1 || true

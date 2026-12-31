@@ -13,7 +13,7 @@
 //  ② 转圈：竖屏 w<=320 时 geo.spinnerSize=64、spinnerShiftUp=0；
 //     其余 72/4。spinnerGap 按新半高算，320 全 fs 下弧 gap>=2、
 //     顶边=zoneH/2-centerShiftUp-spinnerShiftUp-spinnerSize/2>=0。
-//  ③ 非 320 档（360/390/430、321 边界、横屏）几何逐值不变。
+//  ③ 非 320 档基线已随 B3-34 字号下调更新（竖13/18、横14/18、budget按18行高）。
 // 基线值来源：2026-12-28 QA 以 tsc 编译现行 src/landscapeLayout.ts
 // 后 node 跑 playerGeometry 矩阵实测（改前 gap=0、转圈顶边
 // 320/fs1=-4、fs1.15=-2、fs1.3=-6），下表写死对照。
@@ -52,7 +52,7 @@ const expectTiny = (g: any, tiny: boolean) => {
 describe("320 竖屏 tiny 档 + 转圈 64（登记退步清零）", () => {
   // [fs, compact, font, line, budget, shift, extra, gap, spinnerGap, top]
   const rows: Array<[number, boolean, number, number, number, number, number, number, number, number]> = [
-    [1, false, 15, 20, 44, 54, 14, 0, 2, 4],
+    [1, false, 13, 18, 40, 50, 10, 0, 2, 8],
     [1.15, true, 11, 14, 38, 52, 12, 4, 6, 6],
     [1.3, true, 11, 14, 42, 56, 16, 4, 6, 2],
     [1.5, true, 11, 14, 42, 56, 16, 4, 6, 2], // fs 钳 1.3，同 fs1.3
@@ -65,7 +65,7 @@ describe("320 竖屏 tiny 档 + 转圈 64（登记退步清零）", () => {
       expect(g.subtitleFontSize).toBe(font);
       expect(g.subtitleLineHeight).toBe(line);
       expect(g.subtitleBudgetH).toBe(budget);
-      // shift 按旧 compact budget 派生：中心钮位置零变化
+      // shift 按新 budget 派生（tiny 档 shift 不变、常态档随 budget 收紧减小）
       expect(g.centerShiftUp).toBe(shift);
       expect(g.centerExtraShiftUp).toBe(extra);
       expect(g.subtitleGap).toBe(gap);
@@ -119,29 +119,29 @@ describe("320 竖屏 tiny 档 + 转圈 64（登记退步清零）", () => {
     });
   }
 
-  it("M1 边界守护：320 fs1.05 不进 tiny（严格>1.05，15/20 budget46 gap0），转圈仍64/0", () => {
+  it("M1 边界守护：320 fs1.05 不进 tiny（严格>1.05，13/18 budget42 gap0），转圈仍64/0", () => {
     const g = geo({ fontScale: 1.05 });
     expect(g.subtitleCompact).toBe(false);
     expectTiny(g, false);
-    expect(g.subtitleFontSize).toBe(15);
-    expect(g.subtitleLineHeight).toBe(20);
-    expect(g.subtitleBudgetH).toBe(46);
-    expect(g.centerShiftUp).toBe(56);
-    expect(g.centerExtraShiftUp).toBe(16);
+    expect(g.subtitleFontSize).toBe(13);
+    expect(g.subtitleLineHeight).toBe(18);
+    expect(g.subtitleBudgetH).toBe(42);
+    expect(g.centerShiftUp).toBe(52);
+    expect(g.centerExtraShiftUp).toBe(12);
     expect(g.subtitleGap).toBe(0);
     expect(g.spinnerSize).toBe(64);
     expect(g.spinnerShiftUp).toBe(0);
     expect(g.spinnerGap).toBe(2);
-    expect(spinnerTop(g, 320, 640)).toBe(2);
+    expect(spinnerTop(g, 320, 640)).toBe(6);
   });
 
-  it("M1 非320守护：321 fs1.14 不降档（门槛仍fs>=1.15，15/20 budget50），转圈72/4", () => {
+  it("M1 非320守护：321 fs1.14 不降档（门槛仍fs>=1.15，13/18 budget46），转圈72/4", () => {
     const g = geo({ w: 321, fontScale: 1.14 });
     expect(g.subtitleCompact).toBe(false);
     expectTiny(g, false);
-    expect(g.subtitleFontSize).toBe(15);
-    expect(g.subtitleLineHeight).toBe(20);
-    expect(g.subtitleBudgetH).toBe(50);
+    expect(g.subtitleFontSize).toBe(13);
+    expect(g.subtitleLineHeight).toBe(18);
+    expect(g.subtitleBudgetH).toBe(46);
     expect(g.spinnerSize).toBe(72);
     expect(g.spinnerShiftUp).toBe(4);
   });
@@ -159,8 +159,8 @@ describe("320 竖屏 tiny 档 + 转圈 64（登记退步清零）", () => {
   });
 });
 
-// ================= ③ 非 320 档基线逐值不变（守护） =================
-describe("非320档几何与基线逐值不变（守护，基线2026-12-28实测现代码）", () => {
+// ================= ③ 非 320 档 B3-34 新基线（守护） =================
+describe("非320档几何 B3-34 新基线（竖13/18横14/18，budget按18行高）", () => {
   const bar = {
     progressH: 20, controlsH: 36, bottomPad: 4, totalH: 60,
     progressTouchH: 44, progressHitSlop: 12, progressHitPadTop: 12, layoutH: 72,
@@ -170,9 +170,9 @@ describe("非320档几何与基线逐值不变（守护，基线2026-12-28实测
     ["321 fs1 边界", { w: 321, fontScale: 1 }, {
       centerGap: 12, lockPlacement: { size: 40, right: 8, top: 58 },
       subtitleBottom: 66, subtitleLeft: 16, subtitleRight: 16, bottomBar: bar,
-      centerShiftUp: 53.71875, centerExtraShiftUp: 13.71875, subtitleMaxWidth: 289,
-      subtitleBudgetH: 44, subtitleGap: 0, subtitleCompact: false,
-      subtitleFontSize: 15, subtitleLineHeight: 20,
+      centerShiftUp: 49.71875, centerExtraShiftUp: 9.71875, subtitleMaxWidth: 289,
+      subtitleBudgetH: 40, subtitleGap: 0, subtitleCompact: false,
+      subtitleFontSize: 13, subtitleLineHeight: 18,
       spinnerSize: 72, spinnerShiftUp: 4, spinnerGap: 2,
     }, 14.28125],
     ["321 fs1.3 边界不tiny", { w: 321, fontScale: 1.3 }, {
@@ -186,10 +186,10 @@ describe("非320档几何与基线逐值不变（守护，基线2026-12-28实测
     ["360 fs1", { w: 360, h: 800, fontScale: 1 }, {
       centerGap: 26, lockPlacement: { size: 40, right: 8, top: "36%" },
       subtitleBottom: 66, subtitleLeft: 16, subtitleRight: 16, bottomBar: bar,
-      centerShiftUp: 42.75, centerExtraShiftUp: 2.75, subtitleMaxWidth: 328,
-      subtitleBudgetH: 44, subtitleGap: 0, subtitleCompact: false,
-      subtitleFontSize: 15, subtitleLineHeight: 20,
-      spinnerSize: 72, spinnerShiftUp: 4, spinnerGap: 2,
+      centerShiftUp: 40, centerExtraShiftUp: 0, subtitleMaxWidth: 328,
+      subtitleBudgetH: 40, subtitleGap: 1.25, subtitleCompact: false,
+      subtitleFontSize: 13, subtitleLineHeight: 18,
+      spinnerSize: 72, spinnerShiftUp: 4, spinnerGap: 3.25,
     }, 25.25],
     ["360 fs1.3", { w: 360, h: 800, fontScale: 1.3 }, {
       centerGap: 26, lockPlacement: { size: 40, right: 8, top: "36%" },
@@ -202,10 +202,10 @@ describe("非320档几何与基线逐值不变（守护，基线2026-12-28实测
     ["390 fs1", { w: 390, h: 800, fontScale: 1 }, {
       centerGap: 40, lockPlacement: { size: 40, right: 8, top: "36%" },
       subtitleBottom: 66, subtitleLeft: 16, subtitleRight: 16, bottomBar: bar,
-      centerShiftUp: 40, centerExtraShiftUp: 0, subtitleMaxWidth: 358,
-      subtitleBudgetH: 44, subtitleGap: 5.6875, subtitleCompact: false,
-      subtitleFontSize: 15, subtitleLineHeight: 20,
-      spinnerSize: 72, spinnerShiftUp: 4, spinnerGap: 7.6875,
+      centerShiftUp: 38.3125, centerExtraShiftUp: 0, subtitleMaxWidth: 358,
+      subtitleBudgetH: 40, subtitleGap: 8, subtitleCompact: false,
+      subtitleFontSize: 13, subtitleLineHeight: 18,
+      spinnerSize: 72, spinnerShiftUp: 4, spinnerGap: 10,
     }, 33.6875],
     ["390 fs1.3", { w: 390, h: 800, fontScale: 1.3 }, {
       centerGap: 40, lockPlacement: { size: 40, right: 8, top: "36%" },
@@ -218,46 +218,46 @@ describe("非320档几何与基线逐值不变（守护，基线2026-12-28实测
     ["430 fs1", { w: 430, h: 800, fontScale: 1 }, {
       centerGap: 40, lockPlacement: { size: 40, right: 8, top: "36%" },
       subtitleBottom: 66, subtitleLeft: 16, subtitleRight: 16, bottomBar: bar,
-      centerShiftUp: 31.0625, centerExtraShiftUp: 0, subtitleMaxWidth: 398,
-      subtitleBudgetH: 44, subtitleGap: 8, subtitleCompact: false,
-      subtitleFontSize: 15, subtitleLineHeight: 20,
+      centerShiftUp: 27.0625, centerExtraShiftUp: 0, subtitleMaxWidth: 398,
+      subtitleBudgetH: 40, subtitleGap: 8, subtitleCompact: false,
+      subtitleFontSize: 13, subtitleLineHeight: 18,
       spinnerSize: 72, spinnerShiftUp: 4, spinnerGap: 10,
     }, 44.9375],
     ["430 fs1.3", { w: 430, h: 800, fontScale: 1.3 }, {
       centerGap: 40, lockPlacement: { size: 40, right: 8, top: "36%" },
       subtitleBottom: 66, subtitleLeft: 16, subtitleRight: 16, bottomBar: bar,
-      centerShiftUp: 40, centerExtraShiftUp: 0, subtitleMaxWidth: 398,
-      subtitleBudgetH: 56, subtitleGap: 4.9375, subtitleCompact: false,
-      subtitleFontSize: 15, subtitleLineHeight: 20,
-      spinnerSize: 72, spinnerShiftUp: 4, spinnerGap: 6.9375,
+      centerShiftUp: 39.0625, centerExtraShiftUp: 0, subtitleMaxWidth: 398,
+      subtitleBudgetH: 52, subtitleGap: 8, subtitleCompact: false,
+      subtitleFontSize: 13, subtitleLineHeight: 18,
+      spinnerSize: 72, spinnerShiftUp: 4, spinnerGap: 10,
     }, 41.6375],
     ["横屏844x390 fs1", { w: 844, h: 390, landscape: true, fontScale: 1 }, {
       centerGap: 72, lockPlacement: { size: 40, right: 8, top: "36%" },
       subtitleBottom: 66, subtitleLeft: 16, subtitleRight: 16, bottomBar: bar,
       centerShiftUp: 0, centerExtraShiftUp: 0, subtitleMaxWidth: 720,
-      subtitleBudgetH: 44, subtitleGap: 51, subtitleCompact: false,
-      subtitleFontSize: 15, subtitleLineHeight: 20,
-      spinnerSize: 72, spinnerShiftUp: 4, spinnerGap: 53,
+      subtitleBudgetH: 40, subtitleGap: 55, subtitleCompact: false,
+      subtitleFontSize: 14, subtitleLineHeight: 18,
+      spinnerSize: 72, spinnerShiftUp: 4, spinnerGap: 57,
     }, 66],
     ["横屏844x390 fs1.3", { w: 844, h: 390, landscape: true, fontScale: 1.3 }, {
       centerGap: 72, lockPlacement: { size: 40, right: 8, top: "36%" },
       subtitleBottom: 66, subtitleLeft: 16, subtitleRight: 16, bottomBar: bar,
       centerShiftUp: 0, centerExtraShiftUp: 0, subtitleMaxWidth: 720,
-      subtitleBudgetH: 56, subtitleGap: 39, subtitleCompact: false,
-      subtitleFontSize: 15, subtitleLineHeight: 20,
-      spinnerSize: 72, spinnerShiftUp: 4, spinnerGap: 41,
+      subtitleBudgetH: 52, subtitleGap: 43, subtitleCompact: false,
+      subtitleFontSize: 14, subtitleLineHeight: 18,
+      spinnerSize: 72, spinnerShiftUp: 4, spinnerGap: 45,
     }, 66],
     ["横屏640x320 fs1.3（高320非竖宽320）", { w: 640, h: 320, landscape: true, fontScale: 1.3 }, {
       centerGap: 72, lockPlacement: { size: 40, right: 8, top: "36%" },
       subtitleBottom: 66, subtitleLeft: 16, subtitleRight: 16, bottomBar: bar,
-      centerShiftUp: 4, centerExtraShiftUp: 0, subtitleMaxWidth: 608,
-      subtitleBudgetH: 56, subtitleGap: 8, subtitleCompact: false,
-      subtitleFontSize: 15, subtitleLineHeight: 20,
+      centerShiftUp: 0, centerExtraShiftUp: 0, subtitleMaxWidth: 608,
+      subtitleBudgetH: 52, subtitleGap: 8, subtitleCompact: false,
+      subtitleFontSize: 14, subtitleLineHeight: 18,
       spinnerSize: 72, spinnerShiftUp: 4, spinnerGap: 10,
     }, 66],
   ];
   for (const [label, input, want, hud] of rows) {
-    it(`${label}：逐值不变，转圈72/4，不tiny`, () => {
+    it(`${label}：新基线逐值，转圈72/4，不tiny`, () => {
       const g = geo(input);
       expectTiny(g, false);
       const { hudShiftUp, subtitleTiny, ...rest } = g;
@@ -269,20 +269,20 @@ describe("非320档几何与基线逐值不变（守护，基线2026-12-28实测
 
 // ================= 异常档 =================
 describe("异常档：fs回落 / insets.top / 直播 / 控件隐与轨关", () => {
-  it("320 fs非有限/0/负/缺失回落fs1：15/20 budget44 gap0，转圈64/0顶边4下弧2，全有限", () => {
+  it("320 fs非有限/0/负/缺失回落fs1：13/18 budget40 gap0，转圈64/0顶边8下弧2，全有限", () => {
     for (const fontScale of [NaN, Infinity, -Infinity, 0, -1, undefined]) {
       const g = geo({ fontScale });
       expectTiny(g, false);
       expect(g.subtitleCompact).toBe(false);
-      expect(g.subtitleFontSize).toBe(15);
-      expect(g.subtitleLineHeight).toBe(20);
-      expect(g.subtitleBudgetH).toBe(44);
-      expect(g.centerShiftUp).toBe(54);
+      expect(g.subtitleFontSize).toBe(13);
+      expect(g.subtitleLineHeight).toBe(18);
+      expect(g.subtitleBudgetH).toBe(40);
+      expect(g.centerShiftUp).toBe(50);
       expect(g.subtitleGap).toBe(0);
       expect(g.spinnerSize).toBe(64);
       expect(g.spinnerShiftUp).toBe(0);
       expect(g.spinnerGap).toBe(2);
-      expect(spinnerTop(g, 320, 640)).toBe(4);
+      expect(spinnerTop(g, 320, 640)).toBe(8);
       for (const v of Object.values(g)) {
         if (typeof v === "number") expect(Number.isFinite(v)).toBe(true);
       }
@@ -293,13 +293,13 @@ describe("异常档：fs回落 / insets.top / 直播 / 控件隐与轨关", () =
     for (const top of [36, 47]) {
       const insets = { top, left: 0, right: 0, bottom: 0 };
       const g1 = geo({ insets, fontScale: 1 });
-      expect(g1.subtitleFontSize).toBe(15);
+      expect(g1.subtitleFontSize).toBe(13);
       expect(g1.subtitleGap).toBe(0);
-      expect(g1.centerShiftUp).toBe(54);
+      expect(g1.centerShiftUp).toBe(50);
       expect(g1.spinnerSize).toBe(64);
       expect(g1.spinnerShiftUp).toBe(0);
       expect(g1.spinnerGap).toBe(2);
-      expect(spinnerTop(g1, 320, 640)).toBe(4);
+      expect(spinnerTop(g1, 320, 640)).toBe(8);
       expect(g1.lockPlacement.top).toBe(58 + top);
       const g13 = geo({ insets, fontScale: 1.3 });
       expectTiny(g13, true);
@@ -316,18 +316,18 @@ describe("异常档：fs回落 / insets.top / 直播 / 控件隐与轨关", () =
     }
   });
 
-  it("320直播 fs1/1.3：底栏40锚46，fs1.3 tiny gap8，转圈64/0顶边18", () => {
+  it("320直播 fs1/1.3：底栏40锚46，gap8，转圈64/0顶边20/18", () => {
     const g1 = geo({ isLive: true, fontScale: 1 });
     expect(g1.bottomBar.totalH).toBe(40);
     expect(g1.subtitleBottom).toBe(46);
-    expect(g1.subtitleFontSize).toBe(15);
-    expect(g1.subtitleBudgetH).toBe(44);
-    expect(g1.centerShiftUp).toBe(40);
-    expect(g1.subtitleGap).toBe(6);
+    expect(g1.subtitleFontSize).toBe(13);
+    expect(g1.subtitleBudgetH).toBe(40);
+    expect(g1.centerShiftUp).toBe(38);
+    expect(g1.subtitleGap).toBe(8);
     expect(g1.spinnerSize).toBe(64);
     expect(g1.spinnerShiftUp).toBe(0);
-    expect(g1.spinnerGap).toBe(8);
-    expect(spinnerTop(g1, 320, 640)).toBe(18);
+    expect(g1.spinnerGap).toBe(10);
+    expect(spinnerTop(g1, 320, 640)).toBe(20);
     const g13 = geo({ isLive: true, fontScale: 1.3 });
     expectTiny(g13, true);
     expect(g13.subtitleFontSize).toBe(11);
@@ -341,21 +341,21 @@ describe("异常档：fs回落 / insets.top / 直播 / 控件隐与轨关", () =
     expect(spinnerTop(g13, 320, 640)).toBe(18);
   });
 
-  it("390直播 fs1/1.3 守护：几何不变转圈72/4不tiny", () => {
+  it("390直播 fs1/1.3 守护：B3-34新基线转圈72/4不tiny", () => {
     const g1 = geo({ w: 390, h: 800, isLive: true, fontScale: 1 });
     expectTiny(g1, false);
     expect(g1.subtitleBottom).toBe(46);
-    expect(g1.subtitleBudgetH).toBe(44);
-    expect(g1.centerShiftUp).toBe(22.3125);
+    expect(g1.subtitleBudgetH).toBe(40);
+    expect(g1.centerShiftUp).toBe(18.3125);
     expect(g1.subtitleGap).toBe(8);
     expect(g1.spinnerSize).toBe(72);
     expect(g1.spinnerShiftUp).toBe(4);
     expect(g1.spinnerGap).toBe(10);
     const g13 = geo({ w: 390, h: 800, isLive: true, fontScale: 1.3 });
     expectTiny(g13, false);
-    expect(g13.subtitleFontSize).toBe(15);
-    expect(g13.subtitleBudgetH).toBe(56);
-    expect(g13.centerShiftUp).toBe(34.3125);
+    expect(g13.subtitleFontSize).toBe(13);
+    expect(g13.subtitleBudgetH).toBe(52);
+    expect(g13.centerShiftUp).toBe(30.3125);
     expect(g13.subtitleGap).toBe(8);
     expect(g13.spinnerSize).toBe(72);
     expect(g13.spinnerShiftUp).toBe(4);

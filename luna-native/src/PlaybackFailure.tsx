@@ -44,6 +44,18 @@ export const failedContentHeight = (fontScale?: number, width?: number): number 
   return Math.round(162 + 38 * fs + (wraps ? 58 : 0));
 };
 
+// B3-14 失败页居中布局：内容宽不超屏宽-32（左右各16），
+// 按钮最大宽不超内容宽不切边，320/388 两档同口径；
+// fontScale 大时按钮可换行但仍居中不右偏
+export function failureLayout(width: number, fontScale?: number): {
+  contentWidth: number; buttonMaxWidth: number; centered: true;
+} {
+  void fontScale;
+  const w = typeof width === "number" && Number.isFinite(width) && width > 0 ? width : 388;
+  const contentWidth = Math.max(0, Math.min(playerLayout.errorMaxWidth, w - 32));
+  return { contentWidth, buttonMaxWidth: contentWidth, centered: true };
+}
+
 // 失败态下方分区：资源整区不显示，简介/选集/相关保留；
 // 播放/取址态含源卡（同屏切换资源只在失败区出现一次）
 export function belowSectionsForPhase(phase: string): BelowSectionKind[] {
@@ -293,6 +305,7 @@ export function PlayerSkeletonView({
     <View testID="player-skeleton" style={styles.root}>
       <ScrollView
         testID="player-skeleton-scroll"
+        showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
       >
         <View
@@ -358,7 +371,7 @@ export function PlayerSkeletonView({
                   <ActivityIndicator testID="player-skeleton-spinner" size="large" color={C.textOnMedia} accessibilityLabel={t("loading")} />
                 </View>
               ) : (
-                <View style={styles.failedWrap}>
+                <View style={[styles.failedWrap, { width: "100%", maxWidth: failureLayout(width, fontScale).contentWidth, alignSelf: "center" }]}>
                   <View testID="playback-failure-icon" style={styles.failedIcon}>
                     <Feather name="play-circle" size={40} color={C.muted} />
                   </View>

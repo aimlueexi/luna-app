@@ -1,5 +1,5 @@
 // QA 修前红用例（2026-12-26 整批残留，规格 architect-spec.md 唯一口径）。
-// 本文件：豆瓣 chips i18n（§2）、gateSkipped 回队/年份守卫/健康账/
+// 本文件：豆瓣标签 i18n（§2，B3-30 首页标签行已删、设置页保留）、gateSkipped 回队/年份守卫/健康账/
 // unchecked（§4）、豆瓣总预算 12s+Retry-After（§5.3 App 层）、
 // 水合三态 A1-A3/A5-A8（§6，A4 豆瓣/直播高度预留）。
 // 只写测试不改业务代码。守护型（修前应绿）用例名带「守护」。
@@ -187,55 +187,75 @@ afterEach(async () => {
   await act(async () => { cleanup(); });
 });
 
-// ================= §2 豆瓣 chips i18n =================
-describe("§2 豆瓣 chips i18n（渲染翻译、逻辑值中文）", () => {
-  it("英文界面 chips 英文渲染+aria 英文，点按请求 tag 仍中文原值", async () => {
+// ================= §2 豆瓣标签 i18n（B3-30 首页行已删） =================
+describe("§2 豆瓣标签 i18n（首页无标签行、请求逻辑值中文、设置页翻译）", () => {
+  it("英文界面首页无标签 chips，首标签请求 tag 仍中文原值；设置页标签英文渲染", async () => {
     await seed([src(1)], {
       "luna-language": "en",
-      "luna-douban-movie-tags": ["热门", "最新", "豆瓣高分"],
+      "luna-douban-movie-tags": ["最新", "热门", "豆瓣高分"],
     });
     rule = (u) => (u.includes("search_subjects") ? subjects("Hot Pick Film") : cmsBase(true)(u));
     const u = await render(<App />);
-    await waitFor(() => u.getByText("Hot"), { timeout: 6000 });
-    u.getByText("Latest");
-    u.getByText("Top-rated on Douban");
-    expect(u.queryByText("热门")).toBeNull();
-    // aria 与可见文字一致
-    const hotChip = u.getByLabelText("Hot");
-    requested = [];
-    await fireEvent.press(u.getByLabelText("Latest"));
-    await waitFor(() => expect(doubanReqs().length).toBeGreaterThanOrEqual(1), { timeout: 6000 });
+    await waitFor(() => u.getByText("Hot Pick Film"), { timeout: 6000 });
+    for (const label of ["Hot", "Latest", "Top-rated on Douban", "热门", "最新"]) {
+      expect(u.queryByText(label)).toBeNull();
+      expect(u.queryByLabelText(label)).toBeNull();
+    }
+    // 首标签决定初始 tag，逻辑值中文原值不翻译
     expect(doubanTagOf(doubanReqs()[doubanReqs().length - 1].u)).toBe("最新");
-    void hotChip;
+    await cleanup();
+    const s2 = await render(
+      <Harness initial={{ langSetting: "en" as any, doubanMovieTags: ["热门", "最新", "豆瓣高分"] }}>
+        {(ctx) => <RecommendPage ctx={ctx} />}
+      </Harness>,
+    );
+    await flush();
+    s2.getByText("Hot");
+    s2.getByText("Latest");
+    s2.getByText("Top-rated on Douban");
+    expect(s2.queryByText("热门")).toBeNull();
   });
 
-  it("繁体界面 chips 繁体渲染，点按 tag 仍简体原值", async () => {
+  it("繁体界面首页无标签 chips，首标签请求 tag 仍简体原值；设置页繁体渲染", async () => {
     await seed([src(1)], {
       "luna-language": "zh-TW",
-      "luna-douban-movie-tags": ["热门", "最新"],
+      "luna-douban-movie-tags": ["最新", "热门"],
     });
     rule = (u) => (u.includes("search_subjects") ? subjects("繁體片") : cmsBase(true)(u));
     const u = await render(<App />);
-    await waitFor(() => u.getByText("熱門"), { timeout: 6000 });
-    requested = [];
-    await fireEvent.press(u.getByLabelText("最新"));
-    await waitFor(() => expect(doubanReqs().length).toBeGreaterThanOrEqual(1), { timeout: 6000 });
+    await waitFor(() => u.getByText("繁體片"), { timeout: 6000 });
+    expect(u.queryByText("熱門")).toBeNull();
+    expect(u.queryByLabelText("熱門")).toBeNull();
     expect(doubanTagOf(doubanReqs()[doubanReqs().length - 1].u)).toBe("最新");
+    await cleanup();
+    const s2 = await render(
+      <Harness initial={{ langSetting: "zh-TW" as any, doubanMovieTags: ["热门", "最新"] }}>
+        {(ctx) => <RecommendPage ctx={ctx} />}
+      </Harness>,
+    );
+    await flush();
+    s2.getByText("熱門");
   });
 
-  it("自定义标签英文界面原样显示+aria 原样，点按 tag 原样", async () => {
+  it("自定义标签英文界面首页不显示，首标签请求 tag 原样；设置页原样显示", async () => {
     await seed([src(1)], {
       "luna-language": "en",
-      "luna-douban-movie-tags": ["热门", "我的私藏片单"],
+      "luna-douban-movie-tags": ["我的私藏片单", "热门"],
     });
     rule = (u) => (u.includes("search_subjects") ? subjects("Custom Film") : cmsBase(true)(u));
     const u = await render(<App />);
-    await waitFor(() => u.getByText("我的私藏片单"), { timeout: 6000 });
-    u.getByLabelText("我的私藏片单");
-    requested = [];
-    await fireEvent.press(u.getByLabelText("我的私藏片单"));
-    await waitFor(() => expect(doubanReqs().length).toBeGreaterThanOrEqual(1), { timeout: 6000 });
+    await waitFor(() => u.getByText("Custom Film"), { timeout: 6000 });
+    expect(u.queryByText("我的私藏片单")).toBeNull();
+    expect(u.queryByLabelText("我的私藏片单")).toBeNull();
     expect(doubanTagOf(doubanReqs()[doubanReqs().length - 1].u)).toBe("我的私藏片单");
+    await cleanup();
+    const s2 = await render(
+      <Harness initial={{ langSetting: "en" as any, doubanMovieTags: ["热门", "我的私藏片单"] }}>
+        {(ctx) => <RecommendPage ctx={ctx} />}
+      </Harness>,
+    );
+    await flush();
+    s2.getByText("我的私藏片单");
   });
 
   it("设置页删除 aria 同步翻译：英文 Delete tag Hot（自定义原样）", async () => {
@@ -252,18 +272,17 @@ describe("§2 豆瓣 chips i18n（渲染翻译、逻辑值中文）", () => {
     expect(labels.some((l: string) => l.includes("热门"))).toBe(false);
   });
 
-  it("选中态按中文原值判定（守护）：英文 Hot chip 为选中态", async () => {
-    await seed([src(1)], {
-      "luna-language": "en",
-      "luna-douban-movie-tags": ["热门", "最新"],
-    });
-    rule = (u) => (u.includes("search_subjects") ? subjects("Selected Film") : cmsBase(true)(u));
-    const u = await render(<App />);
-    await waitFor(() => u.getByText("Hot"), { timeout: 6000 });
-    const hot = u.getByLabelText("Hot");
-    const latest = u.getByLabelText("Latest");
-    // 选中 chip 与未选中 chip 样式不同（背景色差）
-    expect(flat(hot.props.style).backgroundColor).not.toBe(flat(latest.props.style).backgroundColor);
+  it("类型选中态按逻辑值判定（守护）：设置页电影 radio 选中、电视剧未选中", async () => {
+    const u = await render(
+      <Harness initial={{ langSetting: "en" as any, doubanMovieTags: ["热门", "最新"] }}>
+        {(ctx) => <RecommendPage ctx={ctx} />}
+      </Harness>,
+    );
+    await flush();
+    const movie = u.getByRole("radio", { name: /Movies|电影/ });
+    const tv = u.getByRole("radio", { name: /TV|电视剧/ });
+    expect(movie.props.accessibilityState?.selected ?? movie.props.accessibilityState?.checked).toBe(true);
+    expect(tv.props.accessibilityState?.selected ?? tv.props.accessibilityState?.checked).toBe(false);
   });
 });
 
@@ -746,7 +765,7 @@ describe("A4 豆瓣/直播高度预留（区高不塌）", () => {
   const minHeights = (u: any) =>
     walkAll(u).map((n) => flat(n.props?.style).minHeight).filter((v) => typeof v === "number" && v > 200);
 
-  it("豆瓣 loading/ok 不足 6 条/fail 三态共用同一 minHeight 预留（横滚行高146）", async () => {
+  it("豆瓣 loading/ok 不足 6 条共用同一 minHeight 预留254（标题46+卡行208，B3-25/30）", async () => {
     await seed([src(1)]);
     let mode: "gate" | "ok3" | "fail" = "gate";
     rule = (u) => {
@@ -758,21 +777,18 @@ describe("A4 豆瓣/直播高度预留（区高不塌）", () => {
       return cmsBase(true)(u);
     };
     const u = await render(<App />);
-    // 第二批豆瓣骨架无 testID 纯 View 80x114 共 12 张（观察项），以尺寸识别；
-    // 区预留 minHeight=标题46+chips54+横滚行高146=246
-    const doubanSkeletons = () => walkAll(u).filter((n) => {
-      const st = flat(n.props?.style);
-      return st.width === 80 && st.height === 114 && st.borderRadius === 14 && !(n.children || []).length;
-    });
+    // B3-24/25 豆瓣骨架 12 张 testID 识别；区预留 minHeight=标题46+卡行208=254
+    // （最新区同为 254，故断言 254 出现 >=2 次区分两区都在场）
+    const doubanSkeletons = () => u.queryAllByTestId(/^home-skeleton-douban-\d+$/, { includeHiddenElements: true });
     await waitFor(() => expect(doubanSkeletons()).toHaveLength(12), { timeout: 6000 });
-    const loadingHeights = minHeights(u);
-    expect(loadingHeights).toContain(246);
-    const reserved = 246;
+    const count254 = () => minHeights(u).filter((v) => v === 254).length;
+    expect(count254()).toBeGreaterThanOrEqual(2);
+    const reserved = 254;
     mode = "ok3";
     await act(async () => { gates.forEach((g) => resolveGate(g, res({ subjects: [1, 2, 3].map((i) => ({ id: `d${i}`, title: `豆瓣片${i}`, cover: "", year: 2024 })) }))); });
     await waitFor(() => u.getByText("豆瓣片1"), { timeout: 6000 });
-    expect(minHeights(u)).toContain(reserved);
-    u.getByTestId("douban-row");
+    expect(minHeights(u).filter((v) => v === reserved).length).toBeGreaterThanOrEqual(2);
+    expect(flat(u.getByTestId("douban-row").props.style).height).toBe(208);
   });
 
   it("直播 pending 预留区（标题+高度），有频道填充区高差 0 的预留证据", async () => {
