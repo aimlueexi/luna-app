@@ -571,10 +571,14 @@ describe("⑥阶段8整改异常：代次守卫/全停用/sanitize/相对海报/
     expect(sanitizeWatchlistIds([" a ", "", "a", { id: "b" }])).toEqual(["a", "b"]);
   });
 
-  it("F4 相对海报路径补全，裸词丢弃（L1）", () => {
+  it("F4 相对海报路径补全、http 保原 scheme 不升级，裸词丢弃（L1/第四批）", () => {
     expect(validPosterUrl("/upload/vod/x.jpg", "https://cms.example.com/api.php/provide/vod/")).toBe("https://cms.example.com/upload/vod/x.jpg");
     expect(validPosterUrl("//cdn.example.com/x.jpg")).toBe("https://cdn.example.com/x.jpg");
-    expect(validPosterUrl("http://cdn.example.com/x.jpg")).toBe("https://cdn.example.com/x.jpg");
+    // 第四批：http 保原 scheme（仅 http 图床升级 https 后代理腿取不到）；
+    // 协议相对仍补 https，https 原样保留
+    expect(validPosterUrl("http://cdn.example.com/x.jpg")).toBe("http://cdn.example.com/x.jpg");
+    expect(validPosterUrl("https://cdn.example.com/x.jpg")).toBe("https://cdn.example.com/x.jpg");
+    expect(validPosterUrl("/upload/vod/x.jpg", "http://cms.example.com/api.php/provide/vod/")).toBe("http://cms.example.com/upload/vod/x.jpg");
     expect(validPosterUrl("not-a-url", "https://cms.example.com/api")).toBe("");
     const item = mapCmsVod(vod(2, "乙", { vod_pic: "/upload/y.jpg" }), "源0", "https://cms-0.example.com/api");
     expect(item.poster).toBe("https://cms-0.example.com/upload/y.jpg");

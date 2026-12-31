@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
-import { continueWatchingItems, displayTimeLeft, restoreAt, sortWatchlistForDisplay, watchlistSubtitle, type VideoItem } from "./data";
+import { continueWatchingItems, displayTimeLeft, removeFromContinue, restoreAt, restoreToContinue, sortWatchlistForDisplay, watchlistSubtitle, type VideoItem } from "./data";
 import { PosterImage } from "./PosterCard";
 import type { AppCtx } from "./ctx";
 import type { ThemeTokens } from "./theme";
@@ -307,9 +307,10 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
                 showPlay: true,
                 resumeEp: item.currentEpisode || 1,
                 onDelete: () => {
-                  const idx = watchHistory.findIndex((x) => x.id === item.id);
-                  setWatchHistory((prev) => prev.filter((x) => x.id !== item.id));
-                  showToast(t("historyDeleted"), "info", { label: t("undoAction"), onPress: () => { logFeedback(`操作 追剧 撤销删除记录 undo: ${item.title}`); setWatchHistory((prev) => restoreAt(prev, item, idx, (x) => x.id)); } });
+                  // 第四批：删继续只移出继续区、历史保留（两区拆开）；
+                  // 撤销清标记回继续区，不真删历史条目
+                  setWatchHistory((prev) => removeFromContinue(prev, item.id, Date.now()));
+                  showToast(t("continueRemoved"), "info", { label: t("undoAction"), onPress: () => { logFeedback(`操作 追剧 撤销移出继续观看 undo: ${item.title}`); setWatchHistory((prev) => restoreToContinue(prev, item.id)); } });
                 },
               }),
             )

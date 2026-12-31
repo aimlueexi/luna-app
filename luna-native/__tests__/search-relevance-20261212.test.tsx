@@ -27,7 +27,7 @@ jest.mock("@react-native-async-storage/async-storage", () =>
 );
 
 const vod = (id: number, name: string, extra: any = {}) => ({
-  vod_id: id, vod_name: name, vod_pic: "", type_name: "电视剧", vod_year: 2026,
+  vod_id: id, vod_name: name, vod_pic: "https://img.example.com/p.jpg", type_name: "电视剧", vod_year: 2026, // 第四批带海报隔离 ac=list 回落，相关性意图不变
   vod_hits: 10, vod_play_url: "第1集$https://a.com/1.m3u8", ...extra,
 });
 

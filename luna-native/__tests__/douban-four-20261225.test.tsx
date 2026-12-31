@@ -60,8 +60,11 @@ const vod = (name: string, extra: any = {}) => ({
   type_name: "电视剧", vod_year: 2024, vod_hits: 10,
   vod_play_url: "第1集$https://a.com/1.m3u8", ...extra,
 });
-/** 相关但标题不匹配条目（演员命中保相关性、不触发回落、tier=-1） */
-const related = (wd: string) => vod(`无关条目${++vodSeq}`, { vod_actor: wd });
+/** 相关但标题不匹配条目（演员命中保相关性、不触发回落、tier=-1）；
+ * 第四批 ac=list 全无图回落补图后须带海报才真不触发回落（无图
+ * 回落计数见 T8b），否则任务计数/启动门用例被回落腿污染 */
+const related = (wd: string) =>
+  vod(`无关条目${++vodSeq}`, { vod_actor: wd, vod_pic: "https://img.example.com/related.jpg" });
 const api = (n: number) => `https://s${n}.example.com/api`;
 const src = (n: number, extra: any = {}) => ({ id: `s${n}`, name: `源${n}`, api: api(n), enabled: true, ...extra });
 const fastHealth = (ns: number[]) =>
@@ -609,6 +612,29 @@ describe("② 点卡双查（原名+剥后名/tier 原标题判定）", () => {
     expect(wdList()).toContain("1:家族计划");
   });
 
+  it("T8b 第四批 ac=list 全无图回落补图：原名任务多发1次videolist、剥后不发", async () => {
+    await seed([src(1)]);
+    rule = (u) => {
+      if (u.includes("search_subjects")) return subjects("家族计划 第二季");
+      if (u.includes("ac=videolist") && u.includes("wd=")) {
+        return res({ list: [vod("无图相关片", { vod_id: 4242, vod_actor: wdOf(u), vod_pic: "https://img.example.com/fill.jpg" })] });
+      }
+      if (u.includes("wd=")) {
+        // ac=list 相关条目全无图（pic/thumb 皆空）
+        return res({ list: [vod("无图相关片", { vod_id: 4242, vod_actor: wdOf(u), vod_pic: "" })] });
+      }
+      return cmsBase(false)(u);
+    };
+    const u = await renderHome("家族计划 第二季");
+    await fireEvent.press(u.getByLabelText("家族计划 第二季"));
+    await waitFor(() => u.getByDisplayValue("家族计划 第二季"), { timeout: 6000 });
+    // 剥后 ac=list 1 次（allowFallback=false 不补图）+ 原名
+    // ac=list 1 次 + 原名 videolist 回落 1 次 = 3 次 wd 请求
+    expect(wdEntries()).toHaveLength(3);
+    const videolistWd = wdEntries().filter((e) => e.u.includes("ac=videolist")).map((e) => wdOf(e.u));
+    expect(videolistWd).toEqual(["家族计划 第二季"]);
+  });
+
   it("T9 任务队列剥后优先：并发6首批5=源1-4剥后+原名ordered[0]（退步6 N+1）", async () => {
     await seed([src(1), src(2), src(3), src(4)], { "luna-source-health": fastHealth([1, 2, 3, 4]) });
     rule = (u) => {
@@ -1026,7 +1052,7 @@ describe("§14 U 首波/排队不支持与清标（不支持不跳过同源剩�
     const g = gateFor(1, STRIP);
     expect(g).toBeTruthy();
     await act(async () => {
-      resolveGate(g!, res({ list: [vod("剥后成功条目", { vod_actor: STRIP })] }));
+      resolveGate(g!, res({ list: [vod("剥后成功条目", { vod_actor: STRIP, vod_pic: "https://img.example.com/ok.jpg" })] }));
     });
     await act(async () => {});
     expect(u.queryByDisplayValue(ORIG)).toBeTruthy();
@@ -1056,7 +1082,7 @@ describe("§14 U 首波/排队不支持与清标（不支持不跳过同源剩�
     const g = gateFor(1, ORIG);
     expect(g).toBeTruthy();
     await act(async () => {
-      resolveGate(g!, res({ list: [vod("原名成功条目", { vod_actor: ORIG })] }));
+      resolveGate(g!, res({ list: [vod("原名成功条目", { vod_actor: ORIG, vod_pic: "https://img.example.com/ok.jpg" })] }));
     });
     await act(async () => {});
     expect(u.queryByDisplayValue(ORIG)).toBeTruthy();

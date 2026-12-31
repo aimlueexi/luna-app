@@ -105,7 +105,7 @@ describe("mapCmsVod", () => {
       "https://a.com/api",
     );
     expect(item.id).toBe("cms-123");
-    expect(item.poster).toBe("https://a.com/p.jpg");
+    expect(item.poster).toBe("http://a.com/p.jpg"); // 第四批 validPosterUrl 保 http 不升级
     expect(item.rating).toBe("8.5");
     expect(item.genre).toEqual(["科幻", "动作"]);
     expect(item.cast).toEqual(["张三", "李四"]);

@@ -935,8 +935,9 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
 // 回落 ac=videolist 的条件（审查 H2，第四轮收窄）：list 空、list 无
 // 标题相关条目（假阴性/源忽略 wd 返回无关列表）、相关条目全缺字段
 // （每条 vod_pic 与 vod_year 皆空）或首条字段缺失（undefined/null）。
-// 合法空值（vod_pic:"" 无海报、vod_year:0 年份未知，单字段为空）
-// 不触发整源回落，非首条个别缺字段也不回落。两段共享 timeoutMs
+// 第四批：相关条目全无图（vod_pic/vod_pic_thumb 皆空）亦回落补图，
+// 不终局占位；vod_year:0 年份未知单字段为空不触发，非首条个别缺
+// 字段也不回落。两段共享 timeoutMs
 // 预算，list 段固定地板 4000ms（CR-20261231，不再 60% 切分）；回落结果按 vod_id/片名合并
 // 补字段，不丢 list 已有条目。
 export type SearchCmsOptions = {
@@ -993,7 +994,7 @@ export async function searchCmsByTitle(api: string, title: string, timeoutMs: nu
   // L-A：每腿取槽后回调本腿排队等待，调用方记健康耗时时扣除
   const d = await fetchJsonViaProxy(`${base}?ac=list&wd=${wd}`, "", "", listMs, signal, priority, (ms) => { queueWaitMs = ms; onSlotAcquired?.(ms); }, fetchOptsFor("list"));
   const list = sanitizeCmsList(d?.list);
-  const norm = (x: any) => String(x || "").toLowerCase().replace(/[\s·・:：\-—_()（）【】\[\]]/g, "");
+  const norm = (x: unknown) => String(x || "").toLowerCase().replace(/[\s·・:：\-—_()（）【】\[\]]/g, "");
   const q = norm(title);
   const relevant = list.filter((v: any) => {
     const name = norm(v?.vod_name);
@@ -1004,14 +1005,23 @@ export async function searchCmsByTitle(api: string, title: string, timeoutMs: nu
   const emptyField = (x: any) => x === undefined || x === null || x === "" || x === 0;
   const lacksAllFields = (v: any) => emptyField(v?.vod_pic) && emptyField(v?.vod_year);
   const firstFieldAbsent = relevant.length > 0 && (relevant[0]?.vod_pic == null || relevant[0]?.vod_year == null);
-  const missingFields = relevant.length > 0 && (relevant.every(lacksAllFields) || firstFieldAbsent);
+  // 第四批调查：ac=list 相关条目全无图（vod_pic 与 vod_pic_thumb 皆空）
+  // 不终局——回落 videolist 补图，不让占位海报成最终态；任一条有图不回落
+  const lacksPoster = (v: any) => emptyField(v?.vod_pic) && emptyField(v?.vod_pic_thumb);
+  const noPosterAtAll = relevant.length > 0 && relevant.every(lacksPoster);
+  // 复审残留：allowFallback=false 时字段缺失的全部形态（全缺
+  // pic+year、首条字段缺失、年份未知/0/空、全无图）一律禁
+  // videolist 回落，不为补字段双倍请求；allowFallback=true
+  // 时口径不变（任一缺字段形态都回落补齐）
+  const missingFields = allowFallback && relevant.length > 0
+    && (relevant.every(lacksAllFields) || firstFieldAbsent || noPosterAtAll);
   // 相关 0 防双倍大响应（复审 M3）：源忽略 wd 时 list 已是整页无关
   // 条目（total 巨大/满页），再发 videolist 只会再拉一份 91KB 级
   // 无关列表；仅小列表相关 0（疑似假阴性）才回落。
   const total = Number(d?.total) || 0;
   const wdIgnored = relevant.length === 0 && list.length > 0 && (total > 50 || list.length >= 20);
-  // 空结果回落受 allowFallback 控制（搜索仅首源，防真无结果全池双倍
-  // 请求）；假阴性/缺字段回落不受限，任一源都补。msg 已明确不支持
+  // 空结果/缺字段回落受 allowFallback 控制（搜索仅首源，防真无结果
+  // 全池双倍请求）；假阴性（相关 0 小列表）回落不受限。msg 已明确不支持
   // 搜索（整改轮1 M3）不回落 videolist 再问一遍同一结论，只发 1 请求
   const unsupportedSearch = String(d?.msg || "").includes("不支持搜索");
   // 形状错误（整改 M5）：list 非数组不是成功空。回落 videolist
@@ -1066,7 +1076,7 @@ export async function searchCmsByTitle(api: string, title: string, timeoutMs: nu
     const full: any = (idKey(v) ? byId.get(idKey(v)) : undefined) || (norm(v?.vod_name) ? byName.get(norm(v?.vod_name)) : undefined);
     if (!full) return v;
     const out: any = { ...full, ...v };
-    for (const k of ["vod_pic", "vod_year", "vod_remarks", "type_name", "vod_actor", "vod_director", "vod_content", "vod_play_url"]) {
+    for (const k of ["vod_pic", "vod_pic_thumb", "vod_year", "vod_remarks", "type_name", "vod_actor", "vod_director", "vod_content", "vod_play_url"]) {
       if (out[k] === undefined || out[k] === "" || out[k] === 0) out[k] = full[k];
     }
     return out;
@@ -1207,7 +1217,9 @@ export function srtToVtt(raw: string): string {
   }
   return cues.length ? "WEBVTT\n\n" + cues.join("\n\n") + "\n" : "";
 }
-// 海报/台标地址归一与校验：// 补 https、http 升级 https；相对路径（/ 开头、含 / 的路径、
+// 海报/台标地址归一与校验：// 补 https、http 保原 scheme 不升级（第四批调查：
+// 升级 https 会让仅 http 的图床在代理腿也取不到；直连腿由 PosterImage 升级
+// https 避 cleartext，代理腿传原始 http）；相对路径（/ 开头、含 / 的路径、
 // 或带图片扩展名的裸文件名）按 base 的 origin 补全；其余（裸词、非 http(s) scheme、
 // 带空白/尖括号的垃圾串、无 base 的相对路径）一律丢弃回 ""，避免把垃圾当图片地址渲染。
 export function validPosterUrl(raw: any, base?: string): string {
@@ -1216,10 +1228,10 @@ export function validPosterUrl(raw: any, base?: string): string {
   if (!u || /[\s<>"'`]/.test(u)) return "";
   const hostOk = (host: string) => host.includes(".") && !host.startsWith(".") && !host.endsWith(".");
   if (/^\/\//.test(u) || /^https?:\/\//i.test(u)) {
-    const abs = u.replace(/^\/\//, "https://").replace(/^http:\/\//i, "https://");
+    const abs = u.replace(/^\/\//, "https://");
     try {
       const parsed = new URL(abs);
-      return parsed.protocol === "https:" && hostOk(parsed.hostname) ? abs : "";
+      return (parsed.protocol === "https:" || parsed.protocol === "http:") && hostOk(parsed.hostname) ? abs : "";
     } catch {
       return "";
     }
@@ -1229,10 +1241,10 @@ export function validPosterUrl(raw: any, base?: string): string {
   const looksLikePath = u.startsWith("/") || u.includes("/") || /\.(?:jpe?g|png|webp|gif|avif|svg)(?:[?#].*)?$/i.test(u);
   if (!looksLikePath || !base) return "";
   try {
-    const baseUrl = new URL(String(base).trim().replace(/^\/\//, "https://").replace(/^http:\/\//i, "https://"));
+    const baseUrl = new URL(String(base).trim().replace(/^\/\//, "https://"));
     const resolved = new URL(u, baseUrl.origin + "/");
-    resolved.protocol = "https:";
-    return hostOk(resolved.hostname) ? resolved.toString() : "";
+    // 相对路径保 base 原 scheme（http 源站的相对海报仍 http，代理腿可取）
+    return (resolved.protocol === "https:" || resolved.protocol === "http:") && hostOk(resolved.hostname) ? resolved.toString() : "";
   } catch {
     return "";
   }
@@ -1279,7 +1291,8 @@ export function sanitizeCmsList(raw: any): any[] {
 }
 export function mapCmsVod(v0: any, sourceName: string, sourceApi: string, sourceDetailUrl = ""): any {
   const v = v0 && typeof v0 === "object" ? v0 : {};
-  const pic = validPosterUrl(v.vod_pic, sourceApi || sourceDetailUrl);
+  const pic = validPosterUrl(v.vod_pic, sourceApi || sourceDetailUrl)
+    || validPosterUrl(v.vod_pic_thumb, sourceApi || sourceDetailUrl);
   const desc = typeof v.vod_blurb === "string" ? cleanHtmlText(v.vod_blurb) : "";
   // videolist 响应带 vod_play_url 时直接解析集数/地址（与详情 enrich 一致），详情打开即显示真实集数
   const eps = parseCmsPlayUrl(typeof v.vod_play_url === "string" ? v.vod_play_url : "");
@@ -1323,7 +1336,7 @@ export function enrichCmsVod(item: any, detail: any, lang: string = "zh-CN"): an
   ], lang);
   return {
     ...item,
-    poster: validPosterUrl(detail.vod_pic, item.cmsSourceApi || item.cmsDetailUrl) || validPosterUrl(item.poster, item.cmsSourceApi || item.cmsDetailUrl) || "",
+    poster: validPosterUrl(detail.vod_pic, item.cmsSourceApi || item.cmsDetailUrl) || validPosterUrl(detail.vod_pic_thumb, item.cmsSourceApi || item.cmsDetailUrl) || validPosterUrl(item.poster, item.cmsSourceApi || item.cmsDetailUrl) || "",
     description: desc || item.description,
     cast: typeof detail.vod_actor === "string" && detail.vod_actor ? detail.vod_actor.split(/[,，、\/|]/).map((x: string) => x.trim()).filter(Boolean).slice(0, 8) : item.cast,
     director: detail.vod_director || item.director,
@@ -2198,6 +2211,32 @@ export function identityGroupKeys(items: LooseItem[]): string[] {
     return years && years.size === 1 ? `${k}|${[...years][0]}` : `${k}|?`;
   });
 }
+// 审查 L2：补图身份须片名归一相同且双方年份已知并相等；任一
+// 年份未知不补（sameIdentity 的未知通配会把异年版海报串过来，
+// 占位优于串图）。mergeLatestIncremental 补图同此口径。
+function samePosterIdentity(a: LooseItem | null | undefined, b: LooseItem | null | undefined): boolean {
+  const ka = identityTitleKey(a?.title);
+  if (!ka || ka !== identityTitleKey(b?.title)) return false;
+  const ya = identityYearOf(a);
+  const yb = identityYearOf(b);
+  return !!ya && ya === yb;
+}
+
+// 海报有效口径（去重/补图共用）：http(s)/协议相对地址与相对路径
+// （/ 开头、含 / 的路径、带图片扩展名的裸文件名，如 a.jpg）都算
+// 有效海报保留——相对路径后续按源站 base 补全（validPosterUrl
+// 同款 looksLikePath），不得按脏值误杀；空、裸词（not-a-url）、
+// 非 http(s) scheme、带空白/尖括号的垃圾串仍为脏值可被 donor 替换。
+function hasUsablePoster(poster: unknown): poster is string {
+  if (typeof poster !== "string") return false;
+  const u = poster.trim();
+  if (!u || /[\s<>"'`]/.test(u)) return false;
+  if (/^https?:\/\//i.test(u) || /^\/\//.test(u)) return true;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(u)) return false;
+  return u.startsWith("/") || u.includes("/")
+    || /\.(?:jpe?g|png|webp|gif|avif|svg)(?:[?#].*)?$/i.test(u);
+}
+
 function dedupeByIdentity(items: LooseItem[], preferPoster = false): VideoItem[] {
   const list = (Array.isArray(items) ? items : []).filter((x) => x && typeof x === "object");
   const keys = identityGroupKeys(list);
@@ -2208,7 +2247,16 @@ function dedupeByIdentity(items: LooseItem[], preferPoster = false): VideoItem[]
     if (!k) { out.push(item as VideoItem); return; }
     const at = atByKey.get(k);
     if (at === undefined) { atByKey.set(k, out.length); out.push(item as VideoItem); return; }
-    if (preferPoster && !out[at].poster && item.poster) out[at] = item as VideoItem;
+    // 审查 M2：preferPoster 只补 poster，保首条 id/源/年份等原字段，
+    // 不整条替换（整条替换会把条目身份悄悄换成后到源的条目）
+    // Low：已有海报为空或脏值时，后到同身份条目的有效海报
+    // （含相对路径）替换之；已有有效海报不覆盖，脏 donor 不入
+    if (preferPoster
+      && !hasUsablePoster(out[at].poster)
+      && hasUsablePoster(item.poster)
+      && samePosterIdentity(out[at], item)) {
+      out[at] = { ...out[at], poster: item.poster };
+    }
   });
   return out;
 }
@@ -2324,11 +2372,34 @@ export function dedupeHomeSections(sections: {
 
 // 最新上映增量合并：已显条目保留原位，新条目按 winner 顺序补尾，
 // 去重截 limit；暂定为空时 winner 整组上屏（同此函数自然成立）。
+// 第四批：已显空海报、winner 同片（片名+年份身份）有海报时只补
+// 海报保原位/原条目（preferPoster），不整组替换；已显有图不覆盖、
+// 异年/未知年份不串图（samePosterIdentity 严格年份口径，L2）。
 export function mergeLatestIncremental(shown: LooseItem[], winner: LooseItem[], limit = 12): VideoItem[] {
-  return dedupeByIdentity([
-    ...(Array.isArray(shown) ? shown : []),
-    ...(Array.isArray(winner) ? winner : []),
-  ]).slice(0, Math.max(0, limit));
+  const shownList = Array.isArray(shown) ? shown : [];
+  const winnerList = Array.isArray(winner) ? winner : [];
+  const patched = shownList.map((item) => {
+    if (!item || typeof item !== "object" || hasUsablePoster(item.poster)) return item;
+    const donor = winnerList.find((w) => w && typeof w === "object"
+      && hasUsablePoster(w.poster) && samePosterIdentity(item, w));
+    return donor ? { ...item, poster: donor.poster } : item;
+  });
+  return dedupeByIdentity([...patched, ...winnerList], true).slice(0, Math.max(0, limit));
+}
+
+// 第四批跨池补图：海报为空/脏值的条目从 pool（豆瓣/分类/
+// 历史）同身份条目补海报；已有有效海报（含相对路径）不覆盖；
+// 异年不串；保序保条数，pool 无同片/无图原样保留。
+export function backfillItemPosters(items: LooseItem[] | null | undefined, pool: LooseItem[] | null | undefined): VideoItem[] {
+  const list = Array.isArray(items) ? items : [];
+  const donors = (Array.isArray(pool) ? pool : []).filter((x) => x && typeof x === "object"
+    && hasUsablePoster(x.poster));
+  return list.map((item) => {
+    if (!item || typeof item !== "object") return item as VideoItem;
+    if (hasUsablePoster(item.poster)) return item as VideoItem;
+    const donor = donors.find((d) => samePosterIdentity(item, d));
+    return (donor ? { ...item, poster: donor.poster } : item) as VideoItem;
+  });
 }
 
 // 继续观看展示过滤：只显 progress>0||lastPositionSeconds>0 且未看完，
@@ -2343,6 +2414,13 @@ export function continueWatchingItems(history: LooseItem[] | null | undefined, n
       ? item.lastPositionSeconds : 0;
     if (progress >= 100) return false;
     if (!(progress > 0 || pos > 0)) return false;
+    // 第四批：移出继续区标记——removedAt>0 且移出后未再观看
+    // （watchedAt<=removedAt）不进继续区；重新观看 watchedAt
+    // 更新后自动回继续区；历史条目本身不删
+    const removedAt = typeof item.continueRemovedAt === "number" && Number.isFinite(item.continueRemovedAt)
+      ? item.continueRemovedAt : 0;
+    const watchedRaw = typeof item.watchedAt === "number" && Number.isFinite(item.watchedAt) ? item.watchedAt : 0;
+    if (removedAt > 0 && watchedRaw <= removedAt) return false;
     const watchedAt = typeof item.watchedAt === "number" && Number.isFinite(item.watchedAt) && item.watchedAt > 0
       ? item.watchedAt : 0;
     // 未来时间戳：7 天内按时钟偏差保留，远未来视为脏数据不进继续区
@@ -2350,6 +2428,154 @@ export function continueWatchingItems(history: LooseItem[] | null | undefined, n
     if (watchedAt > 0 && now - watchedAt > CONTINUE_WATCHING_MAX_AGE_MS) return false;
     return true;
   });
+}
+
+// 第四批继续看与历史拆开：删继续只打 continueRemovedAt 标记移出
+// 继续区，条目/进度/集数全保留在历史；未知 id 原样返回不误删。
+export function removeFromContinue(history: LooseItem[] | null | undefined, id: string, now: number = Date.now()): VideoItem[] {
+  const list = Array.isArray(history) ? history : [];
+  return list.map((item) => (item && typeof item === "object" && item.id === id
+    ? { ...item, continueRemovedAt: now }
+    : item)) as VideoItem[];
+}
+// 撤销移出：清 continueRemovedAt，条目重新进继续区；未知 id 原样。
+export function restoreToContinue(history: LooseItem[] | null | undefined, id: string): VideoItem[] {
+  const list = Array.isArray(history) ? history : [];
+  return list.map((item) => {
+    if (!item || typeof item !== "object" || item.id !== id) return item;
+    const next: LooseItem = { ...item };
+    delete next.continueRemovedAt;
+    return next;
+  }) as VideoItem[];
+}
+
+// 第四批保存成功提示带路径：SAF content:// uri 解码出
+// Download/<fileName>（不显 %3A/%2F 编码串）；file:// 显真实
+// 路径；uri 空/脏值回落 base+fileName；恒含 base 与 fileName。
+export function feedbackSavedToastText(base: string, savedUri: unknown, fileName: string): string {
+  const head = String(base ?? "").trim();
+  const name = String(fileName ?? "").trim();
+  const uri = typeof savedUri === "string" ? savedUri.trim() : "";
+  let where = "";
+  if (/^file:\/\//i.test(uri)) {
+    try { where = decodeURIComponent(uri.replace(/^file:\/\//i, "")); } catch { where = uri.replace(/^file:\/\//i, ""); }
+  } else if (/^content:\/\/com\.android\.externalstorage\.documents\//i.test(uri)) {
+    // 审查 L3：仅 externalstorage 文档能解出可读相对路径；其他
+    // provider（downloads/media 等）document id 不是路径，回落
+    // base+fileName，不把 id 拼成假路径误导用户找文件
+    let decoded = uri;
+    try { decoded = decodeURIComponent(uri); } catch { /* 脏编码回落原文再提取 */ }
+    // document/primary:Download/<file> 或 tree-only
+    // tree/primary:Download（无 document 段，Low：须先剥到
+    // tree/ 后再找冒号，否则首个冒号在 content:// 里，
+    // rel 含 :// 被整段丢弃只剩文件名）
+    const docAt = decoded.lastIndexOf("document/");
+    const treeAt = decoded.lastIndexOf("tree/");
+    const tail = docAt >= 0 ? decoded.slice(docAt + "document/".length)
+      : treeAt >= 0 ? decoded.slice(treeAt + "tree/".length) : "";
+    const colonAt = tail.indexOf(":");
+    const rel = (colonAt >= 0 ? tail.slice(colonAt + 1) : tail).replace(/^\/+/, "");
+    if (rel && !rel.includes("://")) where = rel;
+  }
+  // 审查 L3 改名：同名已存在时 SAF 自动改名（如 "x (1).zip"），
+  // uri 尾段已是实际文件名（与 fileName 同扩展名）时原样显示，
+  // 不再拼 /fileName 成假路径；尾段是目录才拼 fileName
+  const extAt = name.lastIndexOf(".");
+  const ext = extAt > 0 ? name.slice(extAt).toLowerCase() : "";
+  const tailSeg = where.split("/").pop() || "";
+  const tailIsFile = !!ext && tailSeg.toLowerCase().endsWith(ext);
+  if (where && name && !where.endsWith(name) && !tailIsFile) where = `${where.replace(/\/+$/, "")}/${name}`;
+  if (!where) where = name;
+  return [head, where].filter(Boolean).join(" ");
+}
+
+// 第四批首页为你推荐：继续区非空返回 []（不并存）；继续空取分类
+// 热门清洗去重（垃圾过滤）、剔除与最新/豆瓣同身份条目、封顶
+// limit 保序；分类热门为空返回 []（整区不渲染，不拿最新冒充）。
+export function homeRecommendItems(opts: {
+  continueItems?: LooseItem[]; categoryHotItems?: LooseItem[];
+  latestItems?: LooseItem[]; doubanItems?: LooseItem[]; limit?: number;
+} | null | undefined): VideoItem[] {
+  const o = opts && typeof opts === "object" ? opts : {};
+  if (Array.isArray(o.continueItems) && o.continueItems.length > 0) return [];
+  const hot = cleanDisplayItems(Array.isArray(o.categoryHotItems) ? o.categoryHotItems : []);
+  if (hot.length === 0) return [];
+  const blockers = [
+    ...(Array.isArray(o.latestItems) ? o.latestItems : []),
+    ...(Array.isArray(o.doubanItems) ? o.doubanItems : []),
+  ].filter((x) => x && typeof x === "object");
+  const limit = typeof o.limit === "number" && Number.isFinite(o.limit) ? Math.max(0, Math.floor(o.limit)) : 12;
+  return hot.filter((item) => !blockers.some((b) => sameIdentity(item, b))).slice(0, limit);
+}
+
+export const PROBE_ROW_FRESH_MS = 10 * 60 * 1000;
+// 审查 M3：测速新鲜度统一口径（同 probe.isProbeFresh /
+// orderProbeRows）：无 probedAt 存量结果照常新鲜；非有限/未来/
+// 超 10 分钟不新鲜。陈旧结论不禁用点选、不宣称全不可用。
+export function isProbeResultFresh(
+  pr: { probedAt?: number } | null | undefined,
+  now: number = Date.now(),
+): boolean {
+  if (!pr) return false;
+  if (pr.probedAt === undefined) return true;
+  if (typeof pr.probedAt !== "number" || !Number.isFinite(pr.probedAt)) return false;
+  const age = now - pr.probedAt;
+  return age >= 0 && age <= PROBE_ROW_FRESH_MS;
+}
+
+// 审查 L4：当前源判定唯一口径（抽屉渲染与各 onPick 双层守卫
+// 共用）：有 cmsSourceApi 只认 api 归一相等（同名不同 api 不
+// 误判、空 api 不互等）；无 api 才回落 sourceId；源名永不判当前。
+export function isCurrentSource(
+  src: { id?: string; api?: string } | null | undefined,
+  cur: { cmsSourceApi?: string; sourceId?: string; [k: string]: unknown } | null | undefined,
+): boolean {
+  if (!src || !cur) return false;
+  const curApiKey = normalizeUrlKey(cur.cmsSourceApi || "");
+  if (curApiKey) {
+    const srcKey = normalizeUrlKey(src.api || "");
+    return !!srcKey && srcKey === curApiKey;
+  }
+  return !!cur.sourceId && !!src.id && src.id === cur.sourceId;
+}
+
+// 第四批选源可点性：无此资源(notfound)/当前源不可点选（不进播放
+// 尝试）；ok/probing/fail/未知可点选（手动尝试口径不变）。
+// 审查 M3：notfound 已陈旧（probedAt 超 10 分钟/未来/非有限）
+// 不再禁用——源站可能已上架，允许手动重试，不拿旧结论锁死。
+export function sourcePickable(
+  pr: { status?: string; probedAt?: number } | null | undefined,
+  isCurrent: boolean,
+  now: number = Date.now(),
+): boolean {
+  if (isCurrent) return false;
+  if (String(pr?.status || "") !== "notfound") return true;
+  return !isProbeResultFresh(pr, now);
+}
+
+// 第四批测速摘要：全落定且 ok=0 且 total>0 -> all-unavailable
+// （全红有结论）；仍有 probing/未落定 -> probing（不提前宣称全
+// 不可用）；任一 ok -> has-ok；total=0 -> idle。
+// 审查 M3：陈旧落定结果（超 10 分钟/未来/非有限 probedAt）按
+// 未落定计（probing），不宣称全不可用、也不凭陈旧 ok 宣称可用。
+export function probeSummary(
+  probes: Record<string, { status?: string; probedAt?: number } | null | undefined> | null | undefined,
+  total: number,
+  now: number = Date.now(),
+): { state: "idle" | "probing" | "all-unavailable" | "has-ok"; ok: number; probing: number; unavailable: number; total: number } {
+  const tot = typeof total === "number" && Number.isFinite(total) && total > 0 ? Math.floor(total) : 0;
+  const values = probes && typeof probes === "object" ? Object.values(probes) : [];
+  let ok = 0; let probing = 0; let unavailable = 0; let settled = 0;
+  for (const pr of values) {
+    const st = String(pr?.status || "");
+    if (!st || st === "probing" || !isProbeResultFresh(pr, now)) probing += 1;
+    else if (st === "ok") { ok += 1; settled += 1; }
+    else { unavailable += 1; settled += 1; }
+  }
+  if (tot === 0) return { state: "idle", ok, probing, unavailable, total: 0 };
+  if (ok > 0) return { state: "has-ok", ok, probing, unavailable, total: tot };
+  if (probing > 0 || settled < tot) return { state: "probing", ok, probing, unavailable, total: tot };
+  return { state: "all-unavailable", ok, probing, unavailable, total: tot };
 }
 
 // 搜索历史：无结果不记；同词归一（空格/标点/大小写）合并最近在前；封顶 20
@@ -2751,9 +2977,21 @@ export function playButtonLabel(item: LooseItem | null | undefined): { key: stri
   if (eps <= 1 || /电影|影片/.test(cat)) return { key: "playNow", episodeNoun: "正片" };
   return { key: "playEp1", episodeNoun: "第1集" };
 }
-// B3-27 测速行：超时显「超时」不显封顶毫秒；ok 显 ms
+// 审查 L1：测速耗时统一 streamMs 口径（同 probe.probeCostMs：
+// 有限非负 streamMs 优先、缺失/非有限/负以 ms 兜底、双无效
+// Infinity）。颜色（SourcesSheet msColor）、显示（probeRowDisplay）、
+// 排序（orderProbeRows）三处同此口径，不再颜色按 streamMs、
+// 显示/排序按总 ms 互相矛盾。
+export function probeDisplayCostMs(
+  pr: { ms?: number; streamMs?: number } | null | undefined,
+): number {
+  if (typeof pr?.streamMs === "number" && Number.isFinite(pr.streamMs) && pr.streamMs >= 0) return pr.streamMs;
+  if (typeof pr?.ms === "number" && Number.isFinite(pr.ms) && pr.ms >= 0) return pr.ms;
+  return Number.POSITIVE_INFINITY;
+}
+// B3-27 测速行：超时显「超时」不显封顶毫秒；ok 显 streamMs 口径耗时（L1）
 export function probeRowDisplay(
-  pr: { status?: string; ms?: number; probedAt?: number } | null | undefined,
+  pr: { status?: string; ms?: number; streamMs?: number; probedAt?: number } | null | undefined,
   now: number = Date.now(),
 ): { text: string; kind: "ok" | "timeout" | "probing" | "failed" | "notfound" } {
   void now;
@@ -2762,27 +3000,25 @@ export function probeRowDisplay(
   if (status === "timeout" || (status === "fail" && ms !== null && ms >= TIMEOUT_CMS)) {
     return { text: "超时", kind: "timeout" };
   }
-  if (status === "ok") return { text: ms !== null ? `${Math.round(ms)}ms` : "", kind: "ok" };
+  if (status === "ok") {
+    const cost = probeDisplayCostMs(pr);
+    return { text: Number.isFinite(cost) ? `${Math.round(cost)}ms` : "", kind: "ok" };
+  }
   if (status === "probing" || !status) return { text: "测速中", kind: "probing" };
   if (status === "notfound") return { text: "未找到", kind: "notfound" };
   return { text: "连接失败", kind: "failed" };
 }
-// 在播源置顶，其余新鲜 ok 按 ms 升序，probing 次之，陈旧 ok
+// 在播源置顶，其余新鲜 ok 按 streamMs 口径升序（L1），probing 次之，陈旧 ok
 // （整改 M5：probedAt 超 10 分钟/未来/非有限，ms 不显也不参与
 // 排序，沉到 probing 后）、超时/失败/未找到沉底。无 probedAt
 // 存量结果照常新鲜（同 probe.isProbeFresh 口径）
-export const PROBE_ROW_FRESH_MS = 10 * 60 * 1000;
-export function orderProbeRows<T extends { id: string; status?: string; ms?: number; probedAt?: number }>(
+// PROBE_ROW_FRESH_MS 定义见 sourcePickable 上方（M3 前移）
+export function orderProbeRows<T extends { id: string; status?: string; ms?: number; streamMs?: number; probedAt?: number }>(
   rows: T[],
   currentId?: string,
   now: number = Date.now(),
 ): T[] {
-  const fresh = (r: T): boolean => {
-    if (r.probedAt === undefined) return true;
-    if (typeof r.probedAt !== "number" || !Number.isFinite(r.probedAt)) return false;
-    const age = now - r.probedAt;
-    return age >= 0 && age <= PROBE_ROW_FRESH_MS;
-  };
+  const fresh = (r: T): boolean => isProbeResultFresh(r, now);
   const rank = (r: T): number => {
     if (currentId && r.id === currentId) return 0;
     const kind = probeRowDisplay(r, now).kind;
@@ -2795,8 +3031,8 @@ export function orderProbeRows<T extends { id: string; status?: string; ms?: num
       const ra = rank(a.r); const rb = rank(b.r);
       if (ra !== rb) return ra - rb;
       if (ra === 1) {
-        const ma = typeof a.r.ms === "number" && Number.isFinite(a.r.ms) && a.r.ms >= 0 ? a.r.ms : Number.POSITIVE_INFINITY;
-        const mb = typeof b.r.ms === "number" && Number.isFinite(b.r.ms) && b.r.ms >= 0 ? b.r.ms : Number.POSITIVE_INFINITY;
+        const ma = probeDisplayCostMs(a.r);
+        const mb = probeDisplayCostMs(b.r);
         if (ma !== mb) return ma - mb;
       }
       return a.idx - b.idx;

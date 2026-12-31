@@ -71,7 +71,7 @@ const deferred = <T,>() => {
   return { promise, resolve, reject };
 };
 const vod = (id: number, name: string) => ({
-  vod_id: id, vod_name: name, vod_pic: "", type_name: "电视剧", vod_year: 2026,
+  vod_id: id, vod_name: name, vod_pic: "https://img.example.com/p.jpg", type_name: "电视剧", vod_year: 2026, // 第四批：带海报不触发 ac=list 全无图回落，隔离并发/重试计数
   vod_hits: 10, vod_play_url: "第1集$https://a.com/1.m3u8",
 });
 const doubanSubjects = (title: string) => jsonRes({ subjects: [{ id: "d1", title, cover: "", url: "https://movie.douban.com/subject/1" }] });

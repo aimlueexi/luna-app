@@ -283,22 +283,22 @@ describe("Low4 isCriticalLog 字段赋值不判关键 + primitive data 合并不
     await clearFeedbackLogs();
   });
   it("环满淘汰先选 errorKind=/error=0 普通日志，不挤掉真关键日志", () => {
-    for (let i = 0; i < 999; i++) logFeedback(`错误 extractor 事件${i}`);
+    for (let i = 0; i < 1999; i++) logFeedback(`错误 extractor 事件${i}`); // 第四批环上限2000
     logFeedback("操作 池候选 errorKind=timeout error=0 标记普通");
     logFeedback("操作 最新普通事件");
     const logs = getFeedbackLogs();
-    expect(logs).toHaveLength(1000);
+    expect(logs).toHaveLength(2000);
     expect(logs.some((l) => l.message.includes("最新普通事件"))).toBe(true);
     expect(logs.some((l) => l.message.includes("标记普通"))).toBe(false);
     expect(logs.some((l) => l.message === "错误 extractor 事件0")).toBe(true);
-    expect(logs.filter((l) => l.message.startsWith("错误 extractor")).length).toBe(999);
+    expect(logs.filter((l) => l.message.startsWith("错误 extractor")).length).toBe(1999);
   });
   it("真关键日志（错误/error: 标签）环满时被保留（守护）", () => {
     logFeedback("操作 播放器 error: 某片 第1集 host=hd.bad.example.com");
-    for (let i = 0; i < 999; i++) logFeedback(`操作 普通事件${i}`);
+    for (let i = 0; i < 1999; i++) logFeedback(`操作 普通事件${i}`); // 第四批环上限2000
     logFeedback("操作 最新普通事件");
     const logs = getFeedbackLogs();
-    expect(logs).toHaveLength(1000);
+    expect(logs).toHaveLength(2000);
     expect(logs.some((l) => l.message.includes("error: 某片"))).toBe(true);
     expect(logs.some((l) => l.message.includes("最新普通事件"))).toBe(true);
     expect(logs.some((l) => l.message === "操作 普通事件0")).toBe(false);

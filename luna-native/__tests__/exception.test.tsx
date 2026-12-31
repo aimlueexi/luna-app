@@ -422,7 +422,7 @@ describe("异常场景：豆瓣点按直达详情 / 搜索限流", () => {
         maxInflight = Math.max(maxInflight, inflight);
         await gate;
         inflight -= 1;
-        return { ok: true, status: 200, json: async () => ({ list: [{ ...listItem, vod_name: "并发片" }] }), text: async () => "" };
+        return { ok: true, status: 200, json: async () => ({ list: [{ ...listItem, vod_name: "并发片", vod_pic: "https://img.example.com/p.jpg" }] }), text: async () => "" }; // 第四批带海报不触发首源回落，wdCount=8源首查
       }
       if (u.includes("ac=list") || u.includes("ac=videolist"))
         return { ok: true, status: 200, json: async () => ({ list: [{ ...listItem, vod_name: "首页片" }], class: [] }), text: async () => "" };

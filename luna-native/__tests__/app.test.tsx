@@ -54,14 +54,15 @@ describe("Luna native app 首页（批次 1）", () => {
       "luna-video-sources",
       JSON.stringify([{ id: "s1", name: "测试源", api: "https://cms.example.com/api", enabled: true, isDefault: true }]),
     );
-    const { getByText, getAllByText } = await render(<App />);
+    const { getByText, getAllByText, queryByText } = await render(<App />);
     await waitFor(() => getByText("最新上映"));
     await waitFor(() => getByText("测试片1"));
     getByText("测试片6");
     getByText("测试片8");
     // 豆瓣第 1 条只在豆瓣行出现一次（主推卡已删，2026-12-11 基线）
     await waitFor(() => expect(getAllByText("豆瓣热片一")).toHaveLength(1));
-    getByText("已经到底啦");
+    // 第四批：「已经到底啦」全站删除，加载终局后亦不渲染
+    expect(queryByText("已经到底啦")).toBeNull();
   });
 
   it("首次启动弹使用声明，同意后消失并落盘", async () => {

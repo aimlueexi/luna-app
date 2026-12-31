@@ -597,10 +597,10 @@ describe("M5 日志合并保首时/顺序+多类交替+环形最新入环", () =
     expect(logs.some((l) => /重复合并|repeatCount/.test(`${l.message}${JSON.stringify(l.data ?? "")}`))).toBe(true);
   });
   it("环形被 error 占满时最新普通日志必入环、最旧淘汰", () => {
-    for (let i = 0; i < 1000; i++) logFeedback(`错误 extractor 事件${i}`);
+    for (let i = 0; i < 2000; i++) logFeedback(`错误 extractor 事件${i}`); // 第四批环上限2000
     logFeedback("操作 最新普通事件");
     const logs = getFeedbackLogs();
-    expect(logs).toHaveLength(1000);
+    expect(logs).toHaveLength(2000);
     expect(logs.some((l) => l.message.includes("最新普通事件"))).toBe(true);
     expect(logs.some((l) => l.message === "错误 extractor 事件0")).toBe(false);
   });

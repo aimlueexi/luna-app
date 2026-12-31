@@ -24,8 +24,8 @@
 // UI L1 骨架总高同真卡 208：最新骨架流内总高=208（真卡
 //   168+6+16+2+16），shimmer 裁剪 bottom=灰条区高（总高-168），
 //   只盖封面不盖灰条。
-// UI L2 骨架期不显「已经到底啦」：骨架在场时 feedEnd 不渲染，
-//   加载终局后恢复显示（防修复把 feedEnd 永久删掉）。
+// UI L2 不显「已经到底啦」：第四批全站删除该文案，骨架期与
+//   加载终局后均不渲染（旧口径终局恢复显示已废止）。
 // UI L7 慢缓冲切换钮高 >=44：有效高（height/minHeight/上下
 //   padding+行高取大）须达 44 触摸标准。
 // UI L8 继续骨架分页圆点占位：继续骨架期 continue-dots 在场
@@ -389,6 +389,16 @@ describe("N1 迟到窗口全落定无精确立即落搜索不等8秒", () => {
     await act(async () => { resolveGate(g2!, res({ list: lateList(STRIP) })); });
     await act(async () => {});
     await flushMicrotasks();
+    // 第四批 ac=list 回落请求计数：原名任务（queryIdx=0，
+    // allowFallback）相关条目全无图再发 1 次 videolist&wd= 补图；
+    // 剥后名任务（queryIdx=1）不为补图双倍请求，源2无回落腿。
+    // 回落腿改变 worker 交错后，空闲 worker 靠 250ms 轮询醒来
+    // 落态，推进 300ms（t≈4.3s，仍远不等轮窗口 6s/旧 8s）。
+    const wdFallbacks = requested.filter((x) => x.includes("ac=videolist") && x.includes("wd="));
+    expect(wdFallbacks).toHaveLength(1);
+    expect(wdFallbacks[0]).toContain("s1.example.com");
+    expect(decodeURIComponent(wdFallbacks[0])).toContain(`wd=${ORIG}`);
+    await advance(300);
     return u;
   };
 
@@ -724,7 +734,7 @@ const releaseAllGates = async (v: any) => {
   }
 };
 
-describe("UI L1/L2/M3 最新骨架总高/feedEnd/浅色对比", () => {
+describe("UI L1/L2/M3 最新骨架总高/无到底文案/浅色对比", () => {
   it("L1 最新骨架流内总高=208同真卡，shimmer裁剪只盖封面", async () => {
     const u = await renderLatestSkeleton();
     const skel = u.queryAllByTestId("home-skeleton-latest", { includeHiddenElements: true })[0];
@@ -744,7 +754,7 @@ describe("UI L1/L2/M3 最新骨架总高/feedEnd/浅色对比", () => {
     expect(flat(clip).bottom).toBeLessThanOrEqual(42);
   });
 
-  it("L2 骨架期不显已经到底啦，加载终局后恢复", async () => {
+  it("L2 骨架期与加载终局后均不显已经到底啦（第四批删除）", async () => {
     const u = await renderLatestSkeleton();
     expect(u.queryAllByTestId("home-skeleton-latest", { includeHiddenElements: true }).length).toBeGreaterThan(0);
     expect(u.queryByText("已经到底啦")).toBeNull();
@@ -758,7 +768,8 @@ describe("UI L1/L2/M3 最新骨架总高/feedEnd/浅色对比", () => {
     await waitFor(() => expect(u.queryAllByTestId("home-skeleton-latest", { includeHiddenElements: true })).toHaveLength(0), {
       timeout: 6000,
     });
-    expect(u.queryByText("已经到底啦")).toBeTruthy();
+    // 第四批删除：终局（最新片已上屏、骨架已退）仍无到底文案
+    expect(u.queryByText("已经到底啦")).toBeNull();
   });
 
   it("M3 浅色骨架封面/灰条对比与shimmer强度达标", async () => {

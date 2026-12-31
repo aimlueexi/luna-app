@@ -295,7 +295,7 @@ describe("data 纯函数边界", () => {
     expect(mapImportedVideo({ id: 1, title: "  " })).toBeNull();
     expect(mapImportedVideo({ title: "无 id" })).toBeNull();
     const byTitle = mapImportedVideo({ id: "19967::episode::391", title: "炼气十万年 第391集", poster: "http://a.com/p.jpg" });
-    expect(byTitle).toMatchObject({ id: "cms-19967", title: "炼气十万年", currentEpisode: 391, poster: "https://a.com/p.jpg" });
+    expect(byTitle).toMatchObject({ id: "cms-19967", title: "炼气十万年", currentEpisode: 391, poster: "http://a.com/p.jpg" }); // 第四批保 http
     const byId = mapImportedVideo({ id: "abc::episode::2", title: "某剧" });
     expect(byId).toMatchObject({ id: "imported-abc", currentEpisode: 3 });
     expect(importedVideoId("")).toBe("");

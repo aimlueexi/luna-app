@@ -113,8 +113,9 @@ function posterRetryRelease(): void {
 // 双路失败先 fallback 占位，DNS/网络类延迟重试（3s 后一轮、再败 8s 后一轮，
 // 总尝试 ≤6 次即 3 轮双路）；404/410 首轮给一轮延迟重试、重试轮再败
 // 才确定性停，解码失败恒确定性不延迟重试；卸载/换 uri
-// 清理定时器旧重试不复活。归一：// 补 https、http 升级 https，绝不降级 http；
-// uri 变化自动重置 attempt/cycle。
+// 清理定时器旧重试不复活。归一：// 补 https；http 直连腿升级 https
+// 避 cleartext，代理腿传原始 http scheme（第四批调查：仅 http 图床
+// 升级后代理也取不到）；uri 变化自动重置 attempt/cycle。
 export function PosterImage({
   uri,
   sourceApi,
@@ -130,7 +131,8 @@ export function PosterImage({
   onLoad?: () => void;
   onFail?: () => void;
 }) {
-  const normalized = (uri || "").trim().replace(/^\/\//, "https://").replace(/^http:\/\//i, "https://");
+  const original = (uri || "").trim().replace(/^\/\//, "https://");
+  const normalized = original.replace(/^http:\/\//i, "https://");
   const [state, setState] = useState<{ uri: string; attempt: number; cycle: number; deterministic: boolean }>(
     { uri: normalized, attempt: 0, cycle: 0, deterministic: false },
   );
@@ -166,7 +168,8 @@ export function PosterImage({
   if (attempt === 1) {
     const proxyBase = getGeneralProxyBase();
     if (proxyBase) {
-      sourceUri = proxyFetchUrl(normalized, proxyBase);
+      // 代理腿传原始 scheme（http 不升级），代理按原地址取图
+      sourceUri = proxyFetchUrl(original, proxyBase);
     } else {
       // 换 Referer：当前是源站 origin 就换海报 origin，反之换源站 origin；两者相同/无源站时去 header
       let posterOrigin = "";

@@ -203,7 +203,7 @@ describe("④ 豆瓣点卡全源 DNS 抖动自动重试（间隔2s首轮+3次重
         attempts[n] = (attempts[n] || 0) + 1;
         // 第 1、2、3 轮全源 DNS 抖动；第 4 轮源1 精确命中
         if (attempts[n] <= 3) throw unknownHost(`s${n}.example.com`);
-        if (n === 1) return res({ list: [vod(title)] });
+        if (n === 1) return res({ list: [vod(title, { vod_pic: "https://img.example.com/p.jpg" })] }); // 第四批带海报不触发回落，wd计数=4轮+探活
         throw unknownHost(`s${n}.example.com`);
       }
       return cmsBase(u);

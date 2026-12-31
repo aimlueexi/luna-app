@@ -29,6 +29,8 @@ import {
   qualityTierHeight,
   proxyFetchUrl,
   resolveHlsUrl,
+  isCurrentSource,
+  sourcePickable,
   parseVttCues,
   srtToVtt,
   type SubtitleCue,
@@ -2506,6 +2508,8 @@ export function PlayerPage({
           probes={probes}
           onRetest={() => item.title && probe(item.title, true)}
           onPick={(src) => {
+            // 第四批双层守卫：无此资源/当前源不进播放尝试
+            if (!sourcePickable(probes[src.id], isCurrentSource(src, item))) return;
             setSheet(null);
             setSwitchingSource(true);
             if (stateRef.current.userPaused) pendingPausedRef.current = { fromKey: attemptKeyRef.current, appliedKey: "" };

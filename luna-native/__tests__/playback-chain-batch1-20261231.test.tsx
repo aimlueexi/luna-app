@@ -6,7 +6,7 @@
 // 验可播超时 2.5 秒；门控 partial 不延期、slow 硬上限 +2 秒；池预算
 // 8 秒；横屏 fit 纯黑对称、比例选择记住；反馈包保存到下载+可选分享；
 // 首次续播 >5 秒保留、换源位置无条件保留。范围另含历史重复合并、
-// 日志环形上限 200→1000 + 高频重复合并/限流（单条 2000 保持）。
+// 日志环形上限 200→1000（第四批再→2000）+ 高频重复合并/限流（单条 2000 保持）。
 //
 // ==== 期望新 API（Developer 实现并接入 App/Player，签名即契约）====
 // src/probe.ts:
@@ -76,7 +76,7 @@
 //   expo-file-system StorageAccessFramework 选目录写入 zip，不调
 //   shareAsync；「分享」为可选次选通道调 shareAsync。保存被拒/取消
 //   不得假报成功、不得自动改走分享。
-// src/feedbackLog.ts: FEEDBACK_LOG_LIMIT=1000；同类连续重复日志合并/
+// src/feedbackLog.ts: FEEDBACK_LOG_LIMIT=2000（第四批）；同类连续重复日志合并/
 //   限流（同 message 连续重复只记首条+计数标记，或等效节流：100 条
 //   相同高频日志落盘条数 <=3 且计数可查）；关键 error 不被高频刷屏
 //   冲掉（error 后刷 500 条高频重复，error 仍在）；单条上限 2000 保持。
@@ -1002,22 +1002,22 @@ describe("⑩ 历史重复合并（同片不同源/入口）", () => {
   });
 });
 
-// ================= ⑪ 日志上限 1000 + 高频合并 =================
-describe("⑪ 日志记录数量：上限1000/重复合并/关键error不被冲掉", () => {
+// ================= ⑪ 日志上限 2000（第四批）+ 高频合并 =================
+describe("⑪ 日志记录数量：上限2000/重复合并/关键error不被冲掉", () => {
   beforeEach(async () => {
     setFeedbackEnabled(true);
     await clearFeedbackLogs();
   });
-  it("FEEDBACK_LOG_LIMIT=1000、单条上限保持 2000", () => {
-    expect(FEEDBACK_LOG_LIMIT).toBe(1000);
+  it("FEEDBACK_LOG_LIMIT=2000、单条上限保持 2000", () => {
+    expect(FEEDBACK_LOG_LIMIT).toBe(2000);
     expect(FEEDBACK_ENTRY_LIMIT).toBe(2000);
   });
-  it("写入 1001 条不同日志：保留最新 1000 条、最旧淘汰", () => {
-    for (let i = 0; i < 1001; i++) logFeedback(`操作 测试 条目${i}`);
+  it("写入 2001 条不同日志：保留最新 2000 条、最旧淘汰", () => {
+    for (let i = 0; i < 2001; i++) logFeedback(`操作 测试 条目${i}`);
     const logs = getFeedbackLogs();
-    expect(logs).toHaveLength(1000);
-    expect(logs[0].message).toContain("条目1");
-    expect(logs[logs.length - 1].message).toContain("条目1000");
+    expect(logs).toHaveLength(2000);
+    expect(logs[0].message).toBe("操作 测试 条目1");
+    expect(logs[logs.length - 1].message).toBe("操作 测试 条目2000");
   });
   it("单条超 2000 字符仍截断（守护）", () => {
     logFeedback("长".repeat(3000));

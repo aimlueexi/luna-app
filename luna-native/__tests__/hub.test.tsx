@@ -188,7 +188,7 @@ describe("追剧页布局优化（概览卡/单列行卡/统一续播钮）", ()
 });
 
 describe("继续看单个清理", () => {
-  it("继续看行有删除钮，删除后继续看与历史同时消失", async () => {
+  it("继续看行有删除钮，删除后只移出继续看、历史保留（第四批拆分）", async () => {
     const { getByLabelText, getByText, queryByText } = await renderHub();
     getByText("片单与记录");
     await fireEvent.press(getByLabelText("继续看"));
@@ -196,7 +196,8 @@ describe("继续看单个清理", () => {
     await fireEvent.press(getByLabelText("删除记录"));
     await waitFor(() => expect(queryByText("历史剧")).toBeNull());
     await fireEvent.press(getByLabelText("历史"));
-    await waitFor(() => expect(queryByText("历史剧")).toBeNull());
+    // 第四批：删继续只移出继续区，历史条目保留
+    await waitFor(() => getByText("历史剧"));
   });
 });
 

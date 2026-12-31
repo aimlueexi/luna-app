@@ -17,6 +17,7 @@ import { strToU8, zipSync } from "fflate";
 import { EncodingType, StorageAccessFramework, cacheDirectory, deleteAsync, readAsStringAsync, writeAsStringAsync } from "expo-file-system/legacy";
 import { isAvailableAsync, shareAsync } from "expo-sharing";
 import type { AppCtx } from "./ctx";
+import { feedbackSavedToastText } from "./data";
 import { SettingSwitch } from "./Profile";
 import { APP_VERSION } from "./storage";
 import type { ThemeTokens } from "./theme";
@@ -263,14 +264,26 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
             return StorageAccessFramework;
           }
         })();
-        const perm = await saf.requestDirectoryPermissionsAsync();
+        // 第四批调查：目录选择初始定位 Download（SAF tree uri），
+        // 个别机型不认初始 uri 抛错时回落无初始目录重选；用户取消
+        // （granted=false）不重试、不假报成功
+        let perm: Awaited<ReturnType<typeof saf.requestDirectoryPermissionsAsync>>;
+        try {
+          perm = await saf.requestDirectoryPermissionsAsync(
+            "content://com.android.externalstorage.documents/tree/primary%3ADownload",
+          );
+        } catch {
+          perm = await saf.requestDirectoryPermissionsAsync();
+        }
         if (!perm.granted || !perm.directoryUri) {
           logFeedback("操作 帮助与反馈 保存到下载 目录授权被拒或取消，未保存");
           showToast(t("feedbackExportFailed"));
           return;
         }
+        // 第四批调查：createFileAsync 文件名去 .zip 扩展——SAF 按
+        // mime 自动补扩展，带扩展会存成 .zip.zip；提示仍显完整名
         const savedUri = await saf.createFileAsync(
-          perm.directoryUri, fileName, "application/zip",
+          perm.directoryUri, fileName.replace(/\.zip$/i, ""), "application/zip",
         );
         try {
           await saf.writeAsStringAsync(savedUri, bytesToBase64(zip), {
@@ -288,7 +301,8 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
         }
         logFeedback("操作 帮助与反馈 导出反馈报告已保存到所选目录");
         if (getFeedbackDraft() === description) setDescription("");
-        showToast(t("feedbackSavedToDownloads"));
+        const savedBase = t("feedbackSavedToDownloads");
+        showToast(feedbackSavedToastText(savedBase, savedUri, fileName));
         void flushFeedbackLogs();
         return;
       }

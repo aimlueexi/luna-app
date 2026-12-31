@@ -708,6 +708,24 @@ const HIST = [
 ];
 const skeletons = (utils: any) => utils.queryAllByTestId("home-skeleton-latest", { includeHiddenElements: true });
 const realCards = (utils: any) => utils.queryAllByLabelText(/^(快片|慢片|缓存片)\d+$/);
+// 第四批为你推荐行（home-recommend-section）会显分类热门补尾条目
+// （如慢片10-12），最新上映行计数须排除推荐行子树，只锁最新行
+const latestCards = (utils: any) => {
+  const section = walkAll(utils).find((n) => n.props?.testID === "home-recommend-section");
+  if (!section) return realCards(utils);
+  const inRecommend = new Set<any>();
+  const walk = (n: any) => {
+    if (!n || typeof n !== "object") return;
+    inRecommend.add(n);
+    (n.children || []).forEach(walk);
+  };
+  walk(section);
+  return walkAll(utils).filter(
+    (n) => /^(快片|慢片|缓存片)\d+$/.test(String(n.props?.accessibilityLabel || "")) && !inRecommend.has(n),
+  );
+};
+const latestHas = (utils: any, title: string) =>
+  latestCards(utils).some((n: any) => n.props?.accessibilityLabel === title);
 const expectNoTopUpHint = (utils: any) => {
   expect(utils.queryByText(/补齐中/)).toBeNull();
 };
@@ -804,9 +822,10 @@ describe("最新上映骨架占位（修前红）", () => {
     slowGate.release();
     await waitFor(() => utils.getByText("慢片9"), WAIT);
     await waitFor(() => expect(skeletons(utils)).toHaveLength(0), WAIT);
-    expect(realCards(utils)).toHaveLength(12);
-    for (const t of ["快片1", "快片3", "慢片1", "慢片9"]) utils.getByText(t);
-    for (const t of ["慢片10", "慢片11", "慢片12"]) expect(utils.queryByText(t)).toBeNull();
+    // 最新行恰 12（推荐行补尾慢片10-12 不计入最新行）
+    expect(latestCards(utils)).toHaveLength(12);
+    for (const t of ["快片1", "快片3", "慢片1", "慢片9"]) expect(latestHas(utils, t)).toBe(true);
+    for (const t of ["慢片10", "慢片11", "慢片12"]) expect(latestHas(utils, t)).toBe(false);
     expectNoTopUpHint(utils);
   }, 20000);
 
@@ -910,9 +929,9 @@ describe("最新上映骨架占位（修前红）", () => {
     fetchGate.release();
     await waitFor(() => utils.getByText("慢片7"), WAIT);
     await waitFor(() => expect(skeletons(utils)).toHaveLength(0), WAIT);
-    expect(realCards(utils)).toHaveLength(12);
-    for (const t of ["缓存片1", "缓存片5", "慢片1", "慢片7"]) utils.getByText(t);
-    expect(utils.queryByText("慢片8")).toBeNull(); // 增量合并截12，不整组替换
+    expect(latestCards(utils)).toHaveLength(12);
+    for (const t of ["缓存片1", "缓存片5", "慢片1", "慢片7"]) expect(latestHas(utils, t)).toBe(true);
+    expect(latestHas(utils, "慢片8")).toBe(false); // 增量合并截12，不整组替换（慢片8只许在推荐行）
   }, 20000);
 
   it("S6 迟到缓存不复活骨架：终局后缓存到达骨架仍0", async () => {

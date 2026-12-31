@@ -759,7 +759,16 @@ describe("复审 M-A：补表换源后内容/分页不跨源混拼（组件级�
       { id: "s1", name: "甲源", api: A, enabled: true, isDefault: true },
       { id: "s2", name: "乙源", api: B, enabled: true },
       { id: "s3", name: "丙源", api: C, enabled: true },
-    ]);
+    ], {
+      // 第四批首页为你推荐取数隔离：继续区非空不取分类热门，
+      // 防推荐 pg=1 抢占门控/污染分类 pg 计数（本例只验分类链）
+      "luna-watch-history": [{
+        id: "cms-900", title: "继续隔离片", poster: "https://img.example.com/p.jpg",
+        category: "电影", progress: 40, currentEpisode: 1, episodes: 3,
+        watchedAt: Date.now(), timeLeft: "", cmsId: "900",
+        cmsSourceApi: "https://a.example.com/api", cmsSourceName: "甲源",
+      }],
+    });
     const u = await render(createElement(App));
     await waitFor(() => u.getByText("甲最新"), { timeout: 8000 });
     const aListBefore = requested.filter((x) => x.startsWith(A) && x.includes("ac=list")).length;
@@ -1385,7 +1394,16 @@ async function r4SetupLow2() {
     { id: "s2", name: "乙源", api: R4B, enabled: true },
     { id: "s3", name: "丙源", api: R4C, enabled: true },
     { id: "s4", name: "丁源", api: R4D, enabled: true },
-  ]);
+  ], {
+      // 第四批首页为你推荐取数隔离：继续区非空不取分类热门，
+      // 防推荐 pg=1 抢占门控/污染分类 pg 计数（本例只验分类链）
+      "luna-watch-history": [{
+        id: "cms-900", title: "继续隔离片", poster: "https://img.example.com/p.jpg",
+        category: "电影", progress: 40, currentEpisode: 1, episodes: 3,
+        watchedAt: Date.now(), timeLeft: "", cmsId: "900",
+        cmsSourceApi: "https://a.example.com/api", cmsSourceName: "甲源",
+      }],
+    });
   const u = await render(createElement(App));
   await waitFor(() => u.getByText("甲最新"), { timeout: 8000 });
   inCat = true;
@@ -1500,6 +1518,7 @@ describe("第4轮 Low2：离页补表 generation 守卫（组件级）", () => {
       await waitFor(() => s.u.getByText("甲全部片"), { timeout: 8000 });
       expect(s.u.queryByText("乙全部片")).toBeNull();
       // ownerOnly：换源重取只发甲 pg=1 一次，不再 4 源竞速
+      // （继续区非空已隔离首页推荐取数，计数精确）
       expect(s.pgHostsSince(mark)).toEqual([R4A]);
     } finally {
       s.releaseAll();

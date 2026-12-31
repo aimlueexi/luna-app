@@ -283,7 +283,14 @@ describe("2 默认源先上屏门控：首页最新多源并发（口径变更 2
     await act(async () => { resolvers.forEach((r) => r()); });
     await act(async () => {});
     expect(u.getByText("快源片")).toBeTruthy();
-    expect(u.queryByText("慢源片")).toBeNull();
+    // 第四批为你推荐行取分类热门：迟到慢源片可出现在推荐行，
+    // 但不得覆盖最新上映行（推荐行外零出现）
+    const recommendSection = walkNodes(u.container, (n) => n.props?.testID === "home-recommend-section")[0];
+    const inRecommend = recommendSection
+      ? walkNodes(recommendSection, (n) => n.props?.children === "慢源片").length
+      : 0;
+    const everywhere = walkNodes(u.container, (n) => n.props?.children === "慢源片").length;
+    expect(everywhere - inRecommend).toBe(0);
   });
 });
 

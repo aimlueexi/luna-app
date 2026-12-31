@@ -514,6 +514,11 @@ export function sanitizeWatchHistory(raw: unknown): VideoItem[] {
     clean.episodes = epField(entry.episodes);
     clean.currentEpisode = epField(entry.currentEpisode);
     clean.watchedAt = nonNeg(entry.watchedAt);
+    // 第四批：移出继续区标记落盘往返保留数值；脏类型删键不保留
+    // 为字符串（移出状态不复活、也不被脏值误移出）
+    const removedAt = finiteNum(entry.continueRemovedAt);
+    if (removedAt !== null && removedAt > 0) clean.continueRemovedAt = removedAt;
+    else delete clean.continueRemovedAt;
     clean.lastPositionSeconds = nonNeg(entry.lastPositionSeconds);
     clean.timeLeft = progress <= 0 ? "" : strField(entry.timeLeft);
     out.push(clean);

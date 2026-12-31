@@ -523,7 +523,8 @@ describe("L1/L2 App池排序与陈旧hit", () => {
     let phase: "probe" | "pool" | "manual" = "probe";
     // 批A S1 同步：开抽屉 probe() 会重探陈旧结果，重探成功则
     // hit 变新鲜、手动选源复用合法；验「陈旧不复用」须让抽屉
-    // 重探源2 失败（wd 空表 notfound），旧 hit 不得被拿去 ids 直取
+    // 重探源2 失败。第四批 notfound 新鲜行禁用不可点选，故重探
+    // 失败用网络 fail（500，可点选），旧 hit 不得被拿去 ids 直取
     let drawerReprobeFail = false;
     const poolOrder: number[] = [];
     const manualReqs: string[] = [];
@@ -542,7 +543,7 @@ describe("L1/L2 App池排序与陈旧hit", () => {
         }
         if (phase === "manual") {
           manualReqs.push(u);
-          if (drawerReprobeFail && n === 2) return res({ list: [] });
+          if (drawerReprobeFail && n === 2) return res({}, 500);
           return res({ list: [hit("stream-a")] });
         }
         if (n === 2) return gate(u);
@@ -629,7 +630,7 @@ describe("L1/L2 App池排序与陈旧hit", () => {
     await advance(100);
     await flushMicrotasks();
     // 播放器已开；批A S1 后开抽屉先重探陈旧结果——夹具让源2
-    // 重探失败（wd 空表），重探成功刷新 hit 时复用属合法不在此验
+    // 重探失败（500 fail），重探成功刷新 hit 时复用属合法不在此验
     ctx.setDrawerReprobeFail(true);
     ctx.manualReqs.length = 0;
     await actFire(() => fireEvent.press(ctx.u.getByLabelText("资源")));
@@ -637,7 +638,7 @@ describe("L1/L2 App池排序与陈旧hit", () => {
     await advance(100);
     await flushMicrotasks();
     expect(ctx.u.queryByText("资源与测速")).toBeTruthy();
-    // 前置证据：抽屉确已重探源2（S1），且重探拿到空表失败
+    // 前置证据：抽屉确已重探源2（S1），且重探网络失败
     const reprobeWd = ctx.manualReqs.filter((u) => u.includes("wd=") && wdSourceOf(u) === 2);
     expect(reprobeWd.length).toBeGreaterThanOrEqual(1);
     // 重探失败后恢复源站正常，手动选 A（源2）

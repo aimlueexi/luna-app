@@ -1,4 +1,4 @@
-// 帮助与反馈：诊断日志环形缓冲（上限 1000 条、单条上限 2000 字符，
+// 帮助与反馈：诊断日志环形缓冲（上限 2000 条、单条上限 2000 字符，
 // CR-20261231 Lu 追加：高频重复合并计数、关键 error 不被刷屏冲掉）+ 防抖落盘
 // （400ms 防抖、连续写入最长 2s 必落）+ 写入即脱敏。
 // 开关口径：正式版默认关、__DEV__ 默认开；用户手动切换后以用户选择为准
@@ -41,7 +41,7 @@ const AsyncStorage: any = (() => {
   }
 })();
 
-export const FEEDBACK_LOG_LIMIT = 1000;
+export const FEEDBACK_LOG_LIMIT = 2000;
 // 单条上限：message 与 data 序列化各封顶，防一条巨日志撑爆落盘/导出包
 export const FEEDBACK_ENTRY_LIMIT = 2000;
 export const K_FEEDBACK_LOGS = "luna-feedback-logs";

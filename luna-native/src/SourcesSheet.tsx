@@ -4,7 +4,7 @@
 import { useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
-import { normalizeUrlKey, orderProbeRows, probeRowDisplay, type VideoSource } from "./data";
+import { isCurrentSource, normalizeUrlKey, orderProbeRows, probeDisplayCostMs, probeRowDisplay, probeSummary, sourcePickable, type VideoSource } from "./data";
 import { isProbeFresh, type ProbeResult } from "./probe";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 
@@ -37,26 +37,28 @@ export function SourcesSheetBody({
   pool.forEach((src) => {
     const key = normalizeUrlKey(src.api) || src.id;
     const prev = byApi.get(key);
-    const isCurrent = !!cur && normalizeUrlKey(src.api) === normalizeUrlKey(cur.cmsSourceApi || "");
-    const prevCurrent = !!prev && !!cur && normalizeUrlKey(prev.api) === normalizeUrlKey(cur.cmsSourceApi || "");
+    const isCurrent = isCurrentSource(src, cur);
+    const prevCurrent = !!prev && isCurrentSource(prev, cur);
     if (!prev || (src.isDefault && !prev.isDefault) || (isCurrent && !prevCurrent)) byApi.set(key, src);
   });
   const deduped = [...byApi.values()].sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
-  // 整改 M4 同名误判：当前源以 api 为准——有 cmsSourceApi 时
-  // 只认 api 归一相等（同名不同 api 不误判当前/不禁用点选）；
-  // 无 api 才回落 sourceId，源名永不单独判当前
-  const isCurrentSrc = (s: VideoSource): boolean => {
-    if (!cur) return false;
-    if (cur.cmsSourceApi) return normalizeUrlKey(s.api) === normalizeUrlKey(cur.cmsSourceApi);
-    return !!cur.sourceId && s.id === cur.sourceId;
-  };
-  // B3-27 排序：在播源置顶、新鲜 ok 按 ms 升序、陈旧/超时沉底
+  // 审查 L4：当前源判定走 data.isCurrentSource 唯一口径，
+  // 与 Detail/Player/App onPick 双层守卫一致
+  const isCurrentSrc = (s: VideoSource): boolean => isCurrentSource(s, cur);
+  // B3-27 排序：在播源置顶、新鲜 ok 按 streamMs 口径升序、陈旧/超时沉底
   const currentSrc = deduped.find(isCurrentSrc);
   const ordered = orderProbeRows(
-    deduped.map((src) => ({ id: src.id, status: probes[src.id]?.status, ms: probes[src.id]?.ms, probedAt: probes[src.id]?.probedAt, src })),
+    deduped.map((src) => ({ id: src.id, status: probes[src.id]?.status, ms: probes[src.id]?.ms, streamMs: probes[src.id]?.streamMs, probedAt: probes[src.id]?.probedAt, src })),
     currentSrc?.id,
   ).map((r) => r.src);
-  const msColor = (ms: number) => (ms < 800 ? C.green : ms < 2000 ? C.amber : C.red);
+  // 审查 L1：测速颜色/显示/排序统一 streamMs 口径（probeDisplayCostMs）判
+  // 快慢，<1200 绿、<3000 黄、其余红，不再按总 ms 800/2000
+  const msColor = (ms: number) => (ms < 1200 ? C.green : ms < 3000 ? C.amber : C.red);
+  // 摘要只算当前行源（陈旧 probes 残留不串结论），未测行计测速中
+  const summary = probeSummary(
+    Object.fromEntries(ordered.map((s) => [s.id, probes[s.id]])),
+    ordered.length,
+  );
   return (
     <View>
       <View style={styles.head}>
@@ -65,17 +67,26 @@ export function SourcesSheetBody({
           <Feather name="refresh-cw" size={14} color={C.purpleBright} /><Text style={styles.retestText}>{t("retest")}</Text>
         </Pressable>
       </View>
+      {summary.state === "all-unavailable" || summary.state === "probing" ? (
+        <Text testID="probe-summary" style={styles.summary}>
+          {summary.state === "all-unavailable"
+            ? t("probeAllUnavailable")
+            : `${t("probingText")} ${summary.ok + summary.unavailable}/${summary.total}`}
+        </Text>
+      ) : null}
       {ordered.map((s) => {
         const pr = probes[s.id];
         const isCurrent = isCurrentSrc(s);
+        // 第四批：无此资源行 disabled 点按不进播放尝试（与当前源同守卫）
+        const pickable = sourcePickable(pr, isCurrent);
         return (
           <Pressable
             key={s.id}
-            style={[styles.row, isCurrent ? styles.rowCurrent : null]}
-            onPress={() => { if (!isCurrent) onPick(s); }}
-            disabled={isCurrent}
+            style={[styles.row, isCurrent ? styles.rowCurrent : null, !pickable && !isCurrent ? styles.rowDisabled : null]}
+            onPress={() => { if (pickable) onPick(s); }}
+            disabled={!pickable}
             accessibilityRole="button"
-            accessibilityState={{ selected: isCurrent, disabled: isCurrent }}
+            accessibilityState={{ selected: isCurrent, disabled: !pickable }}
             accessibilityLabel={isCurrent ? `${s.name} · ${t("currentPlaying")}` : s.name}
           >
             <View style={styles.main}>
@@ -105,8 +116,8 @@ export function SourcesSheetBody({
             {/* 陈旧/未来/非有限 probedAt 的 ms 不显（L2）：与选源
                 新鲜口径一致，防拿过期耗时误导手动选源；负 ms
                 （时钟回拨/数据损坏）同口径不显 */}
-            {pr && probeRowDisplay(pr, Date.now()).kind === "ok" && typeof pr.ms === "number" && Number.isFinite(pr.ms) && pr.ms >= 0 && isProbeFresh(pr) ? (
-              <Text style={[styles.ms, { color: msColor(pr.ms) }]}>{probeRowDisplay(pr, Date.now()).text}</Text>
+            {pr && probeRowDisplay(pr, Date.now()).kind === "ok" && Number.isFinite(probeDisplayCostMs(pr)) && isProbeFresh(pr) ? (
+              <Text style={[styles.ms, { color: msColor(probeDisplayCostMs(pr)) }]}>{probeRowDisplay(pr, Date.now()).text}</Text>
             ) : null}
           </Pressable>
         );
@@ -132,6 +143,8 @@ const makeStyles = (C: ThemeTokens) =>
     minHeight: 52,
   },
   rowCurrent: { borderWidth: 1, borderColor: C.purple },
+  rowDisabled: { opacity: 0.55 },
+  summary: { color: C.muted, fontSize: 13, marginBottom: 8 },
   main: { flex: 1, minWidth: 0 },
   name: { color: C.text, fontSize: 14, fontWeight: "600" },
   sub: { color: C.muted, fontSize: 13, marginTop: 2 },

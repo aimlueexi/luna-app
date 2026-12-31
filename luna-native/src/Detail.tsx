@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Animated, Pressable, Share, StyleSheet, Text, View } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { GradientFill } from "./GradientFill";
-import { displayTimeLeft, normalizeTitle, normalizeUrlKey, playButtonLabel, stripSeasonSuffix, type VideoItem, type VideoSource } from "./data";
+import { displayTimeLeft, isCurrentSource, normalizeTitle, normalizeUrlKey, playButtonLabel, sourcePickable, stripSeasonSuffix, type VideoItem, type VideoSource } from "./data";
 import { belowSectionsForPhase } from "./PlaybackFailure";
 import { BelowSection } from "./BelowSection";
 import { episodeStatusText } from "./playerMeta";
@@ -291,6 +291,8 @@ export function DetailPage({
           probes={probes}
           onRetest={() => item.title && probe(item.title, true)}
           onPick={(src) => {
+            // 第四批双层守卫：无此资源/当前源不进播放尝试
+            if (!sourcePickable(probes[src.id], isCurrentSource(src, item))) return;
             setSourceSheet(false);
             onSwitchSource(src);
           }}

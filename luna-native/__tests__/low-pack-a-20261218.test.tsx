@@ -66,9 +66,11 @@ const mockFetch = jest.fn(async (url: string, init?: any) => {
     return jsonRes({ list: [vod701] });
   }
   if (u.includes("cms-a.example.com") && u.includes("ids=702")) return jsonRes({ list: [vod702] });
-  // 探活（videolist+wd）：B/C 快速 notfound（不占槽污染后续），自动切源不抢
+  // 探活（videolist+wd）：B/C 快速 fail（500，不占槽污染后续），
+  // 自动切源不抢；第四批 notfound 行禁用不可点选，L3 手动换源
+  // signal 用例须 fail 态（可点选）才能进手动搜索
   if (u.includes("wd=") && u.includes("ac=videolist") && (u.includes("cms-b.example.com") || u.includes("cms-c.example.com"))) {
-    return jsonRes({ list: [] });
+    return jsonRes({}, 500);
   }
   if (u.includes("wd=") && (u.includes("cms-b.example.com") || u.includes("cms-c.example.com"))) {
     if (switchMode === "hang") return hangUntilAbort(init);

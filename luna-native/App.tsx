@@ -73,6 +73,10 @@ import {
   relatedBySimilarity,
   dedupeHomeSections,
   mergeLatestIncremental,
+  backfillItemPosters,
+  homeRecommendItems,
+  isCurrentSource,
+  sourcePickable,
   continueWatchingItems,
   nextSearchHistory,
   categoryDisplayItems,
@@ -1724,7 +1728,7 @@ function AppContent() {
     (src: VideoSource) => {
       const cur = activeDetailItem;
       if (!cur || !cur.title) return;
-      if (normalizeUrlKey(src.api) === normalizeUrlKey(cur.cmsSourceApi || "")) return;
+      if (isCurrentSource(src, cur)) return;
       const probeHit = sourceProbes[src.id];
       // M1 探活 hit 复用前核标题（剥季数）/年份/集数，无证据或
       // 不符不直达，落下方按名重搜核验
@@ -2468,7 +2472,7 @@ function AppContent() {
     (src: VideoSource, resumeSeconds = 0, fromFailed = false) => {
       const cur = activePlayerItem;
       if (!cur) return;
-      if (normalizeUrlKey(src.api) === normalizeUrlKey(cur.cmsSourceApi || "")) return;
+      if (isCurrentSource(src, cur)) return;
       const probeHit = sourceProbes[src.id];
       resolvePlayback({
         item: cur, ep: selectedEpisode, resumeSeconds,
@@ -2491,8 +2495,10 @@ function AppContent() {
   const pickSkeletonSource = useCallback(
     (src: VideoSource) => {
       const sk = playerSkeleton;
+      // 第四批双层守卫：无此资源/当前源不进播放尝试（抽屉已 disabled）
+      if (!sourcePickable(sourceProbes[src.id], !!sk && isCurrentSource(src, sk.item))) return;
       setSkeletonSourcesOpen(false);
-      if (!sk || normalizeUrlKey(src.api) === normalizeUrlKey(sk.item.cmsSourceApi || "")) return;
+      if (!sk) return;
       logFeedback(`操作 播放骨架 手动选源: ${sk.item.title} 第${sk.ep}集 源=${src.name} attempt=${sk.attemptId}`);
       const probeHit = sourceProbes[src.id];
       resolvePlayback({
@@ -3687,6 +3693,87 @@ function AppContent() {
     },
     [],
   );
+  // 第四批首页为你推荐取数：继续区为空时用分类热门（videolist
+  // 全部前两页、hits 降序）填充，未访分类页也要能取——独立向
+  // 分类数据源（失败顺池换源至多 3 个）后台取数，不依赖
+  // categoryItems；同源池只取一轮，继续非空不取。
+  const [categoryHotItems, setCategoryHotItems] = useState<VideoItem[]>([]);
+  // 复审残留①：条目绑定取数时的池指纹（候选 api+成人过滤口径），
+  // 渲染时与当前池指纹比对，不认账即不渲染——成人源被删/取消
+  // 标记/改 api 后，旧池条目不再靠当前 isAdult 名单过滤（源已
+  // 不在名单里时旧过滤失效），也不等 effect 门控放行才清
+  const [categoryHotPoolKey, setCategoryHotPoolKey] = useState("");
+  const categoryHotFetchedKeyRef = useRef("");
+  useEffect(() => {
+    if (!ready) return;
+    if (keyStates[K_WATCH_HISTORY] !== "ok" || keyStates[K_VIDEO_SOURCES] !== "ok") return;
+    // 等最新上映落定数据源再取（避免先按默认源取一轮、赢家源
+    // 落定又取一轮）；最新失败同样放行走池内候选
+    if (!activeDataSourceId && sourceLatestState !== "ok" && sourceLatestState !== "fail") return;
+    if (continueWatchingItems(watchHistory, Date.now()).length > 0) return;
+    const candidates = categoryPool(categorySource()).slice(0, 3);
+    if (candidates.length === 0) {
+      // 审查 M1：候选池空清旧推荐数据，不留上一轮源池的条目
+      if (categoryHotFetchedKeyRef.current !== "") {
+        categoryHotFetchedKeyRef.current = "";
+        setCategoryHotItems([]); setCategoryHotPoolKey("");
+      }
+      return;
+    }
+    const fetchKey = candidates.map((c) => c.api).join(",") + `|${adultFilter}|${hideAdultSource}`;
+    if (categoryHotFetchedKeyRef.current === fetchKey) return;
+    categoryHotFetchedKeyRef.current = fetchKey;
+    // 终审 M1：fetchKey 变化（成人过滤/源池换池）即清旧池，新池
+    // 未落定 interim 不得经为你推荐浮出旧池（成人）内容；新池
+    // 结果落账后再上屏，失败清占键整区不渲染（见下）
+    setCategoryHotItems([]); setCategoryHotPoolKey("");
+    // 不随 deps 变化取消在途取数（keyStates/watchHistory 频繁变
+    // 化会误杀且占键不释放）；源池变化时 fetchKey 被新一轮覆盖，
+    // 旧结果落账前核对占键丢弃
+    void (async () => {
+      for (const cand of candidates) {
+        if (categoryHotFetchedKeyRef.current !== fetchKey) return;
+        try {
+          const base = `${cand.api.replace(/\/+$/, "")}/`;
+          const pages = await Promise.all([1, 2].map((pg) =>
+            fetchJsonViaProxy(`${base}?ac=videolist&pg=${pg}`, "", "", TIMEOUT_LIST, undefined, "background")
+              .catch(() => null),
+          ));
+          if (categoryHotFetchedKeyRef.current !== fetchKey) return;
+          const items = pages.flatMap((d) => sanitizeCmsList(d?.list)
+            .map((v: any) => mapCmsVod(v, cand.name, cand.api, cand.detailUrl || "")));
+          if (items.length === 0) continue;
+          const hot = items
+            .map((item, idx) => ({ item, idx }))
+            .sort((a, b) => (Number(b.item.hits) || 0) - (Number(a.item.hits) || 0) || a.idx - b.idx)
+            .map(({ item }) => item);
+          // 审查 M1：首候选全垃圾/全与最新豆瓣同片时清洗后为
+          // 空，不占位收工，继续换下一候选源
+          const usable = homeRecommendItems({
+            continueItems: [],
+            categoryHotItems: hot,
+            latestItems: sourceLatest,
+            doubanItems,
+          });
+          if (usable.length === 0) {
+            logFeedback(`操作 首页 为你推荐 候选无可用条目换源: 源=${cand.name} 原始${hot.length}条`);
+            continue;
+          }
+          setCategoryHotPoolKey(fetchKey);
+          setCategoryHotItems(hot);
+          logFeedback(`操作 首页 为你推荐 分类热门加载完成: ${hot.length}条 源=${cand.name}`);
+          return;
+        } catch { /* 下一候选源 */ }
+      }
+      // 审查 M1：全候选失败/无可用条目清旧推荐数据（不留上一
+      // 轮条目冒充本轮结果）+清占键允许源池/过滤变化后重试，
+      // 整区不渲染
+      if (categoryHotFetchedKeyRef.current === fetchKey) {
+        categoryHotFetchedKeyRef.current = "";
+        setCategoryHotItems([]); setCategoryHotPoolKey("");
+      }
+    })();
+  }, [ready, watchHistory, keyStates, categoryPool, categorySource, adultFilter, hideAdultSource, activeDataSourceId, sourceLatestState, sourceLatest, doubanItems]);
   const categoryPageCountOf = (d: any, list: any[], pg: number) => {
     const pc = typeof d?.pagecount === "number" ? d.pagecount : parseInt(String(d?.pagecount), 10);
     if (pc > 0) return pc;
@@ -5411,8 +5498,45 @@ function AppContent() {
     doubanItems: doubanRowItems(cleanDisplayItems(doubanItems)),
     latestItems: cleanDisplayItems(sourceLatest),
   });
-  const latestRowItems = homeSections.latestItems;
+  // 复审残留①渲染认池指纹：当前候选池指纹与条目取数指纹一致
+  // 才渲染旧条目；成人源删/取消标记/改 api、过滤开关变化都会
+  // 使指纹不一致，同帧整区不显，不等 effect 清理
+  const currentHotPoolKey = categoryPool(categorySource()).slice(0, 3)
+    .map((c) => c.api).join(",") + `|${adultFilter}|${hideAdultSource}`;
+  const visibleCategoryHotItems = categoryHotPoolKey !== "" && categoryHotPoolKey === currentHotPoolKey
+    ? categoryHotItems : [];
+  // 成人过滤开启时按当前启用非成人源白名单过滤（Low 最新补图池
+  // 成人过滤同此口径）：条目 api 不在白名单（成人源/已删源/改
+  // api 前的旧 api）一律剔除，不靠 isAdult 黑名单（源被删后
+  // 黑名单查不到、旧条目会漏出）；无 api 条目（豆瓣）放行
+  const adultGuard = adultFilter || hideAdultSource;
+  const allowedApiKeys = adultGuard
+    ? new Set(videoSources.filter((x) => x.enabled && !x.isAdult)
+      .map((x) => normalizeUrlKey(x.api || "")).filter(Boolean))
+    : null;
+  const passesAdultGuard = (item: VideoItem) => {
+    if (!allowedApiKeys) return true;
+    const k = normalizeUrlKey(item.cmsSourceApi || "");
+    return !k || allowedApiKeys.has(k);
+  };
+  // 第四批最新行跨池补图：空/脏海报从豆瓣/分类/历史同片补
+  // （池经指纹认账+成人白名单过滤，成人/旧池海报不补入最新行）
+  const latestRowItems = backfillItemPosters(homeSections.latestItems, [
+    ...doubanItems, ...visibleCategoryHotItems, ...categoryItems, ...watchHistory,
+  ].filter(passesAdultGuard));
   const doubanRow = homeSections.doubanItems;
+  // 第四批为你推荐：继续空时分类热门（已访分类数据并入池）hits
+  // 降序填充，剔最新/豆瓣同片；继续非空/热门空整区不渲染
+  const recommendRow = homeRecommendItems({
+    continueItems: unfinishedWatching,
+    categoryHotItems: [...visibleCategoryHotItems, ...categoryItems]
+      .filter(passesAdultGuard)
+      .map((item, idx) => ({ item, idx }))
+      .sort((a, b) => (Number(b.item.hits) || 0) - (Number(a.item.hits) || 0) || a.idx - b.idx)
+      .map(({ item }) => item),
+    latestItems: latestRowItems,
+    doubanItems: doubanRow,
+  });
   const liveAllChannels = enabledLiveSources.flatMap((s) => {
     const chans = liveChannels[s.id];
     if (chans && chans.length > 0) return chans.map((ch) => ({ ...ch, sourceId: s.id, sourceName: s.name }));
@@ -5586,6 +5710,17 @@ function AppContent() {
           </View>
         ) : null}
 
+        {recommendRow.length > 0 && !continueSkeleton && !historyFailed ? (
+          <View testID="home-recommend-section">
+            <SectionTitle title={t("homeRecommend")} color={C.purple} />
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
+              {recommendRow.map((item) => (
+                <PosterCard key={item.id} item={item} onPress={() => { logFeedback(`操作 首页 为你推荐 点卡打开详情: ${item.title}`); openItem(item); }} isWatchlisted={myWatchlist.includes(item.id)} onToggleWatchlist={toggleWatchlist} toggleLabel={t(myWatchlist.includes(item.id) ? "unfollow" : "navWatchlist")} />
+              ))}
+            </ScrollView>
+          </View>
+        ) : null}
+
         {/* 最新区固定 254（标题行46+卡行208）：骨架/暂定/补齐同高，
             补齐不顶动豆瓣区；失败清单可超高故 minHeight 不裁剪 */}
         <View style={styles.latestSection}>
@@ -5720,11 +5855,6 @@ function AppContent() {
           </View>
         ) : null}
 
-        {/* L2：骨架在场不显「已经到底啦」（还没到底），加载
-            终局骨架清零后恢复显示 */}
-        {latestSkeletonCount === 0 && doubanSkeletonCount === 0 && !continueSkeleton ? (
-          <Text style={styles.feedEnd}>{t("feedEnd")}</Text>
-        ) : null}
       </ScrollView>
     );
   };
@@ -7235,7 +7365,6 @@ const makeStyles = (C: ThemeTokens) =>
   },
   liveBadgeText: { color: C.textOnMedia, fontSize: 11, fontWeight: "700" },
   liveSub: { color: C.muted, fontSize: 11, flex: 1 },
-  feedEnd: { color: C.muted, fontSize: 13, textAlign: "center", marginTop: 24 },
   emptyWrap: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 32 },
   emptyMark: {
     width: 72,
