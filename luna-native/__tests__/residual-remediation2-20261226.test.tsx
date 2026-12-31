@@ -423,7 +423,7 @@ describe("M新2 DataPage partial 禁导入导出清除 + 单键失败追剧不�
     expect(u.queryByText("还没有追剧")).toBeNull();
   });
 
-  it("任一键失败 partial：Feedback 导出反馈报告/清空日志全禁用", async () => {
+  it("任一键失败 partial：Feedback 保存到下载/分享/清空日志全禁用（双通道同口径）", async () => {
     await seedApp();
     // 先造一条真实日志：清日志禁用须来自 partial 口径，非零条假禁用
     setFeedbackEnabled(true);
@@ -436,9 +436,9 @@ describe("M新2 DataPage partial 禁导入导出清除 + 单键失败追剧不�
     await fireEvent.press(u.getByLabelText("帮助与反馈"));
     await flush();
     // 两钮一次断言全报：红时导出/清空各自 disabled 值都可见
-    expect(Object.fromEntries(["导出反馈报告", "清空日志"].map((label) => [
+    expect(Object.fromEntries(["保存到下载", "分享", "清空日志"].map((label) => [
       label, u.getByLabelText(label).props.accessibilityState?.disabled,
-    ]))).toEqual({ "导出反馈报告": true, "清空日志": true });
+    ]))).toEqual({ "保存到下载": true, "分享": true, "清空日志": true });
   });
 
   it("全键正常：Feedback 导出/清空可用（守护，日志非零）", async () => {
@@ -451,7 +451,8 @@ describe("M新2 DataPage partial 禁导入导出清除 + 单键失败追剧不�
     await flush();
     await fireEvent.press(u.getByLabelText("帮助与反馈"));
     await flush();
-    expect(u.getByLabelText("导出反馈报告").props.accessibilityState?.disabled).not.toBe(true);
+    expect(u.getByLabelText("保存到下载").props.accessibilityState?.disabled).not.toBe(true);
+    expect(u.getByLabelText("分享").props.accessibilityState?.disabled).not.toBe(true);
     expect(u.getByLabelText("清空日志").props.accessibilityState?.disabled).not.toBe(true);
   });
 

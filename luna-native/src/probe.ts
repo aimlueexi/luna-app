@@ -3,7 +3,7 @@
 // 避免「接口测速最快但流已 404」的源被推荐/自动切过去。原生端 fetch 直连。
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchJsonViaProxy, mapCmsVod, normalizeTitle, normalizeUrlKey, orderSourcesForData, parseCmsPlayUrl, sanitizeCmsList, stripSeasonSuffix, TIMEOUT_CMS, type VideoSource } from "./data";
+import { fetchJsonViaProxy, getHlsProxyBase, mapCmsVod, normalizeTitle, normalizeUrlKey, orderSourcesForData, parseCmsPlayUrl, resolveHlsUrl, sanitizeCmsList, stripSeasonSuffix, TIMEOUT_CMS, type VideoSource } from "./data";
 import { yearCompatible } from "./playbackResolve";
 
 export type ProbeResult = {
@@ -23,103 +23,353 @@ export function firstEpisodeUrl(playUrl: string): string {
   return parseCmsPlayUrl(String(playUrl || "")).find((e) => e.url)?.url || "";
 }
 
-// 流层探活（深探）：m3u8 需 200 且含 #EXTM3U，并继续验首个子资源可达
-// （master 清单 → 子清单 → 首分片；媒体清单 → 首分片，Range 只取头几 KB）。
-// 只验播放列表会漏掉「清单活、分片死」的源。直链文件（mp4 等）只看状态码。
-export async function checkStreamAlive(url: string, timeoutMs = 6000, signal?: any): Promise<boolean> {
-  if (!url || typeof fetch !== "function") return false;
-  if (signal?.aborted) return false;
-  const deadline = Date.now() + timeoutMs;
-  // 每腿合并外部 signal + deadline：fetch 与 body 读取同受 abort 控制
-  const leg = async (u: string, range: boolean, readBody: boolean): Promise<{ ok: boolean; text?: string }> => {
+// ---- CR-20261231 验可播（三值证据）：赢家标准对齐播放器实际要求 ----
+// 金鹰型坏地址（非 m3u8 云播页/错误页 200）旧探活只看状态码判活；
+// 现非 m3u8 必须 Content-Type 为视频/流类型或首字节魔数
+// (ftyp/EBML/TS sync) 才判 playable，HTML/JSON/文本判 unplayable
+// （含 octet-stream 伪装 body 嗅探）；m3u8 验清单 #EXTM3U + 首
+// 子资源可达（master→子清单→首分片，子资源明确 HTML/JSON/404
+// 判 unplayable）。超时/DNS/网络/502-504/abort/403/空体判
+// unknown（无实证，不落播放账、不冒充不可播）；404/410 实证
+// unplayable。验证超时 Lu 拍板 2.5 秒。
+export const VERIFY_PLAYABLE_TIMEOUT_MS = 2500;
+
+export type PlayableVerdict = "playable" | "unplayable" | "unknown";
+export type VerifyPlayableResult = {
+  verdict: PlayableVerdict;
+  reason: string;
+  host: string;
+  isM3u8: boolean;
+};
+
+const VERIFY_UA =
+  "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
+
+type LegResult = {
+  status: number;
+  contentType: string;
+  bytes: Uint8Array;
+  errorKind: "" | "timeout" | "dns" | "network" | "abort";
+  truncated?: boolean;
+};
+
+function sniffKind(bytes: Uint8Array): "html" | "json" | "video" | "playlist" | "empty" | "other" {
+  if (!bytes || bytes.length === 0) return "empty";
+  // 视频魔数：MP4 ftyp（偏移 4）、EBML(WebM/MKV)、TS sync 0x47
+  if (
+    bytes.length >= 8 &&
+    bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70
+  ) return "video";
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return "video";
+  if (bytes[0] === 0x47 && bytes.length >= 4 && (bytes[1] & 0x40) !== 0) return "video";
+  let text = "";
+  try {
+    text = new TextDecoder().decode(bytes.slice(0, 512));
+  } catch {
+    return "other";
+  }
+  const head = text.replace(/^\uFEFF/, "").trimStart();
+  if (!head) return "empty";
+  if (head.startsWith("#EXTM3U")) return "playlist";
+  if (/^<!doctype\s+html/i.test(head) || /^<html[\s>]/i.test(head) || /^<\?xml/i.test(head)) return "html";
+  if (head.startsWith("{") || head.startsWith("[")) return "json";
+  return "other";
+}
+
+// 文本错误页嗅探（整改轮2 Low5）：分片无 Content-Type 且 body
+// 为文本错误页（403 Forbidden 等纯文本）不得凭非空字节判
+// playable。合法 UTF-8、无控制字符的文本且含错误文案（HTTP
+// 状态/Forbidden/Unavailable/error/拒绝/过期等）才判错误页；
+// 无错误文案的纯文本不误杀（不凭文本形态单独落账熔断），
+// 二进制分片与 TS 魔数在调用处先行放行，WebVTT 豁免。
+const TEXT_ERROR_RE =
+  /\b(?:400|401|403|404|405|410|429|500|502|503|504)\b|forbidden|unauthorized|not found|service unavailable|bad gateway|gateway timeout|access denied|permission denied|invalid (?:token|signature|request|link|url)|expired|error|failed|failure|unavailable|blocked|denied|not available|does not exist|错误|失败|拒绝|过期|失效|无效|不存在|不可用|被禁止|未授权|访问受限/i;
+function isTextErrorBody(bytes: Uint8Array): boolean {
+  if (!bytes || bytes.length === 0) return false;
+  let text = "";
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return false;
+  }
+  const head = text.replace(/^\uFEFF/, "").trimStart();
+  if (!head || head.startsWith("WEBVTT")) return false;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) return false;
+    if (code === 0x7f) return false;
+  }
+  return TEXT_ERROR_RE.test(text);
+}
+
+export type VerifyPlayableOptions = {
+  // 整改 H5：与播放路径一致——源站 Referer（非播放 host origin）
+  cmsSourceApi?: string;
+  // m3u8 清单/子清单/分片经 HLS 代理改写；未传用 App 注入的
+  // 当前 HLS 代理基址（Player loadStream 同口径），传 "" 直连
+  hlsProxyBase?: string;
+};
+export async function verifyPlayableUrl(
+  url: string,
+  timeoutMs: number = VERIFY_PLAYABLE_TIMEOUT_MS,
+  signal?: AbortSignal,
+  opts?: VerifyPlayableOptions,
+): Promise<VerifyPlayableResult> {
+  const isM3u8 = /\.m3u8($|\?)/i.test(String(url || ""));
+  let host = "";
+  try { host = new URL(String(url)).hostname.toLowerCase(); } catch { host = ""; }
+  const done = (verdict: PlayableVerdict, reason: string): VerifyPlayableResult =>
+    ({ verdict, reason, host, isM3u8 });
+  if (!url || typeof fetch !== "function") return done("unknown", "no-url");
+  if (signal?.aborted) return done("unknown", "abort");
+  const deadline = Date.now() + Math.max(1, timeoutMs);
+  const hlsProxyBase = opts?.hlsProxyBase ?? getHlsProxyBase();
+  let cmsReferer = "";
+  try { cmsReferer = opts?.cmsSourceApi ? new URL(opts.cmsSourceApi).origin + "/" : ""; } catch { cmsReferer = ""; }
+
+  // 证据足够判定（整改 M1 早停）：魔数/HTML/JSON 嗅探已判、清单
+  // 首行+子行已齐、或已读满 Range 8192 时不再读 body
+  const evidenceSufficient = (bytes: Uint8Array, kind: "playlist" | "media"): boolean => {
+    const sniff = sniffKind(bytes);
+    if (kind === "media") {
+      return sniff === "video" || sniff === "html" || sniff === "json" || sniff === "playlist"
+        || bytes.length >= 8192;
+    }
+    if (sniff === "html" || sniff === "json" || sniff === "video") return true;
+    let text = "";
+    try { text = new TextDecoder().decode(bytes); } catch { return false; }
+    const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+    // 末段无换行可能是半行，不作早停依据
+    const complete = text.endsWith("\n") ? lines : lines.slice(0, -1);
+    const nonEmpty = complete.map((x) => x.trim()).filter(Boolean);
+    if (nonEmpty.length === 0) return false;
+    if (nonEmpty[0] !== "#EXTM3U") return true;
+    return nonEmpty.some((x) => !x.startsWith("#"));
+  };
+
+  // 单腿：合并外部 signal + 总 deadline；m3u8 链（清单/子清单/
+  // 分片）经 HLS 代理、Referer 源站 origin，与播放路径一致（H5）；
+  // 非 m3u8 直连（播放路径直连）但 Referer 仍源站 origin
+  const leg = async (
+    u: string, range: boolean, viaHlsProxy: boolean, kind: "playlist" | "media",
+  ): Promise<LegResult> => {
     const remain = deadline - Date.now();
-    if (remain <= 0 || signal?.aborted) return { ok: false };
+    if (remain <= 0) return { status: 0, contentType: "", bytes: new Uint8Array(), errorKind: "timeout" };
+    if (signal?.aborted) return { status: 0, contentType: "", bytes: new Uint8Array(), errorKind: "abort" };
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), remain) : null;
+    let timedOut = false;
+    const timer = ctrl ? setTimeout(() => { timedOut = true; ctrl.abort(); }, remain) : null;
     const onAbort = () => ctrl?.abort();
     signal?.addEventListener?.("abort", onAbort);
+    const classify = (e: unknown): LegResult["errorKind"] => {
+      if (signal?.aborted) return "abort";
+      if (timedOut) return "timeout";
+      const msg = String((e as { message?: unknown })?.message ?? e ?? "");
+      if (/unknownhost|unable to resolve|enotfound|getaddrinfo|dns/i.test(msg)) return "dns";
+      if (/abort/i.test(msg) || (e as { name?: unknown })?.name === "AbortError") return "timeout";
+      return "network";
+    };
     try {
-      const res = await fetch(u, {
+      let referer = cmsReferer;
+      if (!referer) {
+        try { referer = new URL(u).origin + "/"; } catch { referer = ""; }
+      }
+      const fetchUrl = viaHlsProxy && hlsProxyBase ? resolveHlsUrl(u, hlsProxyBase) : u;
+      const res = await fetch(fetchUrl, {
         ...(ctrl ? { signal: ctrl.signal } : {}),
-        ...(range ? { headers: { Range: "bytes=0-1023" } } : {}),
-      } as any);
-      if (!res || res.status < 200 || res.status >= 300) return { ok: false };
-      if (!readBody) return { ok: true };
-      // body 慢滴：与 abort race，deadline/外部取消真断不无限挂槽
+        headers: {
+          "User-Agent": VERIFY_UA,
+          ...(referer ? { Referer: referer } : {}),
+          ...(range ? { Range: "bytes=0-8191" } : {}),
+        },
+      } as RequestInit);
+      const status = typeof res?.status === "number" ? res.status : 0;
+      let contentType = "";
+      try {
+        contentType = String(res?.headers?.get?.("content-type") ?? "").toLowerCase();
+      } catch { contentType = ""; }
+      if (status < 200 || status >= 300) {
+        try { await res?.body?.cancel?.(); } catch { /* 已断 */ }
+        return { status, contentType, bytes: new Uint8Array(), errorKind: "" };
+      }
       const abortP = new Promise<never>((_resolve, reject) => {
         const fail = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
         if (ctrl?.signal.aborted) fail();
         else ctrl?.signal.addEventListener?.("abort", fail);
       });
-      // M10 流层限长真断：有 reader 时逐块读，超 1MB 立即 cancel
-      // 真断 body（不把超大 playlist 全读进内存再判）；无 reader
-      // 回落 text() + 长度判（mock/旧运行时）
-      const reader = res.body?.getReader?.();
+      const cap = 1024 * 1024;
+      const reader = res?.body?.getReader?.();
+      let bytes: Uint8Array = new Uint8Array();
+      let truncated = false;
       if (reader) {
-        const decoder = typeof TextDecoder !== "undefined" ? new TextDecoder() : null;
-        let text = "";
-        let bytes = 0;
-        for (;;) {
-          const chunk: any = await Promise.race([reader.read(), abortP]);
-          if (chunk?.done) break;
-          const value = chunk?.value;
-          // L新5 单块/累计超 1MB 真断：先 abort+cancel，不把超限块
-          // 整块喂 decoder（旧写法先 decode 再判长，单块 1MB+ 已全
-          // 进内存/decoder，cancel 也未 abort fetch）
-          const chunkBytes = typeof value === "string" ? value.length : value?.byteLength ?? value?.length ?? 0;
-          bytes += chunkBytes;
-          if (chunkBytes > 1024 * 1024 || bytes > 1024 * 1024) {
-            ctrl?.abort();
-            try { await reader.cancel(); } catch { /* 已断 */ }
-            return { ok: false };
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        const assemble = (): Uint8Array => {
+          const out = new Uint8Array(Math.min(total, cap));
+          let off = 0;
+          for (const c of chunks) {
+            const take = Math.min(c.length, out.length - off);
+            if (take <= 0) break;
+            out.set(c.slice(0, take), off);
+            off += take;
           }
-          text += typeof value === "string" ? value : decoder && value ? decoder.decode(value, { stream: true }) : "";
-          if (text.length > 1024 * 1024) {
-            ctrl?.abort();
+          return out;
+        };
+        for (;;) {
+          const chunk = await Promise.race([reader.read(), abortP]);
+          if (chunk?.done) break;
+          const value: unknown = chunk?.value;
+          const arr = value instanceof Uint8Array
+            ? value
+            : typeof value === "string"
+              ? new TextEncoder().encode(value)
+              : new Uint8Array();
+          chunks.push(arr);
+          total += arr.length;
+          if (total > cap) {
+            truncated = true;
             try { await reader.cancel(); } catch { /* 已断 */ }
-            return { ok: false };
+            try { ctrl?.abort(); } catch { /* 已断 */ }
+            break;
+          }
+          // M1 早停：证据足够即 cancel reader，不读满 1MB
+          if (evidenceSufficient(assemble(), kind)) {
+            try { await reader.cancel(); } catch { /* 已断 */ }
+            break;
           }
         }
-        // L新5 reader 读完 flush decoder：尾部多字节残片不丢
-        if (decoder) text += decoder.decode();
-        return { ok: true, text };
+        bytes = assemble();
+      } else if (typeof res?.arrayBuffer === "function") {
+        const buf = await Promise.race([res.arrayBuffer(), abortP]);
+        truncated = buf.byteLength > cap;
+        bytes = new Uint8Array(buf).slice(0, cap) as Uint8Array;
+      } else if (typeof res?.text === "function") {
+        const text = await Promise.race([res.text(), abortP]);
+        const encoded = new TextEncoder().encode(String(text ?? ""));
+        truncated = encoded.length > cap;
+        bytes = encoded.slice(0, cap) as Uint8Array;
       }
-      const text = await Promise.race([res.text(), abortP]);
-      if (typeof text !== "string" || text.length > 1024 * 1024) { ctrl?.abort(); return { ok: false }; }
-      return { ok: true, text };
-    } catch {
-      return { ok: false };
+      return { status, contentType, bytes, errorKind: "", truncated };
+    } catch (e) {
+      return { status: 0, contentType: "", bytes: new Uint8Array(), errorKind: classify(e) };
     } finally {
       if (timer) clearTimeout(timer);
       signal?.removeEventListener?.("abort", onAbort);
     }
   };
-  const firstChild = (playlistUrl: string, text: string): string => {
-    const line = text.split(/\r?\n/).map((x) => x.trim()).find((x) => x && !x.startsWith("#"));
-    if (!line) return "";
-    try { return new URL(line, playlistUrl).toString(); } catch { return ""; }
+
+  const statusVerdict = (status: number): VerifyPlayableResult | null => {
+    if (status === 404 || status === 410) return done("unplayable", `http-${status}`);
+    if (status >= 400) return done("unknown", `http-${status}`);
+    return null;
   };
+
   try {
-    if (!/\.m3u8($|\?)/i.test(url)) return (await leg(url, true, false)).ok;
-    // M10 嵌套清单真探分片：master 可多层嵌套，逐层跟到媒体清单
-    // 再探首分片；超 4 层/循环引用判 fail，不再深度耗尽假阳性
+    if (!isM3u8) {
+      const r = await leg(url, true, false, "media");
+      if (r.errorKind) return done("unknown", r.errorKind);
+      const sv = statusVerdict(r.status);
+      if (sv) return sv;
+      const sniff = sniffKind(r.bytes);
+      if (sniff === "html" || sniff === "json") return done("unplayable", `body-${sniff}`);
+      if (sniff === "video" || sniff === "playlist") return done("playable", `magic-${sniff}`);
+      if (sniff === "empty") return done("unknown", "empty-body");
+      const ct = r.contentType;
+      if (ct.startsWith("video/") || ct.includes("mpegurl") || ct.includes("mp2t")) {
+        return done("playable", "content-type-video");
+      }
+      if (
+        ct.startsWith("text/html") || ct.includes("application/json") ||
+        ct.startsWith("text/plain") || ct.startsWith("text/xml") || ct.includes("application/xml")
+      ) {
+        return done("unplayable", "content-type-text");
+      }
+      if (ct.includes("octet-stream")) {
+        return sniff === "other" && r.bytes.length > 0 && r.bytes.every((b) => b < 0x80)
+          ? done("unplayable", "octet-text-body")
+          : done("unknown", "octet-no-magic");
+      }
+      return done("unknown", "no-evidence");
+    }
+    // m3u8：清单 → 首子资源（子清单递归、首分片可达）；深度上限
+    // 8（整改 M2，嵌套 6 层不假阴性），超深判 unknown 不落账
     let current = url;
     const visited = new Set<string>();
-    for (let depth = 0; depth < 4; depth++) {
-      if (visited.has(current)) return false;
+    for (let depth = 0; depth < 8; depth++) {
+      if (visited.has(current)) return done("unplayable", "playlist-loop");
       visited.add(current);
-      const r = await leg(current, false, true);
-      if (!r.ok || !r.text || !r.text.includes("#EXTM3U")) return false;
-      const child = firstChild(current, r.text);
-      if (!child) return depth > 0 && /#EXTINF/.test(r.text);
+      const r = await leg(current, false, true, "playlist");
+      if (r.errorKind) return done("unknown", r.errorKind);
+      const sv = statusVerdict(r.status);
+      if (sv) return sv;
+      if (r.truncated) return done("unknown", "playlist-oversize");
+      const sniff = sniffKind(r.bytes);
+      if (sniff === "html" || sniff === "json") return done("unplayable", `playlist-body-${sniff}`);
+      if (sniff === "empty") return done("unknown", "playlist-empty");
+      let text = "";
+      try {
+        const decoder = new TextDecoder();
+        text = decoder.decode(r.bytes, { stream: true }) + decoder.decode();
+      } catch { text = ""; }
+      const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      if (lines.length === 0) return done("unknown", "playlist-empty");
+      // M2 清单须首个非空行 #EXTM3U，前有垃圾行不冒充清单
+      if (lines[0] !== "#EXTM3U") return done("unplayable", "playlist-no-extm3u");
+      const childLine = lines.find((x) => !x.startsWith("#"));
+      // EXTINF 无子行/无子资源：无证据判 unknown 不落账（非误杀）
+      if (!childLine) return done("unknown", "playlist-no-child");
+      let child = "";
+      try { child = new URL(childLine, current).toString(); } catch { child = ""; }
+      if (!child) return done("unplayable", "playlist-bad-child");
       if (/\.m3u8($|\?)/i.test(child)) { current = child; continue; }
-      return (await leg(child, true, false)).ok;
+      const seg = await leg(child, true, true, "media");
+      if (seg.errorKind) return done("unknown", `segment-${seg.errorKind}`);
+      const segSv = statusVerdict(seg.status);
+      if (segSv) return segSv;
+      const segSniff = sniffKind(seg.bytes);
+      // 分片空体无证据判 unknown，不冒充 playable（M2 假阳性防线）
+      if (segSniff === "empty") return done("unknown", "segment-empty");
+      if (segSniff === "html" || segSniff === "json") return done("unplayable", `segment-body-${segSniff}`);
+      // 魔数实证优先于 CT：text/plain 误标但 TS 魔数判 playable
+      if (segSniff === "video" || segSniff === "playlist") return done("playable", "playlist+segment-magic");
+      // 无 CT 纯文本错误页判 unplayable（整改轮2 Low5）：文本
+      // body 不是媒体分片，不凭非空字节判 playable；二进制
+      // 分片（非纯文本）仍走下方字节实证
+      if (!seg.contentType && isTextErrorBody(seg.bytes)) {
+        return done("unplayable", "segment-text-body");
+      }
+      if (
+        seg.contentType.startsWith("text/html") || seg.contentType.includes("application/json") ||
+        seg.contentType.startsWith("text/plain")
+      ) {
+        return done("unplayable", "segment-content-type-text");
+      }
+      if (
+        seg.contentType.startsWith("video/") || seg.contentType.includes("mp2t") ||
+        seg.contentType.includes("mpegurl") || seg.contentType.includes("octet-stream")
+      ) {
+        return done("playable", "playlist+segment");
+      }
+      // 分片非空且非 HTML/JSON/文本 CT：清单+分片字节可达即实证
+      // （无 CT 的 CDN 分片不假阴性；空体已在上方判 unknown）
+      if (seg.bytes.length > 0) return done("playable", "playlist+segment-bytes");
+      return done("unknown", "segment-no-evidence");
     }
-    return false;
+    return done("unknown", "playlist-too-deep");
   } catch {
-    return false;
+    return done("unknown", "exception");
   }
 }
+
+// 流层探活（深探）：与验可播同口径，playable 才算活（unknown 不
+// 冒充活、也不冒充死——探活排序只认实证活）
+export async function checkStreamAlive(url: string, timeoutMs = 6000, signal?: AbortSignal, opts?: VerifyPlayableOptions): Promise<boolean> {
+  if (!url || typeof fetch !== "function") return false;
+  if (signal?.aborted) return false;
+  const r = await verifyPlayableUrl(url, timeoutMs, signal, opts);
+  return r.verdict === "playable";
+}
+
 
 export function useSourceProbes(videoSources: VideoSource[], adultFilter: boolean, hideAdultSource: boolean) {
   const [probes, setProbes] = useState<Record<string, ProbeResult>>({});
@@ -234,7 +484,7 @@ export function useSourceProbes(videoSources: VideoSource[], adultFilter: boolea
             const streamBudget = TIMEOUT_CMS - (Date.now() - t0);
             const streamT0 = Date.now();
             const alive = streamUrl && streamBudget > 0
-              ? await checkStreamAlive(streamUrl, streamBudget, signal) : false;
+              ? await checkStreamAlive(streamUrl, streamBudget, signal, { cmsSourceApi: s.api }) : false;
             if (!isCurrent()) return;
             setProbe(s.id, {
               status: alive ? "ok" : "streamfail",

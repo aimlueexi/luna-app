@@ -1178,9 +1178,9 @@ describe("我的页源管理/导入导出/诊断日志", () => {
       { label: "诊断开关开启", all: [/反馈|诊断/, /开关|开启|启用/, /诊断|日志/] },
     ]);
     logFeedback("反馈导出前标记-marker");
-    await press(ui, /导出.*报告/);
+    await press(ui, "分享"); // 2026-12-31 双通道：本条走可选分享通道（默认保存到下载）
     await waitFor(
-      () => expect(entryTexts().join("\n")).toMatch(/导出反馈报告完成|导出.*报告/),
+      () => expect(entryTexts().join("\n")).toMatch(/导出反馈报告分享面板已关闭/),
       { timeout: 8000 },
     );
     // 清空取消：日志保留且取消动作入日志

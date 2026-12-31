@@ -57,7 +57,7 @@ import * as ScreenOrientation from "expo-screen-orientation";
 import * as SafeArea from "react-native-safe-area-context";
 import App from "../App";
 import { __resetOrientationControllerForTest } from "../src/orientation";
-import { installFetch, makeFetchMock } from "./mock-fetch";
+import { installFetch, makeFetchMock, playableStreamRes } from "./mock-fetch";
 
 declare const __dirname: string;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -168,9 +168,9 @@ const mockFetch = makeFetchMock(async (u) => {
       text: async () => "WEBVTT\n\n00:00.000 --> 00:10.000\n字幕标记文本\n",
     };
   }
-  if (/\.m3u8($|\?)/.test(u)) {
-    return { ok: true, status: 200, json: async () => ({}), text: async () => "#EXTM3U\n#EXTINF:10,\nseg.ts\n" };
-  }
+  // CR-20261231 验可播：清单+非空分片（旧 mock 分片落 404 判 unplayable）
+  const stream = playableStreamRes(u);
+  if (stream) return stream;
   if (u.includes("cms2.example.com")) {
     if (u.includes("ids=602")) {
       return { ok: true, status: 200, json: async () => ({ list: failSecondDetail ? [] : [detail2] }), text: async () => "" };

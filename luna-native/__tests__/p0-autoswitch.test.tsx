@@ -94,8 +94,11 @@ let bGate: Promise<void> = Promise.resolve();
 let bStreamStartedAt = 0;
 const mockFetch = makeFetchMock(async (u) => {
   const host = Object.keys(HOSTS).find((h) => u.includes(h));
-  if (u.endsWith(".ts")) return { ok: true, status: 206, json: async () => ({}), text: async () => "" };
-  if (u.includes("a.com")) return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
+  // CR-20261231 验可播：分片非空 TS 字节（空体 unknown 探活不算活）；
+  // A 流改可播——旧 a.com 404 在新口径下初始取址即被判 unplayable
+  // 换到 C，P0 前提「当前 A 播放中报错/缓冲才切」不成立。自动切
+  // 本就排除当前源，A 探活 ok 不影响 C 胜 B 断言。
+  if (u.endsWith(".ts")) return { ok: true, status: 206, json: async () => ({}), text: async () => "\x47\x40\x00\x10segment" };
   if (/\.m3u8($|\?)/.test(u) && !u.includes("live.example.com")) {
     // 流层门控：只挂 B 的播放列表请求（探活 checkStreamAlive 首跳），
     // 接口 wd 不挂——streamMs 口径下只有流层耗时决定 C 胜 B

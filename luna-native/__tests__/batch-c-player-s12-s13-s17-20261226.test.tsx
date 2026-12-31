@@ -1,22 +1,18 @@
 // QA 修前红用例（2026-12-26 批C 播放状态机，整体方案不变量四）：
-// S12 缓冲期 seek 排队（Lu 定架构师建议：排队、出画面后执行，
-//     不拒绝、不立即）；S13 旋转 pending 控件禁用；
+// S12 缓冲期 seek（2026-12-26 原口径排队，2026-12-31 Lu 拍板改立即执行，
+//     CR-20261231 第一批；本文件 S12 已按新口径更新，守护意图保留）；S13 旋转 pending 控件禁用；
 //     S17 直播边缘恢复（断流重连/边缘追赶，意图优先：暂停不自动）；
 //     锁屏会话级（切集/切源不解锁，换片/退出播放器重进解锁）。
 // 只写测试不改业务代码。守护型（修前应绿）用例名带「守护」。
 //
 // 给 Developer 的可测契约：
-// S12：
-// - buffering 期（首帧后 loading，或首帧前）一切 seek 入口统一排队：
-//   双击 ±10、进度条拖动、横滑松手均不得立即改 player.currentTime，
-//   也不得拒绝丢弃；出画面（readyToPlay/playingChange(true) 且
-//   buffering 解除）后执行恰一次，目标=排队时位置±累计增量
-//   （相对 seek 累积；进度条绝对 seek 以最后目标为准），钳制
-//   [0,duration]。重复 ready 事件不得重复执行已消费的排队 seek。
-// - 排队 seek 绑 attempt：切集/换片/报错后作废，不得落到新集/
-//   错误恢复后的画面上。非缓冲 seek 仍立即（守护）；直播 seek
-//   仍拒绝不排队（守护）。暂停意图下排队 seek 出画面可执行，
-//   但不得顺带自动播放（意图优先）。
+// S12（2026-12-31 新口径）：
+// - buffering 期 seek 立即执行：双击 ±10 立即改 player.currentTime
+//   并累积；进度条拖动 move 只更新显示、松手落位一次（缓冲中亦然）；
+//   出画面后不得重复执行已落位 seek。钳制 [0,duration]。
+// - seek 不绑 attempt 作废：已立即落位；切集后旧集 seek 不得污染
+//   新集位置；error 后 ready 不得二次执行。直播 seek 仍拒绝
+//   （守护）。暂停意图下 seek 只落位不顺带自动播放（意图优先）。
 // S13：
 // - 方向锁 pending（desired≠confirmed 或 lock 在途）期间，除全屏
 //   toggle 钮外播放器控件一律禁用：中心暂停/播放、上一集/下一集、
@@ -254,68 +250,70 @@ const exitBuffering = async () => {
   await flush();
 };
 
-// ================= S12 缓冲期 seek 排队 =================
-describe("S12 缓冲期 seek 排队（出画面后执行，不拒绝不立即）", () => {
-  it("S12a 缓冲期双击快进10排队：缓冲中不立即跳，出画面后恰执行一次", async () => {
+// ================= S12 缓冲期 seek 立即执行（2026-12-31 新口径） =================
+describe("S12 缓冲期 seek 立即执行（2026-12-31 Lu 拍板，取代排队）", () => {
+  it("S12a 缓冲期双击快进10立即落位，出画面后不重复执行", async () => {
     const { utils } = await renderPlayer();
     await enterBuffering(20);
     await doubleTap(utils, 280);
-    expect(mockPlayer.currentTime).toBe(20); // 不立即
+    expect(mockPlayer.currentTime).toBe(30); // 缓冲中立即落位
     await exitBuffering();
-    expect(mockPlayer.currentTime).toBe(30); // 出画面执行排队 seek
-    // 重复 ready 不得重复执行已消费的排队 seek
+    expect(mockPlayer.currentTime).toBe(30); // 出画面不二次执行
+    // 重复 ready 不得重复执行已落位 seek
     mockPlayer.currentTime = 35;
     await exitBuffering();
     expect(mockPlayer.currentTime).toBe(35);
   });
 
-  it("S12b 缓冲期两次双击快进累积排队：出画面后 +20 一次落位", async () => {
+  it("S12b 缓冲期两次双击快进累积立即落位 +20，出画面不重复", async () => {
     const { utils } = await renderPlayer();
     await enterBuffering(20);
     await doubleTap(utils, 280);
+    expect(mockPlayer.currentTime).toBe(30);
     await doubleTap(utils, 280);
-    expect(mockPlayer.currentTime).toBe(20);
+    expect(mockPlayer.currentTime).toBe(40); // 累积立即落位
     await exitBuffering();
     expect(mockPlayer.currentTime).toBe(40);
   });
 
-  it("S12c 缓冲期进度条拖动排队：松手不立即跳，出画面后落到拖动目标", async () => {
+  it("S12c 缓冲期进度条拖动：move 不落位、松手立即落到拖动目标", async () => {
     const { utils } = await renderPlayer();
     await enterBuffering(20);
     const track = utils.getByLabelText("播放进度");
     await fireEvent(track, "layout", { nativeEvent: { layout: { width: 200, height: 36, x: 0, y: 0 } } });
     await touch(track, "responderGrant", 150, 10);
     await touch(track, "responderMove", 150, 10);
+    expect(mockPlayer.currentTime).toBe(20); // move 只更新显示不落位/不刷 seek
     await touch(track, "responderRelease", 150, 10);
     await flush();
-    expect(mockPlayer.currentTime).toBe(20); // 150/200*100=75 不得立即落
+    expect(mockPlayer.currentTime).toBe(75); // 松手立即落位 150/200*100=75（缓冲中亦然）
     await exitBuffering();
-    expect(mockPlayer.currentTime).toBe(75);
+    expect(mockPlayer.currentTime).toBe(75); // 出画面不重复执行
   });
 
-  it("S12d 排队 seek 绑 attempt：缓冲中排队后切集作废，不落到新集", async () => {
+  it("S12d 缓冲 seek 立即落旧集，切集后不污染新集位置", async () => {
     const { utils, rerenderWith } = await renderPlayer();
     await enterBuffering(20);
     await doubleTap(utils, 280);
-    expect(mockPlayer.currentTime).toBe(20);
+    expect(mockPlayer.currentTime).toBe(30); // 立即落旧集
     await rerenderWith({ ep: 2 });
     mockPlayer.currentTime = 0;
     await exitBuffering();
-    expect(mockPlayer.currentTime).toBe(0); // 旧集排队 +10 不得污染新集
+    expect(mockPlayer.currentTime).toBe(0); // 旧集 seek 不得污染新集
   });
 
-  it("S12e 排队 seek 遇报错作废：error 后 ready 不执行旧排队", async () => {
+  it("S12e 缓冲 seek 立即落位，error 后 ready 不二次执行", async () => {
     const { utils } = await renderPlayer();
     await enterBuffering(20);
     await doubleTap(utils, 280);
-    expect(mockPlayer.currentTime).toBe(20);
+    expect(mockPlayer.currentTime).toBe(30); // 立即落位
     await emit("statusChange", { status: "error", error: { message: "boom" } });
     await flush();
     await exitBuffering();
-    expect(mockPlayer.currentTime).toBe(20);
+    expect(mockPlayer.currentTime).toBe(30); // 不二次执行、不回退
   });
 
-  it("S12f 暂停意图下缓冲排队 seek：出画面执行 seek 但不自动播放", async () => {
+  it("S12f 暂停意图下缓冲 seek 立即落位但不自动播放", async () => {
     const { utils } = await renderPlayer();
     await emit("statusChange", { status: "readyToPlay" });
     mockPlayer.currentTime = 20;
@@ -325,7 +323,7 @@ describe("S12 缓冲期 seek 排队（出画面后执行，不拒绝不立即）
     await emit("statusChange", { status: "loading" });
     await flush();
     await doubleTap(utils, 280);
-    expect(mockPlayer.currentTime).toBe(20);
+    expect(mockPlayer.currentTime).toBe(30); // 立即落位
     await exitBuffering();
     expect(mockPlayer.currentTime).toBe(30);
     expect(mockPlayer.play).not.toHaveBeenCalled(); // 意图优先：暂停不被 seek 顺带解除
@@ -339,7 +337,7 @@ describe("S12 缓冲期 seek 排队（出画面后执行，不拒绝不立即）
     expect(mockPlayer.currentTime).toBe(30);
   });
 
-  it("S12h 直播缓冲期双击不 seek 不排队（守护）", async () => {
+  it("S12h 直播缓冲期双击不 seek（守护）", async () => {
     const { utils } = await renderPlayer({ live: true });
     await enterBuffering(20);
     await doubleTap(utils, 280);

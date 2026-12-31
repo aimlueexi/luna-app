@@ -5,17 +5,17 @@
 //    ProfilePageId 新增 "feedback"；原有菜单项全保留。
 // ② 诊断开关：正式版默认关、__DEV__ 默认开；开关关时不记录任何日志，
 //    开时才记录；用户手动切换后以用户选择为准（页面开关与模块状态一致）。
-// ③ 环形日志：上限 200 条，写入第 201 条淘汰最旧一条（保留最新 200）；
+// ③ 环形日志：上限 1000 条（2026-12-31 Lu 追加，原 200），写入第 1001 条淘汰最旧（保留最新 1000）；
 //    防抖落盘（停止写入后自动持久化，无需手动 flush 亦可，flush 须可等）。
 // ④ 脱敏：日志不记密码——password/访问密码/accessPasswordHash/token/pwd
 //    等键值、URL 查询参数中的密码，落内存、落盘、进导出包三处均不得
 //    出现明文，须以 *** 或 [已脱敏] 等标记替代（或整字段丢弃）。
 // ⑤ 描述与编号提示：反馈页有问题描述输入框，提示文案含「编号」
 //    （引导用户注明问题/截图编号）；描述原文进入导出包的状态文件。
-// ⑥ 导出报告：点「导出反馈报告」自动截图 + 当前状态 + 环形日志打包
-//    为 zip 并经系统分享导出；包内含截图文件（png/jpg）、状态文件
+// ⑥ 导出报告：双通道「保存到下载」（默认）+「分享」（可选，2026-12-31）；
+//    本组打包守护走「分享」通道：自动截图 + 当前状态 + 环形日志打包为 zip 并经系统分享导出；包内含截图文件（png/jpg）、状态文件
 //    （含描述、App 版本等状态，不含访问密码哈希等秘密）、日志文件
-//    （含已记录日志、至多 200 条）；分享文件名为 .zip。
+//    （含已记录日志、至多 1000 条）；分享文件名为 .zip。
 // ⑦ 导出防重复：导出进行中按钮 disabled（accessibilityState.disabled
 //    同步），同 tick 双击与进行中再点都只跑一轮（截图/打包/分享各一次）；
 //    导出落定后按钮恢复可点。
@@ -113,7 +113,7 @@
 //   包装 setGlobalHandler——先记日志再调原 handler 不吞异常；
 //   幂等，重复 install 不得重复记录/重复调原 handler）。
 // 接缝约定（开发按此实现，用例按此断言）：
-// - src/feedbackLog.ts 导出：FEEDBACK_LOG_LIMIT(=200)、
+// - src/feedbackLog.ts 导出：FEEDBACK_LOG_LIMIT(=1000)、
 //   defaultFeedbackEnabled(): boolean（返回 __DEV__ 口径，正式 false）、
 //   isFeedbackEnabled(): boolean、setFeedbackEnabled(v: boolean)、
 //   logFeedback(message: string, data?: unknown)、
@@ -124,14 +124,14 @@
 //   FeedbackPage 的诊断开关绑定此模块状态（不另存 ctx 字段）。
 // - src/Feedback.tsx 导出 FeedbackPage({ ctx })（同其他子页签名）；
 //   可见文案/accessibilityLabel：开关含「诊断日志」或「诊断开关」、
-//   描述输入 label/placeholder 含「描述」、导出按钮含「导出」+「报告」、
-//   清空按钮含「清空」+「日志」、日志条数以「N 条」或「N/200」显示。
+//   描述输入 label/placeholder 含「描述」、双通道按钮「保存到下载」+「分享」、
+//   清空按钮含「清空」+「日志」、日志条数以「N 条 / 1000」显示。
 // - 截图：react-native-view-shot 的 captureScreen 或 captureRef；
 //   打包：fflate 的 zipSync + strToU8；写文件：expo-file-system/legacy
 //   的 writeAsStringAsync + cacheDirectory；分享：expo-sharing 的
 //   shareAsync。以上四处在用例中全 mock（包未装时 virtual mock）。
 // 性能：mock 异步延迟 ≥300ms，全部条件等待（waitFor），无固定 sleep
-// 断言时序；环形 201 条为纯内存写入，不渲染列表。
+// 断言时序；环形 1001 条为纯内存写入，不渲染列表。
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -324,7 +324,9 @@ const switchChecked = (ui: any): boolean => {
   expect(typeof v).toBe("boolean");
   return v;
 };
-const exportBtn = (ui: any) => ui.getByLabelText(/导出.*报告/);
+// 2026-12-31 双通道：打包/分享守护走可选「分享」通道；默认通道为「保存到下载」
+const exportBtn = (ui: any) => ui.getByLabelText("分享");
+const saveBtn = (ui: any) => ui.getByLabelText("保存到下载");
 const clearBtn = (ui: any) => ui.getByLabelText(/清空.*日志/);
 const descInput = (ui: any): any =>
   ui.queryByLabelText(/问题描述|描述/) ?? ui.getByPlaceholderText(/描述/);
@@ -524,7 +526,7 @@ describe("① 入口位置（我的页系统与维护组）", () => {
 describe("② 诊断开关默认与启停", () => {
   it("正式版默认关、__DEV__ 默认开（defaultFeedbackEnabled 随 __DEV__）", () => {
     const mod = loadFeedbackLog();
-    expect(mod.FEEDBACK_LOG_LIMIT).toBe(200);
+    expect(mod.FEEDBACK_LOG_LIMIT).toBe(1000);
     (globalThis as any).__DEV__ = false;
     expect(mod.defaultFeedbackEnabled()).toBe(false);
     (globalThis as any).__DEV__ = true;
@@ -549,25 +551,25 @@ describe("② 诊断开关默认与启停", () => {
   });
 });
 
-describe("③ 环形日志 200 上限与防抖落盘", () => {
-  it("写入 201 条淘汰最旧一条，保留最新 200 并自动落盘", async () => {
+describe("③ 环形日志 1000 上限与防抖落盘（2026-12-31）", () => {
+  it("写入 1001 条淘汰最旧一条，保留最新 1000 并自动落盘", async () => {
     const mod = loadFeedbackLog();
     mod.setFeedbackEnabled(true);
-    for (let i = 1; i <= 201; i++) {
-      mod.logFeedback(`seq-${String(i).padStart(3, "0")}`);
+    for (let i = 1; i <= 1001; i++) {
+      mod.logFeedback(`seq-${String(i).padStart(4, "0")}`);
     }
     const logs = mod.getFeedbackLogs();
-    expect(logs).toHaveLength(200);
+    expect(logs).toHaveLength(1000);
     const text = logsText(mod);
-    expect(text).not.toContain("seq-001");
-    expect(text).toContain("seq-002");
-    expect(text).toContain("seq-201");
+    expect(text).not.toContain("seq-0001");
+    expect(text).toContain("seq-0002");
+    expect(text).toContain("seq-1001");
     // 防抖落盘：不手动 flush，停止写入后自动持久化（条件等待）
     await waitFor(
       async () => {
         const stored = await storedText();
-        expect(stored).toContain("seq-201");
-        expect(stored).not.toContain("seq-001");
+        expect(stored).toContain("seq-1001");
+        expect(stored).not.toContain("seq-0001");
       },
       { timeout: 5000 },
     );
@@ -613,7 +615,7 @@ describe("⑤ 描述编号提示与条数显示", () => {
     const input = descInput(ui);
     expect(input).toBeDefined();
     expect(joinedText(ui)).toMatch(/编号/);
-    await waitFor(() => expect(joinedText(ui)).toMatch(/3\s*(条|\/\s*200)/));
+    await waitFor(() => expect(joinedText(ui)).toMatch(/3\s*条\s*\/\s*1000/));
     await fireEvent.changeText(input, "编号 2 的问题：分类页打不开");
     expect(descInput(ui).props.value).toContain("编号 2");
   });
@@ -649,9 +651,11 @@ describe("⑥ 导出报告打包（截图+状态+日志）", () => {
     // 状态/日志均不得带秘密
     expect(all).not.toContain("hunter2secret");
     expect(all).not.toContain("hashvalue-abcdef");
-    // 日志文件至多 200 条口径：包内日志不得超过上限条数标记
-    expect(mod.getFeedbackLogs().length).toBeLessThanOrEqual(200);
+    // 日志文件至多 1000 条口径：包内日志不得超过上限
+    expect(mod.getFeedbackLogs().length).toBeLessThanOrEqual(1000);
+    // 双通道都在且落定后同恢复：默认「保存到下载」+ 可选「分享」（本条走分享）
     await waitFor(() => expect(isDisabled(exportBtn(ui))).toBe(false));
+    expect(isDisabled(saveBtn(ui))).toBe(false);
   });
 });
 
@@ -675,6 +679,7 @@ describe("⑦ 导出防重复", () => {
     });
     await waitFor(() => expect(fbMocks().captureCalls).toHaveLength(1));
     expect(isDisabled(exportBtn(ui))).toBe(true);
+    expect(isDisabled(saveBtn(ui))).toBe(true); // 双通道导出中同禁用，防跨通道重复
     await fireEvent.press(exportBtn(ui));
     expect(fbMocks().captureCalls).toHaveLength(1);
     releaseCapture("QkFTRTY0UE5HREFUQQ==");
@@ -713,13 +718,13 @@ describe("⑨ 清空日志", () => {
     await mod.flushFeedbackLogs();
     expect(await storedText()).toContain("marker-clear");
     const ui = await renderFeedback();
-    await waitFor(() => expect(joinedText(ui)).toMatch(/1\s*(条|\/\s*200)/));
+    await waitFor(() => expect(joinedText(ui)).toMatch(/1\s*条\s*\/\s*1000/));
     await fireEvent.press(clearBtn(ui));
     // 如有二次确认弹窗，点确认；无弹窗则直接已清
     const confirm = ui.queryByLabelText(/确认清空|确认删除|^确认$/);
     if (confirm) await fireEvent.press(confirm);
     await waitFor(() => expect(mod.getFeedbackLogs()).toHaveLength(0));
-    await waitFor(() => expect(joinedText(ui)).toMatch(/0\s*(条|\/\s*200)/));
+    await waitFor(() => expect(joinedText(ui)).toMatch(/0\s*条\s*\/\s*1000/));
     await mod.flushFeedbackLogs();
     expect(await storedText()).not.toContain("marker-clear");
     mod.logFeedback("清空后新日志-marker-after");
@@ -980,7 +985,7 @@ describe("⑮ 清空取消与 0 条置灰", () => {
     mod.setFeedbackEnabled(true);
     mod.logFeedback("取消保留-marker-cancel");
     const ui = await renderFeedback();
-    await waitFor(() => expect(joinedText(ui)).toMatch(/1\s*(条|\/\s*200)/));
+    await waitFor(() => expect(joinedText(ui)).toMatch(/1\s*条\s*\/\s*1000/));
     await fireEvent.press(ui.getByLabelText("清空日志"));
     await waitFor(() => ui.getByLabelText(/确认清空/));
     const cancel = ui.queryByLabelText(/取消/);
@@ -991,7 +996,7 @@ describe("⑮ 清空取消与 0 条置灰", () => {
     expect(logsText(mod)).toContain("marker-cancel");
     expect(logsText(mod)).toMatch(/清空/);
     expect(logsText(mod)).toMatch(/取消/);
-    await waitFor(() => expect(joinedText(ui)).toMatch(/3\s*(条|\/\s*200)/));
+    await waitFor(() => expect(joinedText(ui)).toMatch(/3\s*条\s*\/\s*1000/));
   });
 
   it("0 条时清空置灰 disabled 且点按不弹确认；有日志后恢复可点", async () => {
@@ -999,7 +1004,7 @@ describe("⑮ 清空取消与 0 条置灰", () => {
     mod.setFeedbackEnabled(true);
     await mod.clearFeedbackLogs();
     const ui = await renderFeedback();
-    await waitFor(() => expect(joinedText(ui)).toMatch(/0\s*(条|\/\s*200)/));
+    await waitFor(() => expect(joinedText(ui)).toMatch(/0\s*条\s*\/\s*1000/));
     const btn = ui.getByLabelText("清空日志");
     expect(isDisabled(btn)).toBe(true);
     await fireEvent.press(btn);
@@ -1008,7 +1013,7 @@ describe("⑮ 清空取消与 0 条置灰", () => {
       mod.logFeedback("置灰恢复-marker-enable");
     });
     await waitFor(() => expect(isDisabled(ui.getByLabelText("清空日志"))).toBe(false));
-    await waitFor(() => expect(joinedText(ui)).toMatch(/1\s*(条|\/\s*200)/));
+    await waitFor(() => expect(joinedText(ui)).toMatch(/1\s*条\s*\/\s*1000/));
   });
 });
 
@@ -1018,7 +1023,7 @@ describe("⑯ 浅色红对比度（可测部分）", () => {
     mod.setFeedbackEnabled(true);
     mod.logFeedback("对比度-marker-contrast");
     const ui = await renderFeedback({ themeMode: "light" });
-    await waitFor(() => expect(joinedText(ui)).toMatch(/1\s*(条|\/\s*200)/));
+    await waitFor(() => expect(joinedText(ui)).toMatch(/1\s*条\s*\/\s*1000/));
     const clearColor = flattenStyle(textNodeByContent(ui, "清空日志").props?.style).color;
     expect(typeof clearColor).toBe("string");
     const [r, g, b] = parseColor(clearColor).rgb;

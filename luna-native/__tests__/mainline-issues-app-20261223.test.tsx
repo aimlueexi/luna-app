@@ -117,7 +117,7 @@ const mockFetch = jest.fn(async (url: string, init?: any) => {
     return jsonRes({ list: [dualVod()], class: [{ type_id: 2, type_name: "电视剧" }], pagecount: 1 });
   }
   if (u.endsWith(".m3u8")) return { ok: true, status: 200, json: async () => ({}), text: async () => "#EXTM3U\n#EXTINF:10,\nseg1.ts" };
-  if (u.endsWith(".ts")) return { ok: true, status: 206, json: async () => ({}), text: async () => "" };
+  if (u.endsWith(".ts")) return { ok: true, status: 206, json: async () => ({}), text: async () => "\x47\x40\x00\x10segment" }; // CR-20261231 验可播：分片须非空 TS 字节，空体判 unknown
   return jsonRes({}, 404);
 });
 

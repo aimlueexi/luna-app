@@ -91,6 +91,9 @@ const mockFetch = makeFetchMock(async (u) => {
   if (u.includes("search_subjects")) {
     return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
   }
+  // 2026-12-31 验可播：重试赢家须实证可播，a.com 清单+分片可达（旧 mock 流 404 期望开播已废）
+  if (u.includes("a.com/") && u.endsWith(".m3u8")) return { ok: true, status: 200, headers: { get: () => "application/vnd.apple.mpegurl" }, json: async () => ({}), text: async () => "#EXTM3U\n#EXTINF:6,\nseg1.ts\n" };
+  if (u.includes("a.com/") && u.endsWith(".ts")) return { ok: true, status: 206, headers: { get: () => "video/mp2t" }, json: async () => ({}), text: async () => "" };
   return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
 });
 

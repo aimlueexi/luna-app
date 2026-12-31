@@ -74,17 +74,24 @@ import {
   normalizeUrlKey,
   stripSeasonSuffix,
   restoreAt,
+  type RouteInfo,
   type VideoSource,
 } from "./src/data";
 import { DetailPage } from "./src/Detail";
 import { PlayerSkeletonView, type PlaybackBusyAction, type PlaybackFailureAction, type SkeletonFailReason, type SkeletonPhase } from "./src/PlaybackFailure";
-import { planResolve, yearCompatible, RESOLVE_KNOWN_SLOW_MS, type ResolveFailReason, type ResolveMode, type ResolveOrigin } from "./src/playbackResolve";
+import {
+  factoryResetHealthState, fallbackSettleDecision, isPlayCircuitOpen, isWinnerPlayExcluded,
+  mergeHealthLedgers, partitionPlayCandidates, pickPlayableFallback, planDirectOpen, planResolve,
+  playHostOf, pruneHealthLedger, recordPlayFailureHealth, recordPlayOkHealth, yearCompatible,
+  RESOLVE_KNOWN_SLOW_MS, type HealthEntry, type ResolveFailReason,
+  type ResolveMode, type ResolveOrigin,
+} from "./src/playbackResolve";
 import { AGGREGATE_CHILD_CONCURRENCY, AGGREGATE_PAGE_SIZE, AGGREGATE_RACE_CONCURRENCY, aggregateDedupeKey, aggregateHasMore, childrenOf, takeAggregatePage, type AggregateCursor, type AggregateState } from "./src/categoryAggregate";
 import { planSwitchPool, SWITCH_NEXT_WAVE_MS, SWITCH_WORKERS } from "./src/switchPool";
 import { PlayerPage } from "./src/Player";
 import { SourcesSheetBody } from "./src/SourcesSheet";
 import { PosterCard, PosterImage } from "./src/PosterCard";
-import { isProbeFresh, probeCostMs, useSourceProbes } from "./src/probe";
+import { isProbeFresh, probeCostMs, useSourceProbes, verifyPlayableUrl, VERIFY_PLAYABLE_TIMEOUT_MS } from "./src/probe";
 import { HubPage } from "./src/Hub";
 import {
   AboutPage,
@@ -165,6 +172,8 @@ import {
   safeSet,
   sanitizeLiveSources,
   sanitizeVideoSources,
+  findHistoryEntryIn,
+  mergeWatchHistory,
   sanitizeWatchHistory,
   sanitizeWatchlistIds,
   setStorageFailHandler,
@@ -251,13 +260,31 @@ const hasTargetEpisodeUrl = (item: VideoItem | null | undefined, ep: number): bo
   if (urls[ep - 1]) return true;
   return urls.length === 0 && ep === 1 && !!(item && item.videoUrl);
 };
-type SourceHealth = { fails: number; lastMs?: number; lastFailAt?: number; lastOkAt?: number; unsupportedSearch?: boolean };
+const targetEpisodeUrl = (item: VideoItem | null | undefined, ep: number): string => {
+  const urls = (item && item.episodeUrls) || [];
+  if (urls[ep - 1]) return urls[ep - 1];
+  return urls.length === 0 && ep === 1 ? item?.videoUrl || "" : "";
+};
+// 健康账（CR-20261231 播放账与搜索账分离）：fails/lastFailAt 为
+// 搜索账，playFails/playFailAt 为播放账（key 另有 host:<host>），
+// 搜索成功只清搜索账不清播放账；旧 JSON 无播放字段缺省兼容
+type SourceHealth = HealthEntry;
 // 健康账 lastMs 净化（终审 Low-3）：非有限/负数/非数字丢弃，
 // 防坏账（NaN/Infinity/负值）毒化健康序比较器与竞速选槽
 const sanitizeLastMs = (v: unknown): number | undefined =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
-const healthDecayed = (h?: SourceHealth): SourceHealth | undefined =>
-  h && h.lastFailAt && Date.now() - h.lastFailAt > 24 * 3600 * 1000 ? { ...h, fails: 0, unsupportedSearch: false } : h;
+const healthDecayed = (h?: SourceHealth): SourceHealth | undefined => {
+  if (!h) return h;
+  const now = Date.now();
+  const searchStale = !!h.lastFailAt && now - h.lastFailAt > 24 * 3600 * 1000;
+  const playStale = !!h.playFailAt && now - h.playFailAt > 24 * 3600 * 1000;
+  if (!searchStale && !playStale) return h;
+  return {
+    ...h,
+    ...(searchStale ? { fails: 0, unsupportedSearch: false } : {}),
+    ...(playStale ? { playFails: 0 } : {}),
+  };
+};
 // 熔断（B方案）：连续失败>=2 且在冷却期内跳过不发请求；冷却分钟级指数退避
 // （2 分钟起、每次翻倍、上限 30 分钟），到期半开探活，成功清零、失败续熔断
 const circuitCooldownMs = (fails: number) => Math.min(30 * 60 * 1000, 2 * 60 * 1000 * Math.pow(2, Math.max(0, fails - 2)));
@@ -820,6 +847,10 @@ function AppContent() {
     if (healthPersistTimerRef.current) clearTimeout(healthPersistTimerRef.current);
     healthPersistTimerRef.current = setTimeout(() => {
       healthPersistTimerRef.current = null;
+      // 健康账衰减/有界（整改 M3）：落盘前 prune 24h 旧账+host 封顶
+      sourceHealthRef.current = new Map(Object.entries(
+        pruneHealthLedger(Object.fromEntries(sourceHealthRef.current), Date.now()),
+      ));
       guardedSafeSet(K_SOURCE_HEALTH, JSON.stringify(Object.fromEntries(sourceHealthRef.current)));
     }, 500);
   }, [guardedSafeSet]);
@@ -871,6 +902,43 @@ function AppContent() {
     if (sample === undefined || sample <= prevMs) return;
     sourceHealthRef.current.set(api, { ...h, fails: h?.fails || 0, lastMs: sample });
     persistHealth();
+  }, [persistHealth]);
+  // 会话已试标记集合（整改 H3 后不再作排除依据，排除只认 >=2
+  // 熔断账；保留供半开清账/恢复出厂清理兼容）
+  const sessionFailedApisRef = useRef(new Set<string>());
+  const sessionFailedHostsRef = useRef(new Set<string>());
+  const recordPlayFailure = useCallback((info: {
+    api?: string; playUrl: string; errorKind: string;
+    attemptId?: string; scope?: "episode" | "source";
+  }) => {
+    // 整改 H3/H6：episode 单集不连带整源；unknown 类不落账；
+    // 同 attempt 双报账本去重；单次失败不再入会话排除集（排除
+    // 只认 >=2 熔断账，会话集仅保留作已试标记兼容清账路径）
+    if (info.scope === "episode" || info.errorKind === "episode") return;
+    if (!["extractor", "http", "unplayable"].includes(info.errorKind)) return;
+    const ledger = Object.fromEntries(sourceHealthRef.current);
+    const next = recordPlayFailureHealth(ledger, { ...info, now: Date.now() });
+    if (next === ledger) return;
+    sourceHealthRef.current = new Map(Object.entries(next));
+    const host = playHostOf(info.playUrl);
+    persistHealth();
+    logFeedback(`操作 播放账 落账: host=${host} kind=${info.errorKind} playFails=${info.api ? next[info.api]?.playFails ?? 0 : 0}`);
+  }, [persistHealth]);
+  const recordPlayOk = useCallback((info: { api?: string; playUrl: string }) => {
+    const host = playHostOf(info.playUrl);
+    const hadSession = (!!info.api && sessionFailedApisRef.current.has(info.api))
+      || (!!host && sessionFailedHostsRef.current.has(host));
+    const ledger = Object.fromEntries(sourceHealthRef.current);
+    const hadLedger = (!!info.api && (ledger[info.api]?.playFails ?? 0) > 0)
+      || (!!host && (ledger[`host:${host}`]?.playFails ?? 0) > 0);
+    if (!hadSession && !hadLedger) return;
+    if (info.api) sessionFailedApisRef.current.delete(info.api);
+    if (host) sessionFailedHostsRef.current.delete(host);
+    sourceHealthRef.current = new Map(Object.entries(
+      recordPlayOkHealth(ledger, { ...info, now: Date.now() }),
+    ));
+    persistHealth();
+    logFeedback(`操作 播放账 半开清账: host=${host}`);
   }, [persistHealth]);
   const sortByHealth = useCallback((pool: VideoSource[], defaultFirst = true) => [...pool].sort((a, b) => {
     // 只有有效默认（启用 https 非成人非测试）优先，http/无效默认不抢健康序；
@@ -1622,7 +1690,9 @@ function AppContent() {
         return;
       }
       setSelectedEpisode(episodeNum);
-      setResumeOverride(resumeSeconds > 5 ? { itemId: item.id, ep: episodeNum, seconds: resumeSeconds } : null);
+      // 位置意图无条件保留（含 <=5 秒）：首次打开 >5 门槛由 Player
+      // positionToApply 判定，换源无条件应用
+      setResumeOverride(resumeSeconds > 0 ? { itemId: item.id, ep: episodeNum, seconds: resumeSeconds } : null);
       setPlayerLaunchTick((v) => v + 1);
       setActivePlayerItem(item);
       // QoS：每次启动播放计一次会话（起播/缓冲/错误由播放器事件补）
@@ -1657,7 +1727,8 @@ function AppContent() {
               watchedAt: now,
               timeLeft: (item.episodes || 1) > 1 ? tf("epJustStarted", { v0: episodeNum }) : t("justStarted"),
             };
-        return [base, ...prev.filter((i) => i.id !== item.id)].slice(0, 50);
+        // 同片不同源/入口合并（保留最大进度/最近条目），不堆重复
+        return mergeWatchHistory([base, ...prev.filter((i) => i.id !== item.id)]).slice(0, 50);
       });
     },
     [showToast, t, tf, qosEnabled, invalidateSourceSwitch, dismissKeyboardProgrammatic, markPersistExplicit],
@@ -1686,7 +1757,13 @@ function AppContent() {
         seenApi.add(k);
         deduped.push(s);
       }
-      return partitionSearchPool(deduped, false, false).ordered;
+      const searched = partitionSearchPool(deduped, false, false).ordered;
+      // 播放熔断/会话已失败源自动跳过（全跳过半开 1 个不死胡同）
+      return partitionPlayCandidates(searched, Object.fromEntries(sourceHealthRef.current), {
+        now: Date.now(),
+        sessionFailedApis: sessionFailedApisRef.current,
+        sessionFailedHosts: sessionFailedHostsRef.current,
+      }).ordered;
     },
     [videoSources, adultFilter, hideAdultSource, partitionSearchPool],
   );
@@ -1736,7 +1813,21 @@ function AppContent() {
       const currentKnownSlow = !!item.cmsSourceApi
         && ((sanitizeLastMs(curHealth?.lastMs) ?? 0) >= RESOLVE_KNOWN_SLOW_MS
           || isCircuitOpen(sourceHealthRef.current.get(item.cmsSourceApi)));
-      const plan = planResolve({ mode, hasCurrent, currentKnownSlow, poolSize: pool.length });
+      // 播放熔断的当前源不回头（retry 池立即启动只跑池；
+      // auto 有池时跳过当前源腿；无池时半开当前源不死胡同）
+      // 只认 >=2 熔断（整改 H3 单次会话失败不排除当前源）
+      const currentPlayCircuitOpen = mode !== "manual-source" && !!item.cmsSourceApi && (
+        isPlayCircuitOpen(Object.fromEntries(sourceHealthRef.current), {
+          api: item.cmsSourceApi, playUrl: targetEpisodeUrl(item, ep), now: Date.now(),
+        })
+      );
+      const plan = planResolve({
+        mode,
+        hasCurrent: currentPlayCircuitOpen && pool.length > 0 && mode !== "retry" ? false : hasCurrent,
+        currentKnownSlow: currentKnownSlow || currentPlayCircuitOpen,
+        poolSize: pool.length,
+        currentPlayCircuitOpen: currentPlayCircuitOpen && pool.length > 0,
+      });
       const skeletonItem = intent.manualHit || item;
       const setSkeleton = (status: "loading" | "failed", phase: SkeletonPhase, failReason?: SkeletonFailReason) =>
         setPlayerSkeleton({
@@ -1793,11 +1884,104 @@ function AppContent() {
           setSourceSwitching(false);
         }
       };
+      // 验可播 unknown 的候选留作 fallback 列表：宽限 1.5s 内等
+      // 验过赢家，宽限到落 fallback 不等满池 8s（整改 H4）；落定
+      // 时逐个复核熔断（整改 H1，同 host 后来落账也拦），全排除
+      // 不落坏源。unknown 不落账不误杀慢源，播放器实证兜底。
+      type FallbackEntry = { winner: VideoItem; via: string; api?: string; playUrl: string; at: number };
+      const fallbacks: FallbackEntry[] = [];
+      let poolCandidateTotal = 0;
+      let poolSettledTotal = 0;
+      // 真实在途数：池未落定候选 + 当前源腿（整改轮2 Low3，
+      // 半开旁路只认唯一 fallback 且在途为 0，旧 pool.length<=1
+      // 旁路已删）
+      const fallbackPendingCount = (): number =>
+        (poolDone ? 0
+          : poolStarted ? Math.max(0, poolCandidateTotal - poolSettledTotal)
+          : plan.poolDelayMs !== Infinity ? pool.length : 0)
+        + (currentDone ? 0 : 1);
+      const trySettleFallback = (reason: string): boolean => {
+        if (!isCurrent() || fallbacks.length === 0) return false;
+        const picked = pickPlayableFallback(fallbacks, Object.fromEntries(sourceHealthRef.current), {
+          now: Date.now(), manual: mode === "manual-source",
+          pendingCount: fallbackPendingCount(),
+        });
+        if (!picked) {
+          logFeedback(`操作 播放取址 fallback全排除: ${item.title} 原因=${reason} 候选=${fallbacks.length}个 attempt=${attemptId}`);
+          return false;
+        }
+        settle({ kind: "play", winner: picked.winner, via: `${picked.via}:verify-unknown` });
+        return true;
+      };
+      const scheduleFallbackGrace = (fallbackAt: number, delayMs = 1500) => {
+        later(() => {
+          if (!isCurrent()) return;
+          const pendingCount = fallbackPendingCount();
+          const decision = fallbackSettleDecision({ fallbackAt, now: Date.now(), pendingCount });
+          if (decision.action === "wait") { scheduleFallbackGrace(fallbackAt, decision.waitMs); return; }
+          if (!trySettleFallback("grace")) checkAllDone();
+        }, delayMs);
+      };
       const checkAllDone = () => {
         if (!isCurrent()) return;
         if (poolStarted && poolDone && currentDone) {
+          if (trySettleFallback("all-done")) return;
           settle({ kind: "failed", reason: pool.length === 0 ? "no-candidate" : "all-failed" });
         }
+      };
+      // 赢家验可播（CR-20261231）：落定前快速验证目标集地址，与池
+      // 竞速并行（各 attempt 内验证，首个命中+验过者胜）；unplayable
+      // 落播放账继续等其他候选，unknown 留 fallback；手动选源不拦
+      // 不验（用户显式意图，失败由播放器 error 落账）
+      const trySettleVerified = async (
+        candidate: VideoItem, via: string, budgetMs: number, signal?: AbortSignal,
+      ): Promise<"settled" | "unplayable" | "unknown" | "excluded"> => {
+        if (!isCurrent()) return "excluded";
+        const playUrl = targetEpisodeUrl(candidate, ep);
+        if (mode === "manual-source") {
+          settle({ kind: "play", winner: candidate, via });
+          return "settled";
+        }
+        // 半开：无其他候选时（当前源无池/池只剩半开 1 个）不排除，
+        // 验可播实证决定，避免零候选死胡同骨架卡死
+        const halfOpen = (via === "current" && pool.length === 0)
+          || (via === "pool" && pool.length === 1);
+        if (!halfOpen && isWinnerPlayExcluded(Object.fromEntries(sourceHealthRef.current), {
+          api: candidate.cmsSourceApi, playUrl, now: Date.now(),
+          sessionFailedApis: sessionFailedApisRef.current,
+          sessionFailedHosts: sessionFailedHostsRef.current,
+        })) {
+          logFeedback(`操作 播放取址 赢家排除: 源=${candidate.cmsSourceName || ""} host=${playHostOf(playUrl)} 原因=播放熔断 attempt=${attemptId}`);
+          return "excluded";
+        }
+        const verifyMs = Math.max(1, Math.min(VERIFY_PLAYABLE_TIMEOUT_MS, budgetMs));
+        const t0 = Date.now();
+        // 验可播与播放路径一致（整改 H5）：HLS 代理+源站 Referer
+        const r = await verifyPlayableUrl(playUrl, verifyMs, signal, {
+          cmsSourceApi: candidate.cmsSourceApi, hlsProxyBase: networkProxy.hls,
+        });
+        if (!isCurrent()) return "excluded";
+        logFeedback(`操作 播放取址 验可播: 源=${candidate.cmsSourceName || ""} host=${r.host} m3u8=${r.isM3u8 ? 1 : 0} verdict=${r.verdict} reason=${r.reason} 耗时=${Date.now() - t0}ms attempt=${attemptId}`);
+        if (r.verdict === "playable") {
+          recordPlayOk({ api: candidate.cmsSourceApi, playUrl });
+          settle({ kind: "play", winner: candidate, via });
+          return "settled";
+        }
+        if (r.verdict === "unplayable") {
+          recordPlayFailure({
+            api: candidate.cmsSourceApi, playUrl, errorKind: "unplayable",
+            attemptId: `resolve-${attemptId}`,
+          });
+          return "unplayable";
+        }
+        if (!fallbacks.some((f) => f.api === candidate.cmsSourceApi && f.playUrl === playUrl)) {
+          const entry: FallbackEntry = {
+            winner: candidate, via, api: candidate.cmsSourceApi, playUrl, at: Date.now(),
+          };
+          fallbacks.push(entry);
+          scheduleFallbackGrace(entry.at);
+        }
+        return "unknown";
       };
 
       // ---- 换源池 ----
@@ -1809,6 +1993,7 @@ function AppContent() {
         // 池启动记 0/M，候选逐个落定记 N/M
         const planPool = planSwitchPool(pool);
         const candidates = planPool.candidates;
+        poolCandidateTotal = candidates.length;
         let poolSettled = 0;
         logFeedback(`操作 播放取址 换源进度: 已查 0/${candidates.length} 个源 ${item.title} attempt=${attemptId}`);
         if (pool.length === 0) { poolDone = true; checkAllDone(); return; }
@@ -1825,7 +2010,8 @@ function AppContent() {
             setPlayerSkeleton((prev) => (prev && prev.attemptId === attemptId && prev.status === "loading" ? { ...prev, phase: "fetch" } : prev));
             return;
           }
-          settle({ kind: "failed", reason: "timeout" });
+          if (trySettleFallback("pool-deadline")) return;
+          settle({ kind: "failed", reason: fallbacks.length > 0 ? "all-failed" : "timeout" });
         }, plan.poolBudgetMs);
         let cursor = 0;
         let activeAttempts = 0;
@@ -1841,6 +2027,7 @@ function AppContent() {
           let interfaceOk = false;
           let attemptStage = "search";
           let attemptOutcome = "no-hit";
+          const routeBox: { current: RouteInfo | null } = { current: null };
           try {
             // 搜索段不吃满池预算（审查 H1 后半）：timeout 以池截止
             // 为界，list 腿维持 60% 腿帽（挂死候选及时耗尽、不拖满
@@ -1848,7 +2035,10 @@ function AppContent() {
             // 时预留 3s，list 命中后回落挂死详情仍有时间胜出）
             const searchMs = Math.max(1, Math.min(TIMEOUT_SEARCH, poolDeadlineAt - Date.now()));
             const detailReserveMs = Math.min(3000, Math.floor(searchMs * 0.375));
-            const d = await searchCmsByTitle(src.api, item.title, searchMs, ctrl?.signal, "interactive", true, (ms) => { queueWaitMs += ms; }, { reserveMs: detailReserveMs, bypassSlot });
+            const d = await searchCmsByTitle(src.api, item.title, searchMs, ctrl?.signal, "interactive", true, (ms) => { queueWaitMs += ms; }, {
+              reserveMs: detailReserveMs, bypassSlot,
+              onRoute: (info) => { routeBox.current = info; },
+            });
             if (!isCurrent()) { attemptOutcome = "superseded"; return; }
             if (String(d?.msg || "").includes("不支持搜索")) { attemptOutcome = "unsupported"; recordHealthFail(src.api, true); return; }
             // M2：搜索接口成功即记 ok 清 fails（无命中/缺目标集是
@@ -1867,7 +2057,12 @@ function AppContent() {
               // 本命中搜索胜出不得误记 detail/winner
               attemptStage = "search";
               const candidate = mapCmsVod(hit, src.name, src.api, src.detailUrl || "");
-              if (hasTargetEpisodeUrl(candidate, ep)) { attemptOutcome = "winner"; settle({ kind: "play", winner: candidate, via: "pool" }); return; }
+              if (hasTargetEpisodeUrl(candidate, ep)) {
+                const verdict = await trySettleVerified(candidate, "pool", poolDeadlineAt - Date.now(), ctrl?.signal);
+                attemptOutcome = verdict === "settled" ? "winner" : `verify-${verdict}`;
+                if (verdict === "settled" || !isCurrent()) return;
+                continue;
+              }
               // 已知集表缺目标集即内容缺失，不补查详情冒充/空耗预算；
               // 集表未知（无地址）才补查详情确认目标集
               if ((candidate.episodeUrls || []).length > 0) continue;
@@ -1878,9 +2073,9 @@ function AppContent() {
               if (!isCurrent() || !detail) continue;
               const enriched = enrichCmsVod(candidate, detail);
               if (hasTargetEpisodeUrl(enriched, ep)) {
-                attemptOutcome = "winner";
-                settle({ kind: "play", winner: enriched, via: "pool" });
-                return;
+                const verdict = await trySettleVerified(enriched, "pool", poolDeadlineAt - Date.now(), ctrl?.signal);
+                attemptOutcome = verdict === "settled" ? "winner" : `verify-${verdict}`;
+                if (verdict === "settled" || !isCurrent()) return;
               }
             }
           } catch (e: any) {
@@ -1891,10 +2086,15 @@ function AppContent() {
           } finally {
             // 池 attempt 脱敏日志（方案 §3.6）：只记源名/段/耗时/结果，
             // 不记接口地址与播放地址（可能含 token）
-            logFeedback(`操作 播放取址 池候选: 源=${src.name} 段=${attemptStage} 结果=${attemptOutcome} 耗时=${Date.now() - t0}ms attempt=${attemptId}`);
+            const routeInfo = routeBox.current;
+            const legsText = routeInfo
+              ? ` 路由=${routeInfo.route} 腿=${routeInfo.legs.map((l) => `${l.stage ? `${l.stage}:` : ""}${l.route}:${Math.round(l.ms)}ms/${l.outcome}${l.errorKind ? `/${l.errorKind}` : ""}`).join(",")}`
+              : " 路由=unknown";
+            logFeedback(`操作 播放取址 池候选: 源=${src.name} 段=${attemptStage} 结果=${attemptOutcome} 耗时=${Date.now() - t0}ms${legsText} attempt=${attemptId}`);
             // 落定计数（赢家已 settle/返回取消后迟到不计数、不复活）
             if (isCurrent()) {
               poolSettled += 1;
+              poolSettledTotal = poolSettled;
               logFeedback(`操作 播放取址 换源进度: 已查 ${poolSettled}/${candidates.length} 个源 attempt=${attemptId}`);
             }
             if (ctrl) { poolCtrls.delete(ctrl); sourceSwitchControllersRef.current.delete(ctrl); }
@@ -1986,12 +2186,27 @@ function AppContent() {
             }
           }
           if (!isCurrent()) return;
-          currentDone = true;
           if (winner) {
             markInterfaceOk();
-            settle({ kind: "play", winner, via: mode === "manual-source" ? "manual" : "current" });
+            // 当前源腿同样验可播（初始源罚站主因）；unknown 留
+            // fallback 等池验过赢家，unplayable/排除立即启池
+            const verdict = await trySettleVerified(
+              winner, mode === "manual-source" ? "manual" : "current",
+              Math.max(300, detailDeadlineMs - (Date.now() - t0)), ctrl?.signal,
+            );
+            if (verdict === "settled" || !isCurrent()) { currentDone = true; return; }
+            currentDone = true;
+            if (!poolStarted && plan.poolDelayMs !== Infinity) startPool();
+            if (mode === "manual-source" || pool.length === 0) {
+              if (!trySettleFallback("current-leg")) {
+                settle({ kind: "failed", reason: "all-failed" });
+              }
+              return;
+            }
+            checkAllDone();
             return;
           }
+          currentDone = true;
           // M2：接口成功但无目标集已记 ok，不进失败账
           if (!interfaceOk && healthApi) pendingFails.push(healthApi);
           if (pool.length === 0 && mode !== "manual-source") { settle({ kind: "failed", reason: "no-candidate" }); return; }
@@ -2024,10 +2239,14 @@ function AppContent() {
       else if (!plan.useCurrent) settle({ kind: "failed", reason: "no-candidate" });
       // retry 延长总封顶：当前源预算到仍未落定落超时失败态
       if (plan.extendCurrent) {
-        later(() => settle({ kind: "failed", reason: "timeout" }), detailDeadlineMs);
+        later(() => {
+          if (!trySettleFallback("extend-deadline")) {
+            settle({ kind: "failed", reason: fallbacks.length > 0 ? "all-failed" : "timeout" });
+          }
+        }, detailDeadlineMs);
       }
     },
-    [beginSourceSwitch, fastestSourcePool, launchPlayer, recordHealthFail, recordHealthOk, isProxyNetworkError, abortSourceSwitchControllers, registerResolverTimer, unregisterResolverTimer, clearResolverTimers, showToast, t, tf, sourceProbes],
+    [beginSourceSwitch, fastestSourcePool, launchPlayer, recordHealthFail, recordHealthOk, recordPlayFailure, recordPlayOk, isProxyNetworkError, abortSourceSwitchControllers, registerResolverTimer, unregisterResolverTimer, clearResolverTimers, showToast, t, tf, sourceProbes, networkProxy.hls],
   );
 
   // CMS 条目播放（auto）：当前源先行、慢/失败自动换源池
@@ -2039,11 +2258,18 @@ function AppContent() {
   );
   const playItemWithDetail = useCallback(
     (item: VideoItem, ep: number) => {
-      // M4：缓存集表缺目标集（只有第1集续播第2集）进 resolver
-      // 取址补址，不得直开播放器拿第1集冒充/空流
-      if (item && item.cmsId && item.cmsSourceApi && !hasTargetEpisodeUrl(item, ep)) {
-        playCmsItem(item, ep);
-        return;
+      // 整改 H2：CMS 条目（详情缓存集表/继续观看等）一律走
+      // resolver（当前源腿验可播+熔断复核+池兜底），健康源也
+      // 不直开绕过验可播；仅非 CMS 条目（直播/导入直链）直开
+      if (item && item.cmsId && item.cmsSourceApi) {
+        const plan = planDirectOpen({
+          api: item.cmsSourceApi, playUrl: targetEpisodeUrl(item, ep),
+          ledger: Object.fromEntries(sourceHealthRef.current), now: Date.now(),
+        });
+        if (plan.action === "resolve") {
+          playCmsItem(item, ep);
+          return;
+        }
       }
       launchPlayer(item, ep);
     },
@@ -2194,7 +2420,9 @@ function AppContent() {
       if (!sk) return;
       logFeedback(`操作 播放骨架 选集点击: ${sk.item.title} 第${ep}集 attempt=${sk.attemptId}`);
       const resume = ep === sk.ep ? sk.resumeSeconds : 0;
-      if (hasTargetEpisodeUrl(sk.item, ep)) {
+      // 整改 H2：骨架选集 CMS 条目同样走 resolve 验可播/熔断复核，
+      // 缓存集表有目标集也不直开；非 CMS 直开
+      if (hasTargetEpisodeUrl(sk.item, ep) && !(sk.item.cmsId && sk.item.cmsSourceApi)) {
         setSkeletonSourcesOpen(false);
         launchPlayer(sk.item, ep, resume);
         return;
@@ -2243,6 +2471,13 @@ function AppContent() {
     },
     [showToast, t, myWatchlist, markPersistExplicit],
   );
+
+  // 历史身份查找：合并后条目 id 以最近源为准，旧源条目 id 查不到时
+  // 按规范化片名+年份兼容回落（同片不同入口续播不丢）
+  const findHistoryEntry = useCallback((target: VideoItem) => {
+    // 整改 Low：同名多版同源优先、异年无证据不猜（storage 纯函数）
+    return findHistoryEntryIn(watchHistory, target);
+  }, [watchHistory]);
 
   // 播放器历史回调：进度（Player 内已节流）/ 播完标记 / 换集
   const onPlayerProgress = useCallback(
@@ -2379,11 +2614,27 @@ function AppContent() {
         try {
           const hp = v(K_SOURCE_HEALTH) ? JSON.parse(v(K_SOURCE_HEALTH)) : null;
           if (hp && typeof hp === "object" && !Array.isArray(hp)) {
+            const stored: Record<string, SourceHealth> = {};
             for (const [k, hv] of Object.entries<any>(hp)) {
-              if (hv && typeof hv === "object" && !sourceHealthRef.current.has(k)) {
-                sourceHealthRef.current.set(k, { fails: Number(hv.fails) || 0, lastMs: sanitizeLastMs(hv.lastMs), lastFailAt: hv.lastFailAt, lastOkAt: hv.lastOkAt, unsupportedSearch: hv.unsupportedSearch === true });
+              if (hv && typeof hv === "object") {
+                stored[k] = {
+                  fails: Number(hv.fails) || 0, lastMs: sanitizeLastMs(hv.lastMs),
+                  lastFailAt: hv.lastFailAt, lastOkAt: hv.lastOkAt,
+                  unsupportedSearch: hv.unsupportedSearch === true,
+                  // 播放账旧 JSON 缺省兼容（无字段不注入，保持旧形态）
+                  ...(Number(hv.playFails) > 0 ? { playFails: Number(hv.playFails) } : {}),
+                  ...(typeof hv.playFailAt === "number" ? { playFailAt: hv.playFailAt } : {}),
+                  ...(typeof hv.playOkAt === "number" ? { playOkAt: hv.playOkAt } : {}),
+                  ...(typeof hv.lastPlayAttemptId === "string" ? { lastPlayAttemptId: hv.lastPlayAttemptId } : {}),
+                };
               }
             }
+            // 水合竞态合并（整改 M3）：同键取活动较新者，内存新账
+            // 不被旧存档覆盖、异键并集；合并后 prune 衰减/有界
+            sourceHealthRef.current = new Map(Object.entries(pruneHealthLedger(
+              mergeHealthLedgers(stored, Object.fromEntries(sourceHealthRef.current)),
+              Date.now(),
+            )));
           }
         } catch { /* 坏健康数据回退空 */ }
       }
@@ -5716,6 +5967,12 @@ function AppContent() {
     // 恢复出厂是显式清除：解除全部水合守卫，默认空值允许落盘
     hydrationFailedKeysRef.current.clear();
     hydrationExplicitKeysRef.current.clear();
+    // 恢复出厂清熔断账+会话集并落盘空账（整改 Low）
+    const healthReset = factoryResetHealthState();
+    sourceHealthRef.current = new Map(Object.entries(healthReset.ledger));
+    sessionFailedApisRef.current = new Set(healthReset.sessionFailedApis);
+    sessionFailedHostsRef.current = new Set(healthReset.sessionFailedHosts);
+    guardedSafeSet(K_SOURCE_HEALTH, JSON.stringify(healthReset.ledger));
     setVideoSources([]);
     setLiveSources([]);
     setLiveChannels({});
@@ -5760,7 +6017,7 @@ function AppContent() {
     setActiveDetailItem(null);
     setActivePlayerItem(null);
     switchTab("home");
-  }, [switchTab]);
+  }, [switchTab, guardedSafeSet]);
 
   // 底栏 YouTube 式：选中 Ionicons 填充、未选中 outline（Lu 2026-12-11 基线，无按压效果）
   const tabs: Array<{ id: TabId; label: string; icon: keyof typeof Ionicons.glyphMap; iconOutline: keyof typeof Ionicons.glyphMap }> = [
@@ -6037,7 +6294,7 @@ function AppContent() {
           lang={lang}
           t={t}
           tf={tf}
-          histEntry={watchHistory.find((x) => x.id === activeDetailItem.id) || null}
+          histEntry={findHistoryEntry(activeDetailItem)}
           myWatchlist={myWatchlist}
           onToggleWatchlist={toggleWatchlist}
           videoSources={videoSources}
@@ -6081,8 +6338,8 @@ function AppContent() {
             if (resumeOverride && resumeOverride.itemId === activePlayerItem.id && resumeOverride.ep === selectedEpisode) {
               return resumeOverride.seconds;
             }
-            const entry = watchHistory.find((x) => x.id === activePlayerItem.id);
-            return entry && typeof entry.lastPositionSeconds === "number" && entry.lastPositionSeconds > 5 && entry.currentEpisode === selectedEpisode
+            const entry = findHistoryEntry(activePlayerItem);
+            return entry && typeof entry.lastPositionSeconds === "number" && entry.lastPositionSeconds > 0 && entry.currentEpisode === selectedEpisode
               ? entry.lastPositionSeconds
               : 0;
           })()}
@@ -6096,6 +6353,8 @@ function AppContent() {
             item: activePlayerItem, ep: selectedEpisode, resumeSeconds,
             origin: "player-failed", mode: "auto-switch", excludeApis,
           })}
+          onPlaybackError={recordPlayFailure}
+          onPlaybackOk={recordPlayOk}
           switchFastestDisabled={fastestSourcePool(activePlayerItem).length === 0}
           switchFastestHidden={String(activePlayerItem.id || "").startsWith("live-") || activePlayerItem.category === "直播"}
           accessibilityHidden={!!playerSkeleton}

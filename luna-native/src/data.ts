@@ -659,6 +659,27 @@ function recordSourceRoute(key: string, route: "direct" | "proxy" | null) {
 // 竞速选项（五问题 P1）：是否竞速由调用方显式声明，不再只靠 URL 猜测；
 // 默认保持现状（带 ac= 的 CMS 请求竞速、interactive 才记路由、记忆路
 // 独占 60% 预算）。豆瓣显式 race+hedgeMs 上限+recordRoute+isUsable。
+export type RouteLegInfo = {
+  route: "direct" | "proxy";
+  ms: number;
+  // aborted：竞速落败在途腿被胜者取消，不记 fail（整改 M7）
+  outcome: "win" | "fail" | "timeout" | "aborted";
+  errorKind?: string;
+  // searchCmsByTitle 两段标记：list / fallback（整改 M7 累计回报）
+  stage?: string;
+};
+export type RouteInfo = { route: "direct" | "proxy"; ms: number; legs: RouteLegInfo[] };
+// 腿错误分类（脱敏短码）：dns/timeout/http-<码>/network/abort
+export function routeLegErrorKind(e: unknown): string {
+  const err = e as { name?: unknown; message?: unknown; __lunaTimeoutMs?: unknown } | null;
+  const msg = String(err?.message ?? e ?? "");
+  if (isDnsFailureMessage(msg)) return "dns";
+  if (typeof err?.__lunaTimeoutMs === "number" || err?.name === "QueueTimeoutError") return "timeout";
+  const m = msg.match(/HTTP\s*(\d+)/);
+  if (m) return `http-${m[1]}`;
+  if (err?.name === "AbortError") return "abort";
+  return "network";
+}
 export type FetchJsonOptions = {
   race?: boolean;
   hedgeMs?: number;
@@ -668,9 +689,14 @@ export type FetchJsonOptions = {
   rememberedHedgeMs?: number;
   recordRoute?: boolean;
   isUsable?: (d: any) => boolean;
-  onRoute?: (info: { route: "direct" | "proxy"; ms: number }) => void;
+  // CR-20261231：onRoute 附双腿耗时/结果/错误类（脱敏：legs 只带
+  // route/ms/outcome/errorKind，不含 URL/token），池 attempt 日志
+  // 据此分因（源站不可达/路由/预算），不再「原因未知全超时」
+  onRoute?: (info: RouteInfo) => void;
   // 换源池下一波专用槽位旁路（审查 H1，见 fetchJson 注释）
   bypassSlot?: boolean;
+  // 腿阶段标记（searchCmsByTitle list/fallback），写入 legs.stage
+  stage?: string;
 };
 
 // 经通用代理转发（proxyBase 为空时用 App 注入的当前通用代理；都为空则直连）。
@@ -678,7 +704,29 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
   const proxy = (proxyBase || currentGeneralProxy || "").trim();
   const raceEnabled = opts?.race ?? /[?&]ac=/.test(rawUrl);
   if (!proxy || !raceEnabled) {
-    return fetchJson(proxyFetchUrl(rawUrl, proxy), authToken, timeoutMs, signal, priority, onQueueWait, { bypassSlot: opts?.bypassSlot });
+    if (!opts?.onRoute) {
+      return fetchJson(proxyFetchUrl(rawUrl, proxy), authToken, timeoutMs, signal, priority, onQueueWait, { bypassSlot: opts?.bypassSlot });
+    }
+    const route: "direct" | "proxy" = proxy ? "proxy" : "direct";
+    const t0 = Date.now();
+    try {
+      const d = await fetchJson(proxyFetchUrl(rawUrl, proxy), authToken, timeoutMs, signal, priority, onQueueWait, { bypassSlot: opts?.bypassSlot });
+      const ms = Date.now() - t0;
+      opts.onRoute({ route, ms, legs: [{ route, ms, outcome: "win", ...(opts.stage ? { stage: opts.stage } : {}) }] });
+      return d;
+    } catch (e) {
+      const ms = Date.now() - t0;
+      const errorKind = routeLegErrorKind(e);
+      opts.onRoute({
+        route, ms,
+        legs: [{
+          route, ms,
+          outcome: errorKind === "timeout" ? "timeout" : errorKind === "abort" ? "aborted" : "fail",
+          errorKind, ...(opts.stage ? { stage: opts.stage } : {}),
+        }],
+      });
+      throw e;
+    }
   }
   const key = sourceRouteKey(rawUrl);
   const remembered = sourceRoutes[key];
@@ -722,6 +770,33 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
       let unusableData: any = undefined;
       let hasUnusable = false;
       const recordRoute = opts?.recordRoute ?? priority === "interactive";
+      // 双腿记录（CR-20261231）：每腿启动时刻/落定结果，win/fail 时
+      // 经 onRoute 回报（在途落败腿记 fail/abort，耗时至落定时刻）
+      const legStart: Partial<Record<"direct" | "proxy", number>> = {};
+      const legDone: Partial<Record<"direct" | "proxy", RouteLegInfo>> = {};
+      const markLeg = (route: "direct" | "proxy", outcome: RouteLegInfo["outcome"], errorKind?: string) => {
+        if (legDone[route]) return;
+        legDone[route] = {
+          route,
+          ms: Math.max(0, Date.now() - (legStart[route] ?? t0)),
+          outcome,
+          ...(errorKind ? { errorKind } : {}),
+          ...(opts?.stage ? { stage: opts.stage } : {}),
+        };
+      };
+      const emitRoute = (route: "direct" | "proxy") => {
+        if (!opts?.onRoute) return;
+        (["direct", "proxy"] as const).forEach((r) => {
+          if (legStart[r] !== undefined && !legDone[r]) markLeg(r, "aborted", "abort");
+        });
+        opts.onRoute({
+          route,
+          ms: Date.now() - t0,
+          legs: (["direct", "proxy"] as const)
+            .filter((r) => legDone[r])
+            .map((r) => legDone[r] as RouteLegInfo),
+        });
+      };
       const firstCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
       const secondCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
       const onOuterAbort = () => { firstCtrl?.abort(); secondCtrl?.abort(); };
@@ -737,7 +812,8 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
         cleanup();
         (route === first ? secondCtrl : firstCtrl)?.abort();
         if (!signal?.aborted && recordRoute) recordSourceRoute(key, route);
-        opts?.onRoute?.({ route, ms: Date.now() - t0 });
+        markLeg(route, "win");
+        emitRoute(route);
         resolve(d);
       };
       const fail = () => {
@@ -748,7 +824,7 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
         // 空+确定性/空 resolve 空落失败行；外部 abort 不 resolve
         if (hasUnusable && !signal?.aborted) {
           const errs = [firstErr, secondErr].filter(Boolean);
-          if (!errs.some((e: any) => isRetryableFetchError(e))) { resolve(unusableData); return; }
+          if (!errs.some((e: any) => isRetryableFetchError(e))) { emitRoute(first); resolve(unusableData); return; }
         }
         // 两路都失败才算源失败；清记忆下次重新竞速（后台不清，复审 M4）
         if (!signal?.aborted && recordRoute) recordSourceRoute(key, null);
@@ -773,6 +849,7 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
           .filter((v: any) => typeof v === "number");
         if (raVals.length) aggErr.__lunaRetryAfterMs = Math.max(...raVals);
         if (legErrors.length > 1) aggErr.__lunaLegErrors = legErrors;
+        emitRoute(first);
         reject(aggErr);
       };
       const onUnusable = (d: any, isFirst: boolean) => {
@@ -796,15 +873,18 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
         // C1：先行路不可用（空响应）也算已落定，预算耗尽须回不可用
         // 响应落定，不得只等 firstErr 而悬挂泄漏全局槽
         if (remain <= 0) { if (firstErr || hasUnusable) fail(); return; }
+        legStart[second] = Date.now();
         runLeg(second, secondCtrl?.signal, remain)
           .then((d) => {
             secondDone = true;
-            if (opts?.isUsable && !opts.isUsable(d)) { onUnusable(d, false); return; }
+            if (opts?.isUsable && !opts.isUsable(d)) { markLeg(second, "fail", "unusable"); onUnusable(d, false); return; }
             win(second, d);
           })
           .catch((e) => {
             secondDone = true;
             secondErr = e;
+            const kind = routeLegErrorKind(e);
+            markLeg(second, kind === "timeout" ? "timeout" : kind === "abort" ? "aborted" : "fail", kind);
             // C1：先行路已回不可用响应时对冲路失败/超时即落定（回
             // 不可用响应）；先行路仍在途时等其胜负，不提前失败
             if (firstErr || hasUnusable || signal?.aborted) fail();
@@ -822,15 +902,18 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
         ? null
         : setTimeout(startSecond, Math.min(rememberedHedge ?? hedgeCap ?? ROUTE_RACE_DELAY_MS, Math.max(1, budget - 1)));
       const firstBudget = fresh && hedgeCap === null && rememberedHedge === null ? Math.max(1, Math.ceil(budget * 0.6)) : budget;
+      legStart[first] = Date.now();
       runLeg(first, firstCtrl?.signal, firstBudget)
         .then((d) => {
           firstDone = true;
-          if (opts?.isUsable && !opts.isUsable(d)) { onUnusable(d, true); return; }
+          if (opts?.isUsable && !opts.isUsable(d)) { markLeg(first, "fail", "unusable"); onUnusable(d, true); return; }
           win(first, d);
         })
         .catch((e) => {
           firstDone = true;
           firstErr = e;
+          const kind = routeLegErrorKind(e);
+          markLeg(first, kind === "timeout" ? "timeout" : kind === "abort" ? "aborted" : "fail", kind);
           if (done) return;
           if (signal?.aborted) { fail(); return; }
           // 先行路先失败不等 800ms，立即对冲另一路
@@ -853,14 +936,20 @@ export async function fetchJsonViaProxy(rawUrl: string, proxyBase = "", authToke
 // （每条 vod_pic 与 vod_year 皆空）或首条字段缺失（undefined/null）。
 // 合法空值（vod_pic:"" 无海报、vod_year:0 年份未知，单字段为空）
 // 不触发整源回落，非首条个别缺字段也不回落。两段共享 timeoutMs
-// 预算，list 段最多占 60% 给回落留时间；回落结果按 vod_id/片名合并
+// 预算，list 段固定地板 4000ms（CR-20261231，不再 60% 切分）；回落结果按 vod_id/片名合并
 // 补字段，不丢 list 已有条目。
 export type SearchCmsOptions = {
   // 搜索路径（方案 A）：list 腿上限由调用方按有效预算公式给定
   // listCap=clamp(effective-1500,3000,4000)，不再按总预算 60% 切分；
-  // 不传维持现有 60% 分段（豆瓣匹配/播放取址/探活不受影响）。
+  // 整改 M7：池路径（reserveMs 在场）默认固定地板 4000ms（旧
+  // 60% 切分使池候选恒约 4.8s 被帽截断）；非池默认 60% 腿帽。
+  // 显式值优先。
   listCapMs?: number;
+  // 池路径不传默认 1500（记忆路 1.5s 未回即对冲）；非池不套
+  // 1500，记忆路 60% 独占后对冲（整改 M7）；显式值优先
   rememberedHedgeMs?: number;
+  // 胜出路由+双腿耗时/结果（脱敏），池 attempt 日志分因用
+  onRoute?: (info: RouteInfo) => void;
   // 换源池下一波专用槽位旁路（审查 H1），list/回落两腿同口径
   bypassSlot?: boolean;
   // 搜索段预留（审查 H1 后半）：回落腿不得吃满 timeoutMs，须给
@@ -873,13 +962,35 @@ export async function searchCmsByTitle(api: string, title: string, timeoutMs: nu
   const wd = encodeURIComponent(title);
   const t0 = Date.now();
   let queueWaitMs = 0;
+  // 整改 M7 默认口径只属池路径：opts.reserveMs 在场（换源池）才
+  // list 地板 4000 + rememberedHedge 1500；非池默认回旧口径
+  // list 腿 60% 腿帽、记忆路 60% 独占后对冲，不外溢搜索/详情
+  // 等非池调用方。显式 listCapMs/rememberedHedgeMs 仍优先。
+  const isPoolPath = !!opts && opts.reserveMs !== undefined;
   const listMs = typeof opts?.listCapMs === "number" && opts.listCapMs > 0
     ? Math.max(1, Math.min(timeoutMs, Math.ceil(opts.listCapMs)))
-    : Math.max(1, Math.ceil(timeoutMs * 0.6));
-  const fetchOpts: FetchJsonOptions | undefined = (opts?.rememberedHedgeMs || opts?.bypassSlot)
-    ? { rememberedHedgeMs: opts?.rememberedHedgeMs, bypassSlot: opts?.bypassSlot } : undefined;
+    : isPoolPath
+      ? Math.max(1, Math.min(timeoutMs, 4000))
+      : Math.max(1, Math.min(timeoutMs, Math.ceil(timeoutMs * 0.6)));
+  // onRoute 累计 list+回落两段 legs（leg 带 stage），末次回报含
+  // 全程双腿，不只记末腿（整改 M7）
+  const routeLegs: RouteLegInfo[] = [];
+  const cumulativeOnRoute = opts?.onRoute
+    ? (info: RouteInfo) => {
+        routeLegs.push(...info.legs);
+        opts.onRoute?.({ route: info.route, ms: info.ms, legs: [...routeLegs] });
+      }
+    : undefined;
+  const fetchOptsFor = (stage: string): FetchJsonOptions => ({
+    rememberedHedgeMs: typeof opts?.rememberedHedgeMs === "number" && opts.rememberedHedgeMs > 0
+      ? opts.rememberedHedgeMs
+      : isPoolPath ? 1500 : undefined,
+    bypassSlot: opts?.bypassSlot,
+    onRoute: cumulativeOnRoute,
+    stage,
+  });
   // L-A：每腿取槽后回调本腿排队等待，调用方记健康耗时时扣除
-  const d = await fetchJsonViaProxy(`${base}?ac=list&wd=${wd}`, "", "", listMs, signal, priority, (ms) => { queueWaitMs = ms; onSlotAcquired?.(ms); }, fetchOpts);
+  const d = await fetchJsonViaProxy(`${base}?ac=list&wd=${wd}`, "", "", listMs, signal, priority, (ms) => { queueWaitMs = ms; onSlotAcquired?.(ms); }, fetchOptsFor("list"));
   const list = sanitizeCmsList(d?.list);
   const norm = (x: any) => String(x || "").toLowerCase().replace(/[\s·・:：\-—_()（）【】\[\]]/g, "");
   const q = norm(title);
@@ -927,7 +1038,7 @@ export async function searchCmsByTitle(api: string, title: string, timeoutMs: nu
   if (remain <= 0) return markShape(d);
   let d2: any;
   try {
-    d2 = await fetchJsonViaProxy(`${base}?ac=videolist&wd=${wd}`, "", "", remain, signal, priority, (ms) => onSlotAcquired?.(ms), fetchOpts);
+    d2 = await fetchJsonViaProxy(`${base}?ac=videolist&wd=${wd}`, "", "", remain, signal, priority, (ms) => onSlotAcquired?.(ms), fetchOptsFor("fallback"));
   } catch (e) {
     if (signal?.aborted) throw e;
     return markShape(d); // 回落失败保留 list 结果（形状错误带标记），不把已有结果变失败

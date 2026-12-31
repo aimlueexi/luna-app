@@ -1,7 +1,10 @@
 // 帮助与反馈页：诊断日志开关（绑定 feedbackLog 模块状态）、问题描述
 // （提示注明编号 + 截图含屏幕/描述输入的敏感提示）、导出反馈报告
-// （自动截图 + 当前状态 + 环形日志打包 zip 经系统分享；截图失败降级
-// 为状态+日志；分享后 zip 不立即删、延到下次导出清理）、清空日志
+// （自动截图 + 当前状态 + 环形日志打包 zip；CR-20261231 双通道：
+// 默认「保存到下载」经 StorageAccessFramework 选目录写入（不走
+// shareAsync，避微信 Activity 压入 Luna 任务栈只能杀进程），
+// 「分享」为可选次选走系统分享；截图失败降级为状态+日志；分享后
+// zip 不立即删、延到下次导出清理）、清空日志
 // （二次确认）。
 // 状态文件只含计数/开关/版本等，不含访问密码哈希、代理地址等秘密；
 // 描述与日志经 feedbackLog 脱敏口径处理后入包。
@@ -11,7 +14,7 @@ import { Dimensions, Platform, Pressable, StyleSheet, Text, TextInput, View } fr
 import { Feather } from "@expo/vector-icons";
 import { captureScreen } from "react-native-view-shot";
 import { strToU8, zipSync } from "fflate";
-import { EncodingType, cacheDirectory, deleteAsync, readAsStringAsync, writeAsStringAsync } from "expo-file-system/legacy";
+import { EncodingType, StorageAccessFramework, cacheDirectory, deleteAsync, readAsStringAsync, writeAsStringAsync } from "expo-file-system/legacy";
 import { isAvailableAsync, shareAsync } from "expo-sharing";
 import type { AppCtx } from "./ctx";
 import { SettingSwitch } from "./Profile";
@@ -137,9 +140,9 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
     showToast(t("feedbackCleared"));
   };
 
-  const exportReport = async () => {
+  const exportReport = async (channel: "save" | "share") => {
     if (exportingRef.current || !hydrated) return;
-    logFeedback("操作 帮助与反馈 导出 开始点击");
+    logFeedback(`操作 帮助与反馈 导出 开始点击 通道=${channel === "save" ? "保存到下载" : "分享"}`);
     setConfirmClear(false);
     exportingRef.current = true;
     setExporting(true);
@@ -245,9 +248,50 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
       const stamp = iso.replace(/[-:T]/g, "").slice(0, 14);
       const ms = iso.slice(20, 23);
       const rand = Math.random().toString(36).slice(2, 8).padEnd(6, "0");
-      const uri = `${cacheDirectory ?? ""}luna-feedback-${stamp}-${ms}-${rand}.zip`;
+      const fileName = `luna-feedback-${stamp}-${ms}-${rand}.zip`;
+      const uri = `${cacheDirectory ?? ""}${fileName}`;
       zipUri = uri;
       await writeAsStringAsync(uri, bytesToBase64(zip), { encoding: EncodingType.Base64 });
+      if (channel === "save") {
+        // 默认通道：SAF 选目录写入 zip，不调 shareAsync（分享任务栈
+        // 劫持根治）；授权被拒/取消不假报成功、不自动改走分享。
+        // SAF 懒加载：SDK58 主入口未导出 SAF 时回落 legacy 静态导入
+        const saf: typeof StorageAccessFramework = (() => {
+          try {
+            return require("expo-file-system").StorageAccessFramework ?? StorageAccessFramework;
+          } catch {
+            return StorageAccessFramework;
+          }
+        })();
+        const perm = await saf.requestDirectoryPermissionsAsync();
+        if (!perm.granted || !perm.directoryUri) {
+          logFeedback("操作 帮助与反馈 保存到下载 目录授权被拒或取消，未保存");
+          showToast(t("feedbackExportFailed"));
+          return;
+        }
+        const savedUri = await saf.createFileAsync(
+          perm.directoryUri, fileName, "application/zip",
+        );
+        try {
+          await saf.writeAsStringAsync(savedUri, bytesToBase64(zip), {
+            encoding: EncodingType.Base64,
+          });
+        } catch (writeErr) {
+          // 整改 M9：createFile 成功但 write 失败须删除残文件，
+          // 不留 0 字节假包、不假报成功
+          try {
+            const safDelete = (saf as { deleteAsync?: (uri: string, opts?: object) => Promise<void> }).deleteAsync;
+            if (safDelete) await safDelete(savedUri, { idempotent: true });
+            else await deleteAsync(savedUri, { idempotent: true });
+          } catch { /* 删残失败不掩盖写失败 */ }
+          throw writeErr;
+        }
+        logFeedback("操作 帮助与反馈 导出反馈报告已保存到所选目录");
+        if (getFeedbackDraft() === description) setDescription("");
+        showToast(t("feedbackSavedToDownloads"));
+        void flushFeedbackLogs();
+        return;
+      }
       if (await isAvailableAsync()) {
         await shareAsync(uri, { mimeType: "application/zip", dialogTitle: t("feedbackExport") });
         shared = true;
@@ -314,13 +358,23 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
       <Text style={styles.count}>{tf("feedbackLogCount", { v0: logCount })}</Text>
       <Pressable
         style={[styles.exportBtn, exportDisabled ? styles.btnDisabled : null]}
-        accessibilityLabel={t("feedbackExport")}
+        accessibilityLabel={t("feedbackSaveToDownloads")}
         accessibilityState={{ disabled: exportDisabled }}
         disabled={exportDisabled}
-        onPress={() => void exportReport()}
+        onPress={() => void exportReport("save")}
       >
-        <Feather name="share-2" size={17} color={C.onPurple} />
-        <Text style={styles.exportText}>{exporting ? t("feedbackExporting") : t("feedbackExport")}</Text>
+        <Feather name="download" size={17} color={C.onPurple} />
+        <Text style={styles.exportText}>{exporting ? t("feedbackExporting") : t("feedbackSaveToDownloads")}</Text>
+      </Pressable>
+      <Pressable
+        style={[styles.shareBtn, exportDisabled ? styles.btnDisabled : null]}
+        accessibilityLabel={t("feedbackShare")}
+        accessibilityState={{ disabled: exportDisabled }}
+        disabled={exportDisabled}
+        onPress={() => void exportReport("share")}
+      >
+        <Feather name="share-2" size={16} color={C.text} />
+        <Text style={styles.shareText}>{t("feedbackShare")}</Text>
       </Pressable>
       <Pressable
         style={[styles.clearBtn, clearDisabled ? styles.btnDisabled : null]}
@@ -390,6 +444,17 @@ const makeStyles = (C: ThemeTokens) =>
     },
     btnDisabled: { opacity: 0.55 },
     exportText: { color: C.onPurple, fontSize: 15, fontWeight: "600" },
+    shareBtn: {
+      backgroundColor: C.surface2,
+      borderRadius: 12,
+      minHeight: 48,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 8,
+      marginTop: 8,
+    },
+    shareText: { color: C.text, fontSize: 15, fontWeight: "600" },
     clearBtn: {
       minHeight: 48,
       flexDirection: "row",

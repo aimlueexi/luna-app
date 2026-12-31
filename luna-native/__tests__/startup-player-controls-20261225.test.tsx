@@ -73,7 +73,7 @@ import { fetchSourceLatest, setProxyBases } from "../src/data";
 import { PlayerPage } from "../src/Player";
 import { tr, trf } from "../src/i18n";
 import { clearFeedbackLogs, getFeedbackLogs, setFeedbackEnabled } from "../src/feedbackLog";
-import { installFetch, jsonRes, makeFetchMock, textRes } from "./mock-fetch";
+import { installFetch, jsonRes, makeFetchMock, playableStreamRes, textRes } from "./mock-fetch";
 
 declare const __dirname: string;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -172,6 +172,9 @@ const appFetch = makeFetchMock(async (u) => {
     });
   }
   if (u.includes("search_subjects")) return jsonRes({ subjects: [] });
+  // CR-20261231 验可播：a.com 清单+非空分片可达才开播（旧 mock 流 404 判 unplayable 永不进播放器）
+  const stream = playableStreamRes(u);
+  if (stream) return stream;
   return jsonRes({}, 404);
 });
 

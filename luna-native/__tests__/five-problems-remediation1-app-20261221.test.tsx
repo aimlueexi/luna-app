@@ -98,7 +98,10 @@ const mockFetch = jest.fn(async (url: string, init?: any) => {
     const r = categoryRule(u, init);
     if (r !== undefined) return r;
   }
-  if (u.endsWith(".m3u8")) return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
+  // 2026-12-31 验可播：A（初始）/C（池赢家）清单可达判可播，B 流 404 实证不可播
+  if (u.endsWith(".m3u8")) return u.includes("b.com/")
+    ? { ok: false, status: 404, json: async () => ({}), text: async () => "" }
+    : { ok: true, status: 200, headers: { get: () => "application/vnd.apple.mpegurl" }, json: async () => ({}), text: async () => "#EXTM3U\n#EXTINF:6,\nseg1.ts\n" };
   if (u.endsWith(".ts")) return { ok: true, status: 206, json: async () => ({}), text: async () => "" };
   if (u.includes("cms-a.example.com") && u.includes("ids=701")) {
     if (aMode === "gate") return aGate.promise;
@@ -189,7 +192,7 @@ const advance = async (ms: number) => {
 
 describe("M1 自动切源走换源池", () => {
   it("播放报错且探活流层全失败：池按名查 B/C 两源，C 胜出续播第2集", async () => {
-    // 探活（ac=videolist&wd）B/C 都命中但流 404 → streamfail，无探活赢家；
+    // 探活 B 命中但流 404 → streamfail；C 流可播。池搜索仍须按名查 B/C（验可播不替代池竞速）；
     // 池搜索（ac=list&wd）B 无此片、C 有此片。只靠探活选单源则永不切。
     searchRule = (host, u) => {
       if (u.includes("ac=list")) {

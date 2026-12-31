@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Share } from "react-native";
 import App from "../App";
-import { flushAsync, installFetch, makeFetchMock } from "./mock-fetch";
+import { flushAsync, installFetch, makeFetchMock, playableStreamRes } from "./mock-fetch";
 import { checkStreamAlive } from "../src/probe";
 import { fetchWithTimeout } from "../src/data";
 
@@ -74,6 +74,9 @@ const mockFetch = makeFetchMock(async (u) => {
   if ((u.includes("ac=list") || u.includes("ac=videolist")))
     return { ok: true, status: 200, json: async () => ({ list: [{ vod_id: 601, vod_name: "播放测试剧", vod_pic: "", type_name: "电视剧", vod_year: 2024, vod_hits: 10, vod_play_url: eps3 }], class: [{ type_id: 2, type_name: "电视剧" }], pagecount: 1 }), text: async () => "" };
   if (u.includes("search_subjects")) return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };
+  // CR-20261231 验可播：清单+非空分片（旧 mock 流 404 永不进播放器）
+  const stream = playableStreamRes(u);
+  if (stream) return stream;
   return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
 });
 

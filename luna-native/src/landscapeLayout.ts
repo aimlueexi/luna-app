@@ -1,4 +1,5 @@
 // 横屏布局纯函数（包B L15/L16）：抽屉/Toast 按窗口方向适配，纯函数可测。
+import { darkTokens } from "./theme";
 
 export type Insets = { top: number; left: number; right: number; bottom: number };
 
@@ -175,5 +176,73 @@ export function playerGeometry(input: PlayerGeometryInput) {
     subtitleGap, hudShiftUp,
     subtitleCompact, subtitleTiny, subtitleFontSize, subtitleLineHeight,
     spinnerSize, spinnerShiftUp, spinnerGap,
+  };
+}
+
+// ---- CR-20261231 横屏几何：fit 纯黑对称 / fill 无黑边（Lu 拍板）----
+// 视频区以窗口尺寸为单一事实源，insets 只垫控件不吃视频区（挖孔
+// 单侧 inset 不得造成单侧黑边）；fit 按视频比例 contain 居中，
+// 左右/上下黑边对称且纯黑（不再深蓝带）；fill cover 撑满黑边 0。
+export function landscapeVideoGeometry(input: {
+  w: number;
+  h: number;
+  videoAspect?: number;
+  aspect: "fit" | "fill";
+  insets: Insets;
+}): {
+  contentFit: "contain" | "cover";
+  videoW: number;
+  videoH: number;
+  leftBar: number;
+  rightBar: number;
+  topBar: number;
+  bottomBar: number;
+  barColor: string;
+  // 整改 M8：实测比例或 null + 是否假设 16:9（日志明示不冒充实测）
+  videoAspect: number | null;
+  aspectAssumed: boolean;
+} {
+  void input.insets; // insets 不吃视频区，仅控件避让（Player 顶/底栏）
+  const w = Math.max(0, input.w || 0);
+  const h = Math.max(0, input.h || 0);
+  const measured =
+    typeof input.videoAspect === "number" && Number.isFinite(input.videoAspect) && input.videoAspect > 0
+      ? input.videoAspect
+      : null;
+  const va = measured ?? 16 / 9;
+  if (input.aspect === "fill") {
+    return {
+      contentFit: "cover",
+      videoW: w,
+      videoH: h,
+      leftBar: 0,
+      rightBar: 0,
+      topBar: 0,
+      bottomBar: 0,
+      barColor: darkTokens.playerBg,
+      videoAspect: measured,
+      aspectAssumed: measured === null,
+    };
+  }
+  // contain：宽高比更宽则高贴满、左右柱边；更窄则宽贴满、上下边
+  let videoW = w;
+  let videoH = w / va;
+  if (videoH > h) {
+    videoH = h;
+    videoW = h * va;
+  }
+  const sideBar = Math.max(0, (w - videoW) / 2);
+  const vertBar = Math.max(0, (h - videoH) / 2);
+  return {
+    contentFit: "contain",
+    videoW,
+    videoH,
+    leftBar: sideBar,
+    rightBar: sideBar,
+    topBar: vertBar,
+    bottomBar: vertBar,
+    barColor: darkTokens.playerBg,
+    videoAspect: measured,
+    aspectAssumed: measured === null,
   };
 }

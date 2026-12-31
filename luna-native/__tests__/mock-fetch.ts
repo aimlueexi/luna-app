@@ -13,6 +13,21 @@ export function jsonRes(body: any, status = 200) {
   return { ok: status >= 200 && status < 300, status, json: async () => body, text: async () => "" };
 }
 
+/**
+ * 验可播真实流桩（CR-20261231 口径）：清单首行 #EXTM3U+子行，
+ * 分片非空 TS 同步字节（0x47 0x40…）。旧 mock 只回清单+空分片
+ * 会被判 segment-empty unknown、只回 404 会被判 unplayable，
+ * 均非被测行为本身；需要坏流的用例仍在各自 rule 里显式回
+ * 404/HTML/空体，不经此 helper。
+ */
+export const M3U8_PLAYLIST = "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:6,\nseg1.ts\n";
+export const TS_SEGMENT_TEXT = "\x47\x40\x00\x10" + "\x00".repeat(184);
+export function playableStreamRes(u: string) {
+  if (/\.m3u8($|\?)/.test(u)) return textRes(M3U8_PLAYLIST);
+  if (/\.ts($|\?)/.test(u)) return textRes(TS_SEGMENT_TEXT, 206);
+  return null;
+}
+
 /** 文本响应桩（m3u8/m3u/EPG 等） */
 export function textRes(text: string, status = 200) {
   return { ok: status >= 200 && status < 300, status, json: async () => ({}), text: async () => text };

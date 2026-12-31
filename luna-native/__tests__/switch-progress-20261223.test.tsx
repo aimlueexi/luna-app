@@ -103,6 +103,9 @@ const mockFetch = jest.fn(async (url: string, init?: any) => {
     if (r !== undefined) return r;
   }
   if (u.includes("search_subjects")) return res({ subjects: [] });
+  // 2026-12-31 验可播：池赢家 d.com 清单+分片可达才开播（旧 mock 流落空期望开播已废）
+  if (u.includes("d.com/") && u.endsWith(".m3u8")) return { ok: true, status: 200, headers: { get: () => "application/vnd.apple.mpegurl" }, json: async () => ({}), text: async () => "#EXTM3U\n#EXTINF:6,\nseg1.ts\n" };
+  if (u.includes("d.com/") && u.endsWith(".ts")) return { ok: true, status: 206, headers: { get: () => "video/mp2t" }, json: async () => ({}), text: async () => "\x47\x40\x00\x10segment" }; // CR-20261231 分片非空（空体 unknown 不落赢家）
   return res({ list: [], class: [] });
 });
 const wdFrom = (h: string) =>

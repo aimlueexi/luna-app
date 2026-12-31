@@ -1242,8 +1242,8 @@ describe("整页骨架（修前红）", () => {
 });
 
 // ================= 退步3 慢源被切：探候选首分片更慢不切 =================
-// 架构师：探活提前 attempt 后 2 秒启动；8 秒决策候选 probe.ms<4000
-// 切、否则延期 12 秒复核/15 秒硬切；中途缓冲 15 秒延期 19 秒硬切；
+// 2026-12-31 新口径：探活起播即启动；partial 不延期到点即切；
+// slow-confirmed 短延期硬上限 +2 秒（首帧 8→10 秒、中途缓冲 15→17 秒）；
 // error 绕门控立即切；延期不烧自动切上限。假时钟推进真实阈值。
 describe("退步3 慢源延期切源（修前红）", () => {
   beforeEach(() => {
@@ -1257,10 +1257,10 @@ describe("退步3 慢源延期切源（修前红）", () => {
   const slowCandidate = { s2: { status: "ok", ms: 5000, streamMs: 5000, hit: { title: "播放测试剧", year: "2024", episodes: 3, episodeUrls: ["https://b.com/1.m3u8", "https://b.com/2.m3u8", "https://b.com/3.m3u8"] } } }; // M1 命中证据
   const fastCandidate = { s2: { status: "ok", ms: 1000, hit: { title: "播放测试剧", year: "2024", episodes: 3, episodeUrls: ["https://b.com/1.m3u8", "https://b.com/2.m3u8", "https://b.com/3.m3u8"] } } };
 
-  it("R3a 探活提前：attempt后2秒启动probe（无loading事件也探），2秒前不探", async () => {
+  it("R3a 探活提前：起播1秒未出画面启动probe（无loading事件也探，不等旧2秒）", async () => {
     const { probe } = await renderPlayer({ probes: fastCandidate });
-    await advance(1999);
-    expect(probe).not.toHaveBeenCalled();
+    await advance(999);
+    expect(probe).not.toHaveBeenCalled(); // 健康起播1秒内出画面不白探全源
     await advance(1);
     expect(probe).toHaveBeenCalled();
     expect(probe.mock.calls[0][0]).toBe("播放测试剧");
@@ -1274,23 +1274,21 @@ describe("退步3 慢源延期切源（修前红）", () => {
     expect(onAutoSwitch).toHaveBeenCalledTimes(1);
   });
 
-  it("R3c 候选慢(streamMs>=4000)：8/12秒不切，慢源10秒出画面得救不切", async () => {
+  it("R3c 候选慢(streamMs>=4000)：8秒不切，+2秒硬上限前出画面得救不切", async () => {
     const { onAutoSwitch } = await renderPlayer({ probes: slowCandidate });
     await advance(8000);
     expect(onAutoSwitch).not.toHaveBeenCalled();
-    await advance(2000); // t=10s 慢源出画面
+    await advance(1999); // t=9.999s 硬上限(10s)前慢源出画面
     await emit("statusChange", { status: "readyToPlay" });
     await advance(10000);
     expect(onAutoSwitch).not.toHaveBeenCalled();
   });
 
-  it("R3d 候选慢且始终无画面：延期至15秒硬切恰1次", async () => {
+  it("R3d 候选慢且始终无画面：延期至10秒硬切恰1次（8+2）", async () => {
     const { onAutoSwitch } = await renderPlayer({ probes: slowCandidate });
-    await advance(12000);
+    await advance(9999);
     expect(onAutoSwitch).not.toHaveBeenCalled();
-    await advance(2999);
-    expect(onAutoSwitch).not.toHaveBeenCalled();
-    await advance(1); // t=15s 硬切
+    await advance(1); // t=10s 硬切（旧口径 15s 已废）
     expect(onAutoSwitch).toHaveBeenCalledTimes(1);
   });
 
@@ -1300,13 +1298,13 @@ describe("退步3 慢源延期切源（修前红）", () => {
     expect(onAutoSwitch).not.toHaveBeenCalled();
   });
 
-  it("R3f 中途缓冲候选慢：15秒延期、恢复得救；不恢复19秒硬切", async () => {
+  it("R3f 中途缓冲候选慢：15秒延期+2硬上限内恢复得救；不恢复17秒硬切", async () => {
     const first = await renderPlayer({ probes: slowCandidate });
     await emit("statusChange", { status: "readyToPlay" });
     await emit("statusChange", { status: "loading" });
-    await advance(15000);
+    await advance(16999);
     expect(first.onAutoSwitch).not.toHaveBeenCalled();
-    await emit("playingChange", { isPlaying: true }); // 延期期内恢复
+    await emit("playingChange", { isPlaying: true }); // 硬上限(17s)前恢复
     await advance(10000);
     expect(first.onAutoSwitch).not.toHaveBeenCalled();
     await act(async () => {
@@ -1316,9 +1314,9 @@ describe("退步3 慢源延期切源（修前红）", () => {
     const second = await renderPlayer({ probes: slowCandidate });
     await emit("statusChange", { status: "readyToPlay" });
     await emit("statusChange", { status: "loading" });
-    await advance(18999);
+    await advance(16999);
     expect(second.onAutoSwitch).not.toHaveBeenCalled();
-    await advance(1); // 19 秒硬切
+    await advance(1); // 17 秒硬切（15+2，旧口径 19s 已废）
     expect(second.onAutoSwitch).toHaveBeenCalledTimes(1);
   });
 

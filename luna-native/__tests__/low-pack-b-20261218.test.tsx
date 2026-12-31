@@ -12,7 +12,7 @@ import { AppState, BackHandler, StyleSheet } from "react-native";
 import * as ScreenOrientation from "expo-screen-orientation";
 import * as NavigationBar from "expo-navigation-bar";
 import App from "../App";
-import { installFetch, makeFetchMock } from "./mock-fetch";
+import { installFetch, makeFetchMock, playableStreamRes } from "./mock-fetch";
 import { clearFeedbackLogs, getFeedbackLogs, setFeedbackEnabled } from "../src/feedbackLog";
 import { __resetOrientationControllerForTest } from "../src/orientation";
 
@@ -55,7 +55,9 @@ const detail = {
 };
 const mockFetch = makeFetchMock(async (u) => {
   if (u.includes("subs.example.com")) return { ok: true, status: 200, json: async () => ({}), text: async () => "WEBVTT\n\n00:00.000 --> 00:10.000\n字幕标记文本\n" };
-  if (/\.m3u8($|\?)/.test(u)) return { ok: true, status: 200, json: async () => ({}), text: async () => "#EXTM3U\n#EXTINF:10,\nseg.ts\n" };
+  // CR-20261231 验可播：清单+非空分片（旧 mock 分片落 404 判 unplayable）
+  const stream = playableStreamRes(u);
+  if (stream) return stream;
   if (u.includes("ac=videolist") && u.includes("ids=601")) return { ok: true, status: 200, json: async () => ({ list: [detail] }), text: async () => "" };
   if (u.includes("ac=list") || u.includes("ac=videolist")) return { ok: true, status: 200, json: async () => ({ list: [{ vod_id: 601, vod_name: "横屏测试剧", vod_pic: "", type_name: "电视剧", vod_year: 2024, vod_hits: 10, vod_play_url: eps3 }], class: [{ type_id: 2, type_name: "电视剧" }], pagecount: 1 }), text: async () => "" };
   if (u.includes("search_subjects")) return { ok: true, status: 200, json: async () => ({ subjects: [] }), text: async () => "" };

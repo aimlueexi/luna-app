@@ -706,7 +706,7 @@ describe("反馈7：shareAsync resolve 中性口径 / reject 删 zip", () => {
     const utils = await render(
       <Harness>{(ctx) => <FeedbackPage ctx={ctx} />}</Harness>,
     );
-    await waitFor(() => utils.getByLabelText("导出反馈报告"), { timeout: 3000 });
+    await waitFor(() => utils.getByLabelText("分享"), { timeout: 3000 });
     await clearFeedbackLogs();
     return utils;
   };
@@ -715,10 +715,10 @@ describe("反馈7：shareAsync resolve 中性口径 / reject 删 zip", () => {
     fbMocks().share = async () => undefined;
     const utils = await renderFeedback();
     const beforeTexts = new Set(allTexts(utils));
-    await fireEvent.press(utils.getByLabelText("导出反馈报告"));
+    await fireEvent.press(utils.getByLabelText("分享"));
     await waitFor(() => expect(fbMocks().shareCalls).toHaveLength(1), { timeout: 3000 });
     await waitFor(
-      () => expect(isDisabled(utils.getByLabelText("导出反馈报告"))).toBe(false),
+      () => expect(isDisabled(utils.getByLabelText("分享"))).toBe(false),
       { timeout: 3000 },
     );
     const sharedUri = String(fbMocks().shareCalls[0][0]);
@@ -747,10 +747,10 @@ describe("反馈7：shareAsync resolve 中性口径 / reject 删 zip", () => {
       throw new Error("share-boom-feedback");
     };
     const utils = await renderFeedback();
-    await fireEvent.press(utils.getByLabelText("导出反馈报告"));
+    await fireEvent.press(utils.getByLabelText("分享"));
     await waitFor(() => expect(fbMocks().shareCalls).toHaveLength(1), { timeout: 3000 });
     await waitFor(
-      () => expect(isDisabled(utils.getByLabelText("导出反馈报告"))).toBe(false),
+      () => expect(isDisabled(utils.getByLabelText("分享"))).toBe(false),
       { timeout: 3000 },
     );
     const sharedUri = String(fbMocks().shareCalls[0][0]);

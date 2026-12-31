@@ -454,44 +454,41 @@ describe("UI10a-c 骨架与 Player 交接同构", () => {
   });
 });
 
-// ================= §3.1 探活门控延期复核两路径 =================
-describe("§3.1 候选门控 partial 复核（两路径同构）", () => {
+// ================= §3.1 探活门控（2026-12-31：partial 不延期、slow 硬上限+2s） =================
+describe("§3.1 候选门控 partial 不延期（两路径同构）", () => {
   const slowProbe = { s2: { status: "ok", ms: 6000, streamMs: 6000, probedAt: Date.now(), episodes: 3, hit: { title: "播放测试剧", year: "2024", episodes: 3, episodeUrls: ["https://b.com/1.m3u8"] } } };
   const probingProbe = { s2: { status: "probing" } };
   const fastProbe = { s2: { status: "ok", ms: 500, streamMs: 500, probedAt: Date.now(), episodes: 3, hit: { title: "播放测试剧", year: "2024", episodes: 3, episodeUrls: ["https://b.com/1.m3u8"] } } };
 
-  it("首帧路径：阈值时 partial（probing），+2s 变快立切不等硬上限", async () => {
+  it("首帧路径：阈值时 partial（probing）到点即切不延期", async () => {
     __setFirstFrameSwitchMsForTest(2000);
-    const { utils, onAutoSwitch, rerenderWith } = await renderPlayer({ probes: probingProbe });
-    void utils;
-    await advance(2300); // 过阈值 300ms：partial 不切、不下完整结论
+    const { onAutoSwitch } = await renderPlayer({ probes: probingProbe });
+    await advance(1999);
     expect(onAutoSwitch).not.toHaveBeenCalled();
-    await rerenderWith({ probes: fastProbe });
-    await advance(1300); // 复核 tick 1s 内立切（远早于 15s 硬上限口径）
+    await advance(1); // 阈值到点：证据迟到不拖用户，partial 立切
     expect(onAutoSwitch).toHaveBeenCalledTimes(1);
+    await advance(5000);
+    expect(onAutoSwitch).toHaveBeenCalledTimes(1); // 不重复切
   });
 
-  it("缓冲路径：阈值时 partial，变快立切不等 19s 硬上限", async () => {
+  it("缓冲路径：阈值时 partial 到点即切不延期", async () => {
     __setBufferSwitchMsForTest(2000);
-    const { onAutoSwitch, rerenderWith } = await renderPlayer({ probes: probingProbe });
+    const { onAutoSwitch } = await renderPlayer({ probes: probingProbe });
     await emit("statusChange", { status: "readyToPlay" });
     await emit("statusChange", { status: "loading" });
     await emit("playingChange", { isPlaying: false });
-    await advance(2300);
+    await advance(1999);
     expect(onAutoSwitch).not.toHaveBeenCalled();
-    await rerenderWith({ probes: fastProbe });
-    await advance(1300);
+    await advance(1);
     expect(onAutoSwitch).toHaveBeenCalledTimes(1);
   });
 
   it("候选全落定慢（slow-confirmed）：延期到硬上限才切，延期不烧上限", async () => {
     __setFirstFrameSwitchMsForTest(2000);
     const { onAutoSwitch } = await renderPlayer({ probes: slowProbe });
-    await advance(2300);
+    await advance(3999); // 阈值2s + slow 硬上限2s = 4s，未到不切
     expect(onAutoSwitch).not.toHaveBeenCalled();
-    // 硬上限口径：未出画面总 15s（阈值注入 2s 时延期段按规格硬切点，
-    // 此处推进到阈值+7s 旧硬切点之后应已切恰 1 次）
-    await advance(7000);
+    await advance(1);
     expect(onAutoSwitch).toHaveBeenCalledTimes(1);
   });
 
@@ -519,12 +516,12 @@ describe("§3.1 候选门控 partial 复核（两路径同构）", () => {
   it("attempt 切换清复核表：旧 attempt 延期表不触发新 attempt 切源", async () => {
     __setFirstFrameSwitchMsForTest(2000);
     const { onAutoSwitch, rerenderWith } = await renderPlayer({ probes: probingProbe });
-    await advance(2300);
-    expect(onAutoSwitch).not.toHaveBeenCalled(); // partial 不得当 fast 立切
+    await advance(2000);
+    expect(onAutoSwitch).toHaveBeenCalledTimes(1); // partial 到点即切（旧 attempt 恰一次）
     await rerenderWith({ ep: 2, probes: fastProbe });
     await emit("statusChange", { status: "readyToPlay" });
     await advance(5000);
-    expect(onAutoSwitch).not.toHaveBeenCalled();
+    expect(onAutoSwitch).toHaveBeenCalledTimes(1); // 旧复核表不触发新 attempt 再切
   });
 });
 

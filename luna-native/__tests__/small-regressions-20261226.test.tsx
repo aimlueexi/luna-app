@@ -974,15 +974,14 @@ describe("① 骨架同构：视觉高同 Player、无 hitSlop 不虚设触摸",
   });
 });
 
-// ================= H1 审查整改：track 须为可触摸组件 =================
-// 审查 H1：进度 track 现为普通 View + PanResponder，hitSlop 写在
-// 普通 View 上不扩张触摸区（hitSlop 只对 Pressable/Touchable 的
-// Pressability 生效），名义触摸高 20+12+12=44 实为视觉 20，未达标；
-// 上方①用例只断言名义数值（宿主 props.hitSlop=12/12）属假绿。
-// 契约：track 本体须为 Pressable/Touchable* 组件，hitSlop 12/12
-// 须挂在该可触摸组件自身 props 上（外层套壳、hitSlop 仍留内层
-// 普通 View 不算修），视觉高保持 20，触摸高 20+12+12=44；拖动
-// seek 的 responder 处理器不得因换组件丢失（落点行为另由上方
+// ================= H1 track 触摸高 44（2026-12-31 口径更新） =================
+// 原契约要求 Pressable/Touchable（误判普通 View hitSlop 不扩张）。
+// RN 0.88 原生证据：Android ReactViewGroup 实现 ReactHitSlopView、
+// TouchTargetHelper 对普通 View 用 hitSlopRect 扩张；iOS RCTView
+// hitTestInsets 同理。CR-20261231 改 PanResponder View 直挂（Pressable
+// onPressOut 延迟/拖出区 release 不发，松手落位不可靠）。
+// 新契约守本体：视觉高 20 + hitSlop 12/12（挂 track 宿主自身）
+// = 触摸高 44，responder 处理器齐全；组件名不再绑定。落点行为另由上方
 // 顶/底带 seek 守护用例覆盖）。骨架 track 无 hitSlop 不在此列。
 const TOUCHABLE_COMPONENTS: any[] = [
   Pressable,
@@ -1029,12 +1028,14 @@ const checkTrackTouchable = (track: any, tag: string): string[] => {
     failures.push(`${tag} track 视觉高=${hostH} want=20`);
   const fiber = touchableFiberOf(track);
   if (!fiber) {
-    failures.push(
-      `${tag} track 非可触摸组件：宿主 type=${typeNameOf(track.type)}` +
-        ` 上至父宿主无 Pressable/Touchable，普通 View+PanResponder` +
-        ` 的 hitSlop=${JSON.stringify(track.props.hitSlop)} 不扩张` +
-        `触摸区，实际触摸高=视觉${hostH}<44`,
-    );
+    // PanResponder View 直挂（2026-12-31）：hitSlop 须挂宿主自身，
+    // RN 原生层据此扩张触摸区；缺失/数值不对即触摸高不达 44
+    const hs = hitSlopOf(track);
+    if (hs.top !== 12 || hs.bottom !== 12)
+      failures.push(
+        `${tag} track hitSlop 上/下=${hs.top}/${hs.bottom} want=12/12` +
+          `（视觉${hostH}+hitSlop 触摸高须达44）`,
+      );
   } else {
     const hs = hitSlopOf({ props: fiber.memoizedProps });
     if (hs.top !== 12 || hs.bottom !== 12)
@@ -1057,15 +1058,15 @@ const checkTrackTouchable = (track: any, tag: string): string[] => {
   return failures;
 };
 
-describe("H1 track 可触摸组件：hitSlop12/12 真扩张、视觉20、触摸44", () => {
-  it("竖点播390：track 为 Pressable/Touchable 且 hitSlop12/12、视觉20、触摸44", async () => {
+describe("H1 track 触摸高：hitSlop12/12 真扩张、视觉20、触摸44", () => {
+  it("竖点播390：track hitSlop12/12、视觉20、触摸44、responder齐全", async () => {
     const utils = await renderPlayer();
     await showCue();
     const track = within(utils.getByTestId("player-bottom-bar")).getByLabelText("播放进度");
     expect(checkTrackTouchable(track, "竖390")).toEqual([]);
   });
 
-  it("竖窄屏320：track 为 Pressable/Touchable 且 hitSlop12/12、视觉20、触摸44", async () => {
+  it("竖窄屏320：track hitSlop12/12、视觉20、触摸44、responder齐全", async () => {
     setWindow(320, 844);
     const utils = await renderPlayer();
     await showCue();
@@ -1073,7 +1074,7 @@ describe("H1 track 可触摸组件：hitSlop12/12 真扩张、视觉20、触摸4
     expect(checkTrackTouchable(track, "竖320")).toEqual([]);
   });
 
-  it("横点播844x390/ib21：track 为 Pressable/Touchable 且 hitSlop12/12、视觉20、触摸44", async () => {
+  it("横点播844x390/ib21：track hitSlop12/12、视觉20、触摸44、responder齐全", async () => {
     setWindow(844, 390);
     Object.assign(mockInsets, { top: 0, left: 47, right: 47, bottom: 21 });
     const utils = await renderPlayer();

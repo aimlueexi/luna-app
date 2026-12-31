@@ -54,8 +54,8 @@ const mockFetch = makeFetchMock(async (u) => {
     return { ok: true, status: 200, json: async () => ({}), text: async () => "#EXTM3U\n#EXTINF:10,\nseg1.ts" };
   }
   if (u.endsWith(".ts")) {
-    // 流层深探：首分片可达
-    return { ok: true, status: 206, json: async () => ({}), text: async () => "" };
+    // 流层深探：首分片可达且非空（CR-20261231 空分片判 unknown，探活不算活）
+    return { ok: true, status: 206, json: async () => ({}), text: async () => "\x47\x40\x00\x10segment" };
   }
   return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
 });

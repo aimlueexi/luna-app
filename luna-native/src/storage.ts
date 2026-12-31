@@ -302,7 +302,162 @@ export function sanitizeLiveSources(raw: unknown): LiveSource[] {
   return out;
 }
 
-// 观看历史：无有效 id 的条目丢弃，按 id 去重（保首条）后封顶 50 条；
+// 历史重复合并（CR-20261231）：同片不同源/入口（豆瓣/搜索/继续
+// 观看）按规范化片名+年份兼容合并为一条。规范化只去空格标点、
+// 保留季数（第一季/第二季不合并）；异年不合并（防误并同名异片），
+// 年份未知与已知兼容。基条=最近 watchedAt（源/入口身份以最近
+// 为准）；最近条目集数更新时以最近集为准（旧集大进度不污染
+// 新集）。同集进度口径（整改轮2 M2 与原 QA 最大进度口径调和）：
+// 同源同集的旧条目是同一播放谱系的过期快照，最近条目
+// progress>0 时 progress/lastPositionSeconds 以最近成对为准
+// （用户回拖/重看后旧 90% 不复活、缺 position 不拼旧值）；
+// 不同源旧条目可能是换源前未同步的 furthest 进度，仍参与
+// 最大成对比较不丢进度（原 QA 同片不同源保留最大进度）。
+const historyTitleKey = (t: unknown): string =>
+  String(t ?? "").toLowerCase().replace(/[\s·・:：\-—_.,，。!！?？'"“”‘’()（）[\]【】]/g, "");
+const historyYearOf = (e: unknown): string => {
+  const y = String((e as { year?: unknown } | null)?.year ?? "").trim();
+  return y && y !== "0" ? y : "";
+};
+export function mergeWatchHistory(entries: VideoItem[]): VideoItem[] {
+  if (!Array.isArray(entries)) return [];
+  const num = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+  type Group = { key: string; year: string; items: VideoItem[]; firstIdx: number };
+  const groups: Group[] = [];
+  const knownGroup = (key: string, year: string, idx: number): Group => {
+    let g = groups.find((x) => x.key === key && x.year === year);
+    if (!g) { g = { key, year, items: [], firstIdx: idx }; groups.push(g); }
+    return g;
+  };
+  const valid = entries
+    .map((entry, idx) => ({ entry, idx }))
+    .filter(({ entry }) => !!entry && typeof entry === "object");
+  // 第一遍只建已知年份组：未知年份不作桥梁（整改 M4），2024/未知/
+  // 2019 不得因未知与两边都兼容而全并成一条误合异年版
+  for (const { entry, idx } of valid) {
+    const key = historyTitleKey(entry.title);
+    const year = historyYearOf(entry);
+    if (key && year) knownGroup(key, year, idx).items.push(entry);
+  }
+  for (const { entry, idx } of valid) {
+    const key = historyTitleKey(entry.title);
+    const year = historyYearOf(entry);
+    if (key && year) continue;
+    if (!key) { groups.push({ key, year, items: [entry], firstIdx: idx }); continue; }
+    const candidates = groups.filter((g) => g.key === key && g.year);
+    if (candidates.length === 0) { knownGroup(key, "", idx).items.push(entry); continue; }
+    if (candidates.length === 1) { candidates[0].items.push(entry); continue; }
+    // 多个异年版：未知条目只归入 watchedAt 最近的一版，不桥梁合并
+    const at = num(entry.watchedAt);
+    const dist = (g: Group) => Math.min(...g.items.map((e) => Math.abs(num(e.watchedAt) - at)));
+    const pick = [...candidates].sort((a, b) =>
+      dist(a) - dist(b)
+      || Math.max(...b.items.map((e) => num(e.watchedAt))) - Math.max(...a.items.map((e) => num(e.watchedAt))))[0];
+    pick.items.push(entry);
+  }
+  const merged = groups
+    .sort((a, b) => a.firstIdx - b.firstIdx)
+    .map(({ items, year }) => {
+      if (items.length === 1) return items[0];
+      const base = items.reduce((a, b) => (num(b.watchedAt) >= num(a.watchedAt) ? b : a));
+      const baseEp = Math.max(1, Math.floor(num(base.currentEpisode) || 1));
+      const sameEp = items.filter((e) => Math.max(1, Math.floor(num(e.currentEpisode) || 1)) === baseEp);
+      const out: VideoItem = { ...base };
+      out.watchedAt = Math.max(...items.map((e) => num(e.watchedAt)));
+      out.currentEpisode = baseEp;
+      if (year) out.year = year;
+      // 最近条目显式重看（progress/position 均显式 0 且最新）不被
+      // 旧进度复活（整改 M4）；最近无进度证据（progress 与
+      // lastPositionSeconds 均缺失/非有限）取最大成对保留不丢
+      // 进度（整改轮2 M2）；其余同源旧条目不参与比较（最近成对
+      // 为准），不同源旧条目参与最大成对比较。成对取同一条目，
+      // 不拼凑 90%+900s 假进度，最近缺 position 也不拼旧值。
+      const finiteOrNull = (v: unknown): number | null =>
+        typeof v === "number" && Number.isFinite(v) ? v : null;
+      const baseProgress = finiteOrNull(base.progress);
+      const basePosition = finiteOrNull(base.lastPositionSeconds);
+      if (baseProgress === 0 && basePosition === 0) {
+        out.progress = 0;
+        out.lastPositionSeconds = 0;
+      } else {
+        const normApi = (v: unknown) => String(v ?? "").trim().replace(/\/+$/, "").toLowerCase();
+        const baseApi = normApi(base.cmsSourceApi);
+        const candidates = baseProgress === null && basePosition === null
+          ? sameEp
+          : sameEp.filter((e) => e === base || normApi(e.cmsSourceApi) !== baseApi);
+        const progressEntry = candidates.reduce((a, b) =>
+          num(b.progress) > num(a.progress)
+          || (num(b.progress) === num(a.progress) && num(b.lastPositionSeconds) > num(a.lastPositionSeconds))
+            ? b : a);
+        out.progress = num(progressEntry.progress);
+        out.lastPositionSeconds = num(progressEntry.lastPositionSeconds);
+        if (typeof progressEntry.timeLeft === "string" && progressEntry.timeLeft) {
+          out.timeLeft = progressEntry.timeLeft;
+        }
+      }
+      out.episodes = Math.max(...items.map((e) => Math.max(1, Math.floor(num(e.episodes) || 1))));
+      if (!out.poster) {
+        const withPoster = items.find((e) => typeof e.poster === "string" && e.poster);
+        if (withPoster) out.poster = withPoster.poster;
+      }
+      if (!Array.isArray(out.episodeUrls) || out.episodeUrls.length === 0) {
+        const withUrls = items
+          .filter((e) => Array.isArray(e.episodeUrls) && e.episodeUrls.length > 0)
+          .sort((a, b) => (b.episodeUrls as string[]).length - (a.episodeUrls as string[]).length)[0];
+        if (withUrls) out.episodeUrls = withUrls.episodeUrls;
+      }
+      return out;
+    });
+  // 按 watchedAt 新近排序（稳定排序，封顶 50 时留最新；同刻保原序）
+  return merged
+    .map((entry, idx) => ({ entry, idx }))
+    .sort((a, b) => num(b.entry.watchedAt) - num(a.entry.watchedAt) || a.idx - b.idx)
+    .map(({ entry }) => entry);
+}
+
+// 历史身份查找（整改 Low）：id 精确优先；其次同名+年份兼容中同源
+// 优先、再最近 watchedAt；目标年份未知且同名多版异年、无同源证据
+// 返回 null 不猜第一条（防续播串到异年版）。
+export function findHistoryEntryIn(
+  history: VideoItem[],
+  target: { id?: string; title?: string; year?: string | number | null; cmsSourceApi?: string },
+): VideoItem | null {
+  if (!Array.isArray(history) || !target) return null;
+  if (target.id) {
+    const byId = history.find((x) => x && x.id === target.id);
+    if (byId) return byId;
+  }
+  const key = historyTitleKey(target.title);
+  if (!key) return null;
+  const sameTitle = history.filter((x) => x && historyTitleKey(x.title) === key);
+  if (sameTitle.length === 0) return null;
+  const targetYear = historyYearOf(target);
+  const normApi = (v: unknown) => String(v ?? "").trim().replace(/\/+$/, "").toLowerCase();
+  const targetApi = normApi(target.cmsSourceApi);
+  const sameSource = (x: VideoItem) => !!targetApi && normApi(x.cmsSourceApi) === targetApi;
+  const watched = (x: VideoItem) =>
+    typeof x.watchedAt === "number" && Number.isFinite(x.watchedAt) ? x.watchedAt : 0;
+  const pick = (pool: VideoItem[]): VideoItem | null => {
+    if (pool.length === 0) return null;
+    const sourced = pool.filter(sameSource);
+    const from = sourced.length > 0 ? sourced : pool;
+    return [...from].sort((a, b) => watched(b) - watched(a))[0];
+  };
+  if (targetYear) {
+    const exact = sameTitle.filter((x) => historyYearOf(x) === targetYear);
+    if (exact.length > 0) return pick(exact);
+    return pick(sameTitle.filter((x) => !historyYearOf(x)));
+  }
+  const distinctYears = new Set(sameTitle.map((x) => historyYearOf(x)).filter(Boolean));
+  if (distinctYears.size > 1) {
+    const sourced = sameTitle.filter(sameSource);
+    return sourced.length > 0 ? pick(sourced) : null;
+  }
+  return pick(sameTitle);
+}
+
+// 观看历史：无有效 id 的条目丢弃，按 id 去重（保首条）后同片合并封顶 50 条；
 // progress 强制数值并 clamp 0–100（错类型/NaN 回 0）；episodes/currentEpisode
 // 强制整数且 >=1；watchedAt/lastPositionSeconds 强制非负数值；
 // 字符串字段错类型回 ""；数组字段只留 string（trim 后去空，
@@ -362,9 +517,12 @@ export function sanitizeWatchHistory(raw: unknown): VideoItem[] {
     clean.lastPositionSeconds = nonNeg(entry.lastPositionSeconds);
     clean.timeLeft = progress <= 0 ? "" : strField(entry.timeLeft);
     out.push(clean);
-    if (out.length >= 50) break;
+    // 先收集再合并封顶：旧数据同片多条合并后不占 50 名额、不丢
+    // 最大进度；原始收集上限防脏数据无界（合并后封顶 50）
+    if (out.length >= 200) break;
   }
-  return out;
+  // 封顶 50 按 watchedAt 新近（merge 已按新近排序，整改 M4）
+  return mergeWatchHistory(out).slice(0, 50);
 }
 
 // 追剧 id 列表：只留非空字符串（兼容旧版对象数组 {id}），trim、去空、去重（保序）。

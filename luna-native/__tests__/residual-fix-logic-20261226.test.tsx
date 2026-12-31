@@ -240,7 +240,7 @@ describe("§3.2 checkStreamAlive 取消通道与限长", () => {
 
   it("正常 playlist+分片可达仍 true（守护）", async () => {
     (globalThis as any).fetch = jest.fn(async (u: string) =>
-      String(u).endsWith(".ts") ? res("", 200) : res("#EXTM3U\n#EXTINF:10,\nseg.ts\n"));
+      String(u).endsWith(".ts") ? res("\x47\x40\x00\x10segment", 200) : res("#EXTM3U\n#EXTINF:10,\nseg.ts\n")); // CR-20261231 分片非空
     await expect(checkStreamAlive("https://cdn.example.com/a.m3u8", 6000)).resolves.toBe(true);
   });
 

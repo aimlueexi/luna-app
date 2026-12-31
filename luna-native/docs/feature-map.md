@@ -1,4 +1,4 @@
-# Luna TV 功能地图（路线级，2026-12-24 建，基线 71cf6c4；2026-12-30 归类清零：105 个用例文件全归类）
+# Luna TV 功能地图（路线级，2026-12-24 建，基线 71cf6c4；2026-12-30 归类清零：105 个用例文件全归类；2026-12-31 第一批播放链路 CR-20261231 归类 playback-chain-batch1-20261231 + 整改轮 playback-chain-batch1-remediation-20261231 + 整改轮2 playback-chain-batch1-remediation2-20261231 见全局守卫附录）
 
 用法：每批改动前查受影响路线，改完跑相关路线检查点+全量回归；交付附路线通过表（改善/退步/未验证按路线列）。
 跑法：A=jest 用例（自动） B=浏览器预览截图（AI 真点） C=真机录屏（Lu 抽查）
@@ -44,9 +44,9 @@
 | # | 检查点 | 跑法 | 证据 |
 |---|---|---|---|
 | 5.1 | 取址选 .m3u8 组、双组源不取云播 | A | mainline-issues-unit-20261223.test.ts |
-| 5.2 | 换源池 8s 封顶、只转圈、失败页单重试钮；未出画面缓冲 8s 自动换源（中途 15s、上限 2 次） | A | failure-page-a-20261223.test.tsx, switch-progress-20261223.test.tsx, p0-autoswitch.test.tsx, buffer-timeout-switch-20261225.test.tsx, five-problems-remediation2-unit-20261221.test.tsx, five-problems-remediation3-unit-20261221.test.tsx, five-problems-remediation4-resolver-timers-20261221.test.tsx, low-pack-a-20261218.test.tsx, low-pack-a-unit-20261218.test.tsx, remediation-switch-log-m-20261223.test.tsx, remediation-ui-review-20261223.test.tsx, residual-fix-20261226.test.tsx |
-| 5.3 | 播放器骨架 1s 内到界面、横屏切换 | A | player-skeleton-20261218.test.tsx, player-landscape-20261218.test.tsx, player.test.tsx, batch-c-player-s12-s13-s17-20261226.test.tsx, bottom-slim-20261226.test.tsx, five-problems-remediation1-unit-20261221.test.tsx, low-pack-b-20261218.test.tsx, low-pack-b-unit-20261218.test.tsx, regression-eliminate-20261226.test.tsx, residual-remediation-20261226.test.tsx, small-regressions-20261226.test.tsx, small-regressions-m1-scrubbing-20261226.test.tsx, subtitle-bar-20261226.test.tsx, registered-regressions-20261228.test.tsx |
-| 5.4 | 四入口播放（详情/继续看/记录/追剧）、播放进度回写不串条目（切条目/语言变后节流写与卸载回写走最新回调，喂继续看/记录） | A+C | mainline-issues-app-20261223.test.tsx, player-progress-closure-20261227.test.tsx + Lu 录屏 |
+| 5.2 | 换源池 8s 封顶、只转圈、失败页单重试钮；未出画面缓冲 8s 自动换源（中途 15s、上限 2 次、partial 门控不延期 slow 硬上限+2s）；赢家验可播 2.5s 三值、播放账与搜索账分离源+host 双记熔断 2-30min、retry 不回头、池候选路由双腿日志、list 腿地板 4000/对冲 1500 | A | failure-page-a-20261223.test.tsx, switch-progress-20261223.test.tsx, p0-autoswitch.test.tsx, buffer-timeout-switch-20261225.test.tsx, five-problems-remediation2-unit-20261221.test.tsx, five-problems-remediation3-unit-20261221.test.tsx, five-problems-remediation4-resolver-timers-20261221.test.tsx, low-pack-a-20261218.test.tsx, low-pack-a-unit-20261218.test.tsx, remediation-switch-log-m-20261223.test.tsx, remediation-ui-review-20261223.test.tsx, residual-fix-20261226.test.tsx, playback-chain-batch1-20261231.test.tsx |
+| 5.3 | 播放器骨架 1s 内到界面、横屏 fit 纯黑对称/比例记住、seek 立即执行拖动松手落位、位置意图跨换源保留 | A | player-skeleton-20261218.test.tsx, player-landscape-20261218.test.tsx, player.test.tsx, batch-c-player-s12-s13-s17-20261226.test.tsx, bottom-slim-20261226.test.tsx, five-problems-remediation1-unit-20261221.test.tsx, low-pack-b-20261218.test.tsx, low-pack-b-unit-20261218.test.tsx, regression-eliminate-20261226.test.tsx, residual-remediation-20261226.test.tsx, small-regressions-20261226.test.tsx, small-regressions-m1-scrubbing-20261226.test.tsx, subtitle-bar-20261226.test.tsx, registered-regressions-20261228.test.tsx, playback-chain-batch1-20261231.test.tsx |
+| 5.4 | 四入口播放（详情/继续看/记录/追剧）、播放进度回写不串条目（切条目/语言变后节流写与卸载回写走最新回调，喂继续看/记录）、同片不同源历史合并保留最大进度/最近条目 | A+C | mainline-issues-app-20261223.test.tsx, player-progress-closure-20261227.test.tsx, playback-chain-batch1-20261231.test.tsx + Lu 录屏 |
 | 5.5 | 真机出画面、播放流畅 | C | Lu 录屏（无自动化） |
 
 ## R6 追剧：追得上、不丢
@@ -61,7 +61,7 @@
 | # | 检查点 | 跑法 | 证据 |
 |---|---|---|---|
 | 7.1 | 我的页子页可达 | A | p1-subpages.test.tsx, hub.test.tsx |
-| 7.2 | 帮助与反馈、诊断日志导出 | A | feedback-20261216.test.tsx, feedback-pages-20261216.test.tsx, low-pack-d-20261218.test.tsx |
+| 7.2 | 帮助与反馈、诊断日志导出双通道（保存到下载默认 SAF+分享可选）、日志上限 1000 条高频重复合并 error 不被冲掉 | A | feedback-20261216.test.tsx, feedback-pages-20261216.test.tsx, low-pack-d-20261218.test.tsx, playback-chain-batch1-20261231.test.tsx |
 | 7.3 | 网络诊断逐源直连/代理 | A | diagnose-20261216.test.tsx, low-pack-c-20261218.test.tsx |
 | 7.4 | 我的页外观 | B | 预览截图 |
 
@@ -98,6 +98,8 @@
 | p1-guards.test.ts | 全局守卫：i18n 与品牌 token/色彩，跨全部路线 |
 | p1-interaction.test.tsx | 整批：i18n 深层页 R8、播放器手势 R5、异常补充混合 |
 | probe-negative-cost-20261226.test.tsx | 负耗时兜底跨详情测速摘要 R4 与换源候选 R5 |
+| playback-chain-batch1-remediation-20261231.test.tsx | 第一批整改整批：验可播/熔断 H1-H7 跨播放 R5、历史合并 R5.4、日志/反馈 R7、横屏几何 R5 混合，不属单路线 |
+| playback-chain-batch1-remediation2-20261231.test.tsx | 第一批整改轮2整批：健康账字段级合并/历史最近成对/seek额度/fallback传参半开跨播放 R5、日志关键判定 R7、验可播分片 R5 混合，不属单路线 |
 | residual-fix-app-20261226.test.tsx | 残留整批：豆瓣 R1、水合未知期、共享失败行/骨架跨路线 |
 | residual-fix-logic-20261226.test.tsx | 残留逻辑整批：探活/换源 R5、豆瓣双腿 R1、播放器几何混合 |
 | residual-remediation2-20261226.test.tsx | 残留整改整批：播放器为主，另含数据页导入导出 R7 与追剧结论 R6 |

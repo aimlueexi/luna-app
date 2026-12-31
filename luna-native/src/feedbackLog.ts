@@ -1,4 +1,5 @@
-// 帮助与反馈：诊断日志环形缓冲（上限 200 条、单条上限）+ 防抖落盘
+// 帮助与反馈：诊断日志环形缓冲（上限 1000 条、单条上限 2000 字符，
+// CR-20261231 Lu 追加：高频重复合并计数、关键 error 不被刷屏冲掉）+ 防抖落盘
 // （400ms 防抖、连续写入最长 2s 必落）+ 写入即脱敏。
 // 开关口径：正式版默认关、__DEV__ 默认开；用户手动切换后以用户选择为准
 // 并持久化（luna-feedback-enabled）。日志落盘键 luna-feedback-logs。
@@ -40,7 +41,7 @@ const AsyncStorage: any = (() => {
   }
 })();
 
-export const FEEDBACK_LOG_LIMIT = 200;
+export const FEEDBACK_LOG_LIMIT = 1000;
 // 单条上限：message 与 data 序列化各封顶，防一条巨日志撑爆落盘/导出包
 export const FEEDBACK_ENTRY_LIMIT = 2000;
 export const K_FEEDBACK_LOGS = "luna-feedback-logs";
@@ -474,16 +475,88 @@ export function setFeedbackEnabled(v: boolean): void {
   void persistEnabled();
 }
 
+// 高频重复合并（CR-20261231，整改 M5）：同 message+data 在
+// 10 秒窗内第三次起合并计数（message 后缀「重复合并 ×N」+
+// data.repeatCount），合并保首条 ts 与原顺序（不移末尾不改时）；
+// 搜索全环（>50 类交替刷屏仍合并，不只近 50 条）。环形满时
+// 最新日志（含普通）必入环：优先淘汰最旧非关键条目（不含刚入
+// 环者），全为关键 error 时淘汰最旧 error，error 不占满环把
+// 最新普通日志挤出。单条上限 2000 保持（含合并后缀）。
+const REPEAT_SUFFIX_RE = /（重复合并 ×(\d+)）$/;
+const REPEAT_WINDOW_MS = 10000;
+// 关键判定（整改轮2 Low4）：错误/异常/extractor/「error:」标签
+// 仍关键；errorKind=... / error=0 等字段赋值是普通日志的字段，
+// 不判关键（环满先淘汰它，不挤掉真关键日志）
+const isCriticalLog = (message: string): boolean =>
+  /错误|异常|extractor/i.test(message) || /\berror\b(?!\s*=)/i.test(message);
 function appendLog(message: string, data?: unknown): FeedbackLogEntry | null {
   if (!enabled) return null;
+  const cleanMessage = capText(redactFeedbackText(String(message)), FEEDBACK_ENTRY_LIMIT);
+  const cleanData = data !== undefined ? sanitizeFeedbackData(data) : undefined;
+  const dataKey = cleanData === undefined ? "" : JSON.stringify(cleanData);
+  const nowMs = Date.now();
+  // 前两次重复各记一条（低频重复是新事件证据），第三次起合并到
+  // 最早一条并计数，位置/ts 不动。primitive data（string/number/
+  // boolean，整改轮2 Low4）同 message+同值合并、不同值不误并；
+  // 合并计数写 message 后缀，primitive data 原值保留不丢。
+  const matches: Array<{ entry: FeedbackLogEntry; repeat: number; data: unknown }> = [];
+  for (const prev of logs) {
+    const suffix = REPEAT_SUFFIX_RE.exec(prev.message);
+    const prevBase = suffix ? prev.message.slice(0, suffix.index) : prev.message;
+    if (prevBase !== cleanMessage) continue;
+    let prevData: unknown;
+    let prevDataKey: string;
+    let prevRepeat = 1;
+    if (prev.data && typeof prev.data === "object" && !Array.isArray(prev.data)) {
+      const obj: Record<string, unknown> = { ...(prev.data as Record<string, unknown>) };
+      prevRepeat = typeof obj.repeatCount === "number" ? obj.repeatCount : 1;
+      delete obj.repeatCount;
+      prevData = obj;
+      prevDataKey = Object.keys(obj).length === 0 ? "" : JSON.stringify(obj);
+    } else if (prev.data === undefined) {
+      prevData = {};
+      prevDataKey = "";
+    } else {
+      // primitive/数组/null data：原值即匹配键（JSON 区分类型与值）
+      prevData = prev.data;
+      prevDataKey = JSON.stringify(prev.data) ?? "";
+    }
+    if (prevDataKey !== dataKey) continue;
+    const prevTs = Date.parse(prev.ts);
+    if (Number.isFinite(prevTs) && nowMs - prevTs > REPEAT_WINDOW_MS) continue;
+    matches.push({ entry: prev, repeat: Math.max(prevRepeat, suffix ? Number(suffix[1]) : 1), data: prevData });
+  }
+  if (matches.length >= 2) {
+    const target = matches[0];
+    const count = target.repeat >= 2 ? target.repeat + 1 : matches.length + 1;
+    const tail = `（重复合并 ×${count}）`;
+    target.entry.message = capText(cleanMessage, FEEDBACK_ENTRY_LIMIT - tail.length) + tail;
+    // 保首条 ts 与原顺序：不改 ts、不移动位置。对象/无 data 写
+    // repeatCount；primitive/数组 data 无法加字段，原值保留、
+    // 计数只写 message 后缀
+    if (target.data && typeof target.data === "object" && !Array.isArray(target.data)) {
+      target.entry.data = { ...(target.data as Record<string, unknown>), repeatCount: count };
+    } else {
+      target.entry.data = target.data;
+    }
+    notify();
+    schedulePersist();
+    return target.entry;
+  }
   const entry: FeedbackLogEntry = {
-    ts: new Date().toISOString(),
-    message: capText(redactFeedbackText(String(message)), FEEDBACK_ENTRY_LIMIT),
-    ...(data !== undefined ? { data: sanitizeFeedbackData(data) } : {}),
+    ts: new Date(nowMs).toISOString(),
+    message: cleanMessage,
+    ...(cleanData !== undefined ? { data: cleanData } : {}),
   };
   logs.push(entry);
   if (!hydrated) earlyLogs.push(entry);
-  if (logs.length > FEEDBACK_LOG_LIMIT) logs.splice(0, logs.length - FEEDBACK_LOG_LIMIT);
+  while (logs.length > FEEDBACK_LOG_LIMIT) {
+    let evictIdx = logs.findIndex((e) => e !== entry && !isCriticalLog(e.message));
+    if (evictIdx < 0) evictIdx = 0;
+    const [evicted] = logs.splice(evictIdx, 1);
+    const earlyIdx = earlyLogs.indexOf(evicted);
+    if (earlyIdx >= 0) earlyLogs.splice(earlyIdx, 1);
+  }
   notify();
   schedulePersist();
   return entry;
@@ -503,6 +576,16 @@ export function logFeedbackThrottled(key: string, message: string, intervalMs = 
   const last = throttledLogAt.get(key) ?? 0;
   if (now - last < intervalMs) return;
   throttledLogAt.set(key, now);
+  // 多类限流表有界（整改 M5）：超 200 类清过期/最旧键，不无界增长
+  if (throttledLogAt.size > 200) {
+    for (const [k, at] of throttledLogAt) {
+      if (now - at >= intervalMs) throttledLogAt.delete(k);
+    }
+    while (throttledLogAt.size > 200) {
+      const oldest = throttledLogAt.keys().next().value as string;
+      throttledLogAt.delete(oldest);
+    }
+  }
   logFeedback(message);
 }
 

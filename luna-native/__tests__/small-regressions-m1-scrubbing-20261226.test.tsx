@@ -207,15 +207,16 @@ afterEach(async () => {
 });
 
 describe("M1 守护：正常拖动 seek/HUD/释放清不被修法破坏", () => {
-  it("守护 grant→move→release：落点50→75、拖动中HUD在场、释放后HUD消失", async () => {
+  it("守护 grant→move→release：拖动只显HUD目标不落位、松手落75、释放后HUD消失", async () => {
     const { utils, track } = await renderVodReady();
     await touchTrack(track, "responderGrant", 100);
-    expect(mockPlayer.currentTime).toBe(50);
+    expect(mockPlayer.currentTime).toBe(0); // 2026-12-31：grant 不 seek（旧 seek-on-grant 已废）
     expect([].concat(hud(utils)?.props?.children).join("")).toBe("00:50 / 01:40");
     await touchTrack(track, "responderMove", 150);
-    expect(mockPlayer.currentTime).toBe(75);
+    expect(mockPlayer.currentTime).toBe(0); // move 不逐帧 seek/刷日志
     expect([].concat(hud(utils)?.props?.children).join("")).toBe("01:15 / 01:40");
     await touchTrack(track, "responderRelease", 150);
+    expect(mockPlayer.currentTime).toBe(75); // 松手落位一次
     await advance(200);
     expect(hud(utils)).toBeNull();
     expect(mockPlayer.currentTime).toBe(75);
@@ -284,26 +285,28 @@ describe("M1③ move 守卫：未 grant/已 out/被兜底清后 move 不 seek", 
     expect(hud(utils)).toBeNull();
   });
 
-  it("deactivate（移出 press rect）清后 move 续发：不 seek、HUD 不复活", async () => {
+  it("terminate（系统中断）清后 move 续发：不 seek、HUD 不复活", async () => {
     const { utils, track } = await renderVodReady();
     await touchTrack(track, "responderGrant", 100);
-    // pageX 出界（region 宽200+retention999）触发 LEAVE_PRESS_RECT
-    // → deactivate → onPressOut；locationX=150 为该 move 的合法落点
-    await touchTrack(track, "responderMove", 150, 10, 5000);
-    expect(mockPlayer.currentTime).toBe(75);
-    await advance(200); // 越过 130ms，scrubbing 修前修后均已清
+    await touchTrack(track, "responderMove", 150);
+    expect(mockPlayer.currentTime).toBe(0); // 拖动中不落位
+    expect(hud(utils)).toBeTruthy();
+    // PanResponder 无 press-rect deactivate；等价清 scrubbing 入口为
+    // terminate（来电/系统手势抢占）：取消拖动不落位、HUD 消失
+    await touchTrack(track, "responderTerminate", 150);
+    expect(mockPlayer.currentTime).toBe(0);
     expect(hud(utils)).toBeNull();
-    // responder 仍活着，Pressability 无条件续发 onPressMove：
-    // 守卫须拦下，不得再 seek 到 locationX=100 的 50
-    await touchTrack(track, "responderMove", 100, 10, 5000);
-    expect(mockPlayer.currentTime).toBe(75);
+    // 清后未重新 grant 直接 move：守卫须拦下，不 seek 不复活 HUD
+    await touchTrack(track, "responderMove", 100);
+    expect(mockPlayer.currentTime).toBe(0);
     expect(hud(utils)).toBeNull();
   });
 
   it("拖动中 locked 兜底清后解锁、未重新 grant 直接 move：不 seek", async () => {
     const { utils, track } = await renderVodReady();
     await touchTrack(track, "responderGrant", 100);
-    expect(mockPlayer.currentTime).toBe(50);
+    expect(mockPlayer.currentTime).toBe(0); // grant 只显目标不落位
+    expect(hud(utils)).toBeTruthy();
     await fireEvent.press(utils.getByLabelText("锁定"));
     await flush();
     await unlock(utils);
@@ -313,7 +316,7 @@ describe("M1③ move 守卫：未 grant/已 out/被兜底清后 move 不 seek", 
     });
     await flush();
     await touchTrack(track2, "responderMove", 150);
-    expect(mockPlayer.currentTime).toBe(50);
+    expect(mockPlayer.currentTime).toBe(0); // 兜底清后 move 不 seek（旧落点50口径已废）
     expect(hud(utils)).toBeNull();
   });
 });

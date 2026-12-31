@@ -171,7 +171,7 @@ describe("包D-4/5 描述上限计数与草稿", () => {
     await act(async () => { cleanup(); });
     const second = await renderFeedback();
     expect(second.getByLabelText("问题描述").props.value).toBe("编号2 草稿内容");
-    await fireEvent.press(second.getByLabelText("导出反馈报告"));
+    await fireEvent.press(second.getByLabelText("分享"));
     await waitFor(() => expect(mocks().shareCalls).toHaveLength(1));
     await waitFor(() => expect(second.getByLabelText("问题描述").props.value).toBe(""));
     await act(async () => { cleanup(); });
@@ -200,7 +200,7 @@ describe("包D-6/9 截图语义与文件名", () => {
     const ui = await renderFeedback();
     expect(allTexts(ui).join(" ")).toMatch(/帮助与反馈页/);
     expect(allTexts(ui).join(" ")).toMatch(/非故障|不是故障|并非故障/);
-    await fireEvent.press(ui.getByLabelText("导出反馈报告"));
+    await fireEvent.press(ui.getByLabelText("分享"));
     await waitFor(() => expect(mocks().shareCalls).toHaveLength(1));
     expect(mocks().captureCalls[0][0]).toMatchObject({ format: "jpg", quality: 0.8 });
     const st = stateJson();
@@ -210,9 +210,9 @@ describe("包D-6/9 截图语义与文件名", () => {
   });
   it("同秒两次导出文件名唯一（毫秒+随机后缀）", async () => {
     const ui = await renderFeedback();
-    await fireEvent.press(ui.getByLabelText("导出反馈报告"));
+    await fireEvent.press(ui.getByLabelText("分享"));
     await waitFor(() => expect(mocks().shareCalls).toHaveLength(1));
-    await fireEvent.press(ui.getByLabelText("导出反馈报告"));
+    await fireEvent.press(ui.getByLabelText("分享"));
     await waitFor(() => expect(mocks().shareCalls).toHaveLength(2));
     const [a, b] = mocks().shareCalls.map((c) => String(c[0]));
     expect(a).toMatch(/luna-feedback-\d{14}-\d{3}-[a-z0-9]+\.zip$/);
@@ -252,7 +252,7 @@ describe("包D-10 确认清空口径", () => {
     const ui = await renderFeedback();
     await fireEvent.press(ui.getByLabelText("清空日志"));
     expect(ui.getByLabelText("确认清空日志")).toBeTruthy();
-    await fireEvent.press(ui.getByLabelText("导出反馈报告"));
+    await fireEvent.press(ui.getByLabelText("分享"));
     await waitFor(() => expect(mocks().shareCalls).toHaveLength(1));
     const confirm = ui.queryByLabelText("确认清空日志");
     if (confirm) {
