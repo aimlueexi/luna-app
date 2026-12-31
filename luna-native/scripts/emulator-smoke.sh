@@ -533,7 +533,7 @@ shot "07-profile.png"
 
 # 8/10 播放设置（播放与外观）
 tap_label "播放与外观" 0.5 0.35
-assert_page "08-playback-settings" "统一管理播放行为" "$PAGE_TIMEOUT"
+assert_page "08-playback-settings" "自动连播下一集" "$PAGE_TIMEOUT"
 shot "08-playback-settings.png"
 "$ADB" shell input keyevent 4 >/dev/null || true
 sleep 2
@@ -545,10 +545,10 @@ shot "09-sources.png"
 "$ADB" shell input keyevent 4 >/dev/null || true
 sleep 2
 
-# 10/10 观看历史（我的页入口）
-tap_label "我的" 0.875 0.96
+# 10/10 观看历史（追剧页历史页签；我的页无此入口）
+tap_label "追剧" 0.625 0.96
 sleep 2
-tap_label "观看历史" 0.5 0.5
+tap_label "历史" 0.83 0.2
 assert_page "10-history" "观看历史" "$PAGE_TIMEOUT"
 shot "10-history.png"
 "$ADB" shell input keyevent 4 >/dev/null || true
