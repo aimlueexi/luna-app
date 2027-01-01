@@ -615,6 +615,34 @@ PY
   chaos_exits=0
   chaos_i=0
   chaos_adb_failures=0
+  # #53 教训：退出检测只看 pidof，退到桌面进程仍存活，事件全打在桌面仍报
+  # exits=0 假绿。前台判定改看焦点窗口包名；焦点瞬时为空（#47）重试 3 次再判退出。
+  chaos_foreground() {
+    local try
+    for try in 1 2 3; do
+      if "$ADB" shell dumpsys window windows 2>/dev/null </dev/null | tr -d '\r' \
+          | grep -E 'mCurrentFocus|mFocusedApp' | grep -q "$PKG"; then
+        return 0
+      fi
+      sleep 0.5
+    done
+    return 1
+  }
+  chaos_ensure_foreground() { # 投递事件前调用：不在前台=已退出，计数+重拉+等回前台，拉不回 FAIL
+    chaos_foreground && return 0
+    chaos_exits=$((chaos_exits + 1))
+    echo "exit #$chaos_exits before event $((chaos_i + 1)): app not in foreground, relaunching" >> "$CHAOS_LOG"
+    log "chaos: app not in foreground before event $((chaos_i + 1)) (exit #$chaos_exits), relaunching"
+    launch_app </dev/null >/dev/null 2>&1 || true
+    local waited=0
+    while [ "$waited" -lt 10 ]; do
+      chaos_foreground && return 0
+      sleep 1
+      waited=$((waited + 1))
+    done
+    log "chaos result: events_done=$chaos_i crashes=0 exits=$chaos_exits adb_failures=$chaos_adb_failures seed=$CHAOS_SEED incomplete"
+    die "chaos: app did not return to foreground after relaunch at event $((chaos_i + 1)) FAIL"
+  }
   chaos_check_crash() { # 扫崩溃/ANR；命中收集日志+截图并 FAIL（原始结果交 Test Runner，不在此判定根因）
     local hits
     hits="$("$ADB" logcat -d 2>/dev/null </dev/null | grep -E 'FATAL EXCEPTION|ANR in '"$PKG" || true)"
@@ -634,6 +662,7 @@ PY
     # 失败>0 最终判 FAIL（旧写法 || true 吞失败仍计数假绿）
     # shellcheck disable=SC2086
     set -- $ev
+    chaos_ensure_foreground </dev/null
     chaos_rc=0
     case "$1" in
       tap)       "$ADB" shell input tap "$2" "$3" >/dev/null 2>&1 </dev/null || chaos_rc=$? ;;
@@ -653,16 +682,11 @@ PY
     if [ $((chaos_i % 20)) -eq 0 ]; then
       chaos_check_crash </dev/null
       shot "chaos-$(printf '%03d' "$chaos_i").png" </dev/null
-      # 进程没了但无崩溃日志 = 返回键退出等正常退出：重拉继续，不误判崩溃
-      if [ -z "$("$ADB" shell pidof "$PKG" 2>/dev/null </dev/null | tr -d '\r' || true)" ]; then
-        chaos_exits=$((chaos_exits + 1))
-        log "chaos: app exited without crash at event $chaos_i, relaunching"
-        launch_app </dev/null >/dev/null 2>&1 || true
-        sleep 3
-      fi
     fi
   done < "$OUT/.chaos-events.txt"
   chaos_check_crash </dev/null
+  # 末事件后若已退出，计数并拉回再拍 final，避免 final 图是桌面却报 exits=0
+  chaos_ensure_foreground </dev/null
   shot "chaos-final.png" </dev/null
   # B3-32 事件数不足目标判 FAIL 不假绿（生成/读取中断、循环提前退出）
   # M7：adb 失败>0 同判 FAIL，events_done 只算成功投递事件
