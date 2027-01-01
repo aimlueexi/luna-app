@@ -310,12 +310,23 @@ export function PlayerSkeletonView({
       >
         <View
           testID="player-skeleton-content"
-          style={[styles.content, landscape ? styles.contentRow : styles.contentCol]}
+          style={[
+            styles.content,
+            landscape ? styles.contentRow : styles.contentCol,
+            // 横屏内容行高=窗口高，视频区 height:100% 才真撑满
+            // （ScrollView 内容高不定，百分比无锚会塌到 minHeight，
+            // 与 Player 横屏撑满交接跳动）
+            landscape ? { height } : null,
+          ]}
         >
           <View
             testID="player-skeleton-video"
             style={[
               styles.video,
+              // CR-20270101 同 Player 拆基样式：16/9 只挂竖屏非
+              // 失败态，失败 minHeight/横屏 flex 不与比例共存反推
+              // 容器宽（失败双钮右偏、横屏单侧黑带同根）
+              !landscape && !failed ? styles.videoPortrait : null,
               landscape ? styles.videoLandscape : null,
               failed && !landscape ? { minHeight: topbarH + failedContentH } : null,
             ]}
@@ -516,14 +527,18 @@ const makeStyles = (C: ThemeTokens) =>
     content: { width: "100%" },
     contentCol: { flexDirection: "column" },
     contentRow: { flexDirection: "row" },
+    // 基样式不带 aspectRatio（CR-20270101 同 Player）：比例只挂
+    // 竖屏非失败专属样式，失败/横屏合并样式无 aspectRatio 键
     video: {
       width: "100%",
-      aspectRatio: playerLayout.videoAspect,
       backgroundColor: C.playerBg,
       position: "relative",
       overflow: "hidden",
     },
-    videoLandscape: { flex: 1, aspectRatio: undefined, minHeight: 320 },
+    videoPortrait: { aspectRatio: playerLayout.videoAspect },
+    // 整改轮2 L4：删 minHeight:320 下限——短窗横屏（高<320）下限
+    // 溢出窗口；flex+100% 已撑满父容器（横屏父高=窗口高），无需下限
+    videoLandscape: { flex: 1, width: "100%", height: "100%", alignSelf: "stretch" },
     topbar: {
       position: "absolute", left: 0, right: 0, top: 0, zIndex: 3,
       minHeight: playerLayout.topbarMinHeight,

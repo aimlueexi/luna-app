@@ -24,7 +24,7 @@
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { BackHandler, Share, StyleSheet, Text } from "react-native";
+import { BackHandler, Dimensions, Share, StyleSheet, Text } from "react-native";
 import * as ScreenOrientation from "expo-screen-orientation";
 import App from "../App";
 import { __resetOrientationControllerForTest } from "../src/orientation";
@@ -140,6 +140,20 @@ jest.mock("expo-file-system/legacy", () => ({
 // ---- 方向锁 mock（moduleNameMapper）----
 const lockAsync = (ScreenOrientation as any).lockAsync as jest.Mock<any>;
 const lockCalls = () => lockAsync.mock.calls.map((c: any[]) => c[0]);
+// 第五批几何根治 supersede（2027-01-01 整改轮1）：布局方向事实源
+// 改窗口尺寸（windowWidth>windowHeight），方向锁只管意图。旧 mock
+// 锁成功但窗口仍竖屏=真机不存在的状态，下方区/遮罩断言随之失效。
+// 忠实模拟真机：锁成功同时窗口旋转（横 844x390 同骨架 L9 先例、
+// 竖恢复 750x1334）；锁失败的 override 不旋转、门控落定才旋转。
+const setWindowForLock = (v: number) => {
+  const d = v === 5 ? { width: 844, height: 390 } : { width: 750, height: 1334 };
+  Dimensions.set({
+    window: { ...d, scale: 2, fontScale: 1 },
+    screen: { ...d, scale: 2, fontScale: 1 },
+  } as any);
+};
+const lockSucceedsRotatingWindow = async (v: number) => { setWindowForLock(v); };
+
 
 // ---- mock CMS ----
 // 骨架：历史条目在源 A（cms-a，id=701 第 2 集），A 取址空 -> 失败态；
@@ -236,7 +250,8 @@ beforeEach(async () => {
   mockPlayer.replace.mockClear();
   mockPlayer.play.mockClear();
   lockAsync.mockClear();
-  lockAsync.mockImplementation(async () => {});
+  setWindowForLock(3);
+  lockAsync.mockImplementation(lockSucceedsRotatingWindow);
   backHandlers.length = 0;
   jest.spyOn(BackHandler, "addEventListener").mockImplementation((_ev: any, cb: any) => {
     backHandlers.push(cb);
@@ -482,7 +497,7 @@ describe("L02 横屏单飞串行泵：连点合并最后意图", () => {
       return new Promise<void>((resolve, reject) => {
         gates.push({
           value: v,
-          resolve: () => { inFlight -= 1; resolve(); },
+          resolve: () => { inFlight -= 1; setWindowForLock(v); resolve(); },
           reject: (e: any) => { inFlight -= 1; reject(e); },
         });
       });
@@ -545,6 +560,7 @@ describe("L03 退横失败回滚 landscape=true：可重试、二次返回逃生
         failed = true;
         throw new Error("orientation lock denied");
       }
+      setWindowForLock(v);
     });
   };
 

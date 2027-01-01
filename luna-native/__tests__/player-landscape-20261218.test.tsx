@@ -52,7 +52,7 @@
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react-native";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { BackHandler, StatusBar, StyleSheet } from "react-native";
+import { BackHandler, Dimensions, StatusBar, StyleSheet } from "react-native";
 import * as ScreenOrientation from "expo-screen-orientation";
 import * as SafeArea from "react-native-safe-area-context";
 import App from "../App";
@@ -82,6 +82,20 @@ const WAIT_LONG = { timeout: 15000 };
 const lockAsync = (ScreenOrientation as any).lockAsync as jest.Mock<any>;
 const LOCK = (ScreenOrientation as any).OrientationLock;
 const lockCalls = () => lockAsync.mock.calls.map((c: any[]) => c[0]);
+// 第五批几何根治 supersede（2027-01-01 整改轮1）：布局方向事实源
+// 改窗口尺寸（windowWidth>windowHeight），方向锁只管意图。旧 mock
+// 锁成功但窗口仍竖屏=真机不存在的状态，下方区/遮罩断言随之失效。
+// 忠实模拟真机：锁成功同时窗口旋转（横 844x390 同骨架 L9 先例、
+// 竖恢复 750x1334）；锁失败的 override 不旋转、门控落定才旋转。
+const setWindowForLock = (v: number) => {
+  const d = v === 5 ? { width: 844, height: 390 } : { width: 750, height: 1334 };
+  Dimensions.set({
+    window: { ...d, scale: 2, fontScale: 1 },
+    screen: { ...d, scale: 2, fontScale: 1 },
+  } as any);
+};
+const lockSucceedsRotatingWindow = async (v: number) => { setWindowForLock(v); };
+
 // safe-area mock 的 insets 为同一对象引用（__mocks__/safe-area-context.js）：
 // 渲染前改字段即模拟刘海机横屏安全区，beforeEach 复位防串例
 const mockInsets = (SafeArea as any).useSafeAreaInsets() as { top: number; left: number; bottom: number; right: number };
@@ -246,7 +260,8 @@ beforeEach(async () => {
   mockEnterFullscreen.mockClear();
   mockExitFullscreen.mockClear();
   lockAsync.mockClear();
-  lockAsync.mockImplementation(async () => {});
+  setWindowForLock(3);
+  lockAsync.mockImplementation(lockSucceedsRotatingWindow);
   backHandlers.length = 0;
   jest.spyOn(BackHandler, "addEventListener").mockImplementation((_ev: any, cb: any) => {
     backHandlers.push(cb);

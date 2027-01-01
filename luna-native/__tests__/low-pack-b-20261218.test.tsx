@@ -8,7 +8,7 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { AppState, BackHandler, StyleSheet } from "react-native";
+import { AppState, BackHandler, Dimensions, StyleSheet } from "react-native";
 import * as ScreenOrientation from "expo-screen-orientation";
 import * as NavigationBar from "expo-navigation-bar";
 import App from "../App";
@@ -25,6 +25,20 @@ jest.mock("@react-native-async-storage/async-storage", () =>
 const WAIT = { timeout: 10000 };
 const lockAsync = (ScreenOrientation as any).lockAsync as jest.Mock<any>;
 const lockCalls = () => lockAsync.mock.calls.map((c: any[]) => c[0]);
+// 第五批几何根治 supersede（2027-01-01 整改轮1）：布局方向事实源
+// 改窗口尺寸（windowWidth>windowHeight），方向锁只管意图。旧 mock
+// 锁成功但窗口仍竖屏=真机不存在的状态，下方区/遮罩断言随之失效。
+// 忠实模拟真机：锁成功同时窗口旋转（横 844x390 同骨架 L9 先例、
+// 竖恢复 750x1334）；锁失败的 override 不旋转、门控落定才旋转。
+const setWindowForLock = (v: number) => {
+  const d = v === 5 ? { width: 844, height: 390 } : { width: 750, height: 1334 };
+  Dimensions.set({
+    window: { ...d, scale: 2, fontScale: 1 },
+    screen: { ...d, scale: 2, fontScale: 1 },
+  } as any);
+};
+const lockSucceedsRotatingWindow = async (v: number) => { setWindowForLock(v); };
+
 const navSetVisibility = (NavigationBar as any).setVisibilityAsync as jest.Mock<any>;
 let orientationListener: ((e: any) => void) | null = null;
 let appStateListener: ((s: string) => void) | null = null;
@@ -79,7 +93,7 @@ beforeEach(async () => {
   jest.spyOn(AppState, "addEventListener").mockImplementation((_ev: any, cb: any) => {
     appStateListener = cb; return { remove: jest.fn() } as any;
   });
-  lockAsync.mockClear(); lockAsync.mockImplementation(async () => {});
+  lockAsync.mockClear(); setWindowForLock(3); lockAsync.mockImplementation(lockSucceedsRotatingWindow);
   navSetVisibility.mockClear(); navSetVisibility.mockImplementation(async () => {});
   mockPlayer.replace.mockClear();
   backHandlers.length = 0;
@@ -124,10 +138,12 @@ const deferred = () => { let resolve!: () => void; let reject!: (e: any) => void
 describe("包B L01/新增 控制器 UI", () => {
   it("L01 pending 不翻沉浸态+过渡遮罩，成功才隐藏下方区", async () => {
     const gate = deferred();
-    lockAsync.mockImplementation(() => gate.promise);
+    // 门控落定才旋转窗口（pending 期窗口仍竖屏，布局不先闪）
+    const gatedLock = (v: number) => gate.promise.then(() => setWindowForLock(v));
+    lockAsync.mockImplementation(gatedLock);
     const utils = await render(<App />);
     await openPlayer(utils);
-    lockAsync.mockImplementation(() => gate.promise);
+    lockAsync.mockImplementation(gatedLock);
     await fireEvent.press(fsBtn(utils));
     expect(belowVisible(utils)).toBe(true); // 物理未转，布局不先闪
     expect(utils.queryByTestId("orientation-transition")).not.toBeNull();
@@ -156,9 +172,10 @@ describe("包B L01/新增 控制器 UI", () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     expect(orientationListener).not.toBeNull();
-    await act(async () => { orientationListener!({ orientationInfo: { orientation: 3 } }); });
+    // 外部物理旋转同时窗口尺寸翻转（第五批布局随窗口）
+    await act(async () => { setWindowForLock(5); orientationListener!({ orientationInfo: { orientation: 3 } }); });
     await waitFor(() => expect(belowVisible(utils)).toBe(false), WAIT);
-    await act(async () => { orientationListener!({ orientationInfo: { orientation: 1 } }); });
+    await act(async () => { setWindowForLock(3); orientationListener!({ orientationInfo: { orientation: 1 } }); });
     await waitFor(() => expect(belowVisible(utils)).toBe(true), WAIT);
   }, 40000);
 

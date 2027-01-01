@@ -200,6 +200,8 @@ export function PlayerPage({
   // bottomBarMetrics.bottomPad 同口径）。styles 在 orient 常量之前，
   // 方向以窗口宽高判定并入 deps，旋转即更新（防 TDZ/不更新）。
   const windowLandscape = windowWidth > windowHeight;
+  // 布局横屏判定 layoutLandscape 在 orient/desiredLandscape 定义
+  // 之后（复合判定须同时读窗口与意图，见下方）。
   const styles = useMemo(
     () => makeStyles(C, 6 + insets.top, 4 + (windowLandscape ? Math.max(0, insets.bottom || 0) : 0), insets.left, insets.right, compactControls),
     [C, insets.top, insets.bottom, insets.left, insets.right, compactControls, windowLandscape],
@@ -246,6 +248,29 @@ export function PlayerPage({
   const orientPendingNow = () => orientationController.getSnapshot().pending;
   const landscape = orient.landscape;
   const desiredLandscape = orient.desired;
+  // CR-20270101 第五批几何根治+整改轮2 M1：布局横屏 = 窗口横屏
+  // 且意图横屏（复合判定）。窗口横屏是必要条件——退横锁先确认、
+  // 窗口未落定时不提前翻竖屏布局进横屏画布的反面（进横窗口未
+  // 落定不套横屏布局）；意图横屏也是必要条件——分屏/折叠宽窗
+  // （desired 竖、窗口宽>高）不得隐藏下方区/套横屏 videoZone/
+  // 套 screen 几何。退横过渡期 desired 已竖、窗口仍横，布局先
+  // 翻竖（横躺帧）由下方 armed 遮罩覆盖到窗口落定，不裸露。
+  const layoutLandscape = windowLandscape && desiredLandscape;
+  // 过渡遮罩保持到窗口落定：pending 期盖旋转过程；锁已确认但
+  // 窗口方向与目标不一致时继续盖（armed 记本轮过渡在途），
+  // 窗口与目标一致即撤。armed 只由 pending 置位——分屏/折叠屏
+  // 宽窗与 desired 天然不一致时不误盖；窗口迟迟不落定（锁成功
+  // 但系统未旋转）3 秒安全阀撤罩，布局随窗口本就同向不横躺，
+  // 不让遮罩永久盖住画面。
+  const [transitionMaskArmed, setTransitionMaskArmed] = useState(false);
+  useEffect(() => {
+    if (orient.pending) { setTransitionMaskArmed(true); return; }
+    if (windowLandscape === desiredLandscape) { setTransitionMaskArmed(false); return; }
+    if (!transitionMaskArmed) return;
+    const timer = setTimeout(() => setTransitionMaskArmed(false), 3000);
+    return () => clearTimeout(timer);
+  }, [orient.pending, windowLandscape, desiredLandscape, transitionMaskArmed]);
+  const showTransitionMask = orient.pending || (transitionMaskArmed && windowLandscape !== desiredLandscape);
   const { fontScale } = useWindowDimensions();
   const [bottomBarHeight, setBottomBarHeight] = useState(0);
   const [zoneHeight, setZoneHeight] = useState(0);
@@ -508,30 +533,19 @@ export function PlayerPage({
       try { void NavigationBar.setVisibilityAsync("visible").catch(() => {}); } catch { /* 忽略 */ }
     };
   }, [landscape]);
-  // 横屏几何日志（CR-20261231 查证口径）：窗口/insets/比例/黑边
-  // 对称量进诊断日志，真机截图量左右黑边差与日志对账
+  // 几何日志单记一处：合并在下方 screen/geo effect
+  // （整改轮2 L3，旧两 effect 各记一条双记）。
+  // L11 退横恢复下方滚动位置（下方区横屏卸载省内存，偏移存 ref）。
+  // CR-20270101：等窗口落定竖屏（下方区随布局方向重挂）再恢复，
+  // 锁确认但窗口未转时下方区尚未挂载，恢复只会落空/错位。
   useEffect(() => {
-    if (!landscape) return;
-    const g = landscapeVideoGeometry({
-      w: windowWidth, h: windowHeight,
-      aspect: prefs.aspect === "fill" ? "fill" : "fit", insets,
-    });
-    logFeedback(
-      `操作 播放器 横屏几何: 窗口=${Math.round(windowWidth)}x${Math.round(windowHeight)} ` +
-      `insets=${Math.round(insets.left)},${Math.round(insets.right)},${Math.round(insets.top)},${Math.round(insets.bottom)} ` +
-      `aspect=${prefs.aspect === "fill" ? "fill" : "fit"} videoAspect=${g.videoAspect === null ? "null" : g.videoAspect.toFixed(3)} aspectAssumed=${g.aspectAssumed ? 1 : 0}${g.aspectAssumed ? "（假设16:9非实测）" : ""} 左黑边=${Math.round(g.leftBar)} 右黑边=${Math.round(g.rightBar)} 底色=${g.barColor}`,
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在进横屏边沿记一条几何日志；window/insets/aspect 取进横时刻快照，补入会在横屏内尺寸微调时重复记日志
-  }, [landscape]);
-  // L11 退横恢复下方滚动位置（下方区横屏卸载省内存，偏移存 ref）
-  useEffect(() => {
-    if (landscape || belowOffsetRef.current <= 0) return;
+    if (layoutLandscape || belowOffsetRef.current <= 0) return;
     const y = belowOffsetRef.current;
     const timer = setTimeout(() => {
       try { belowScrollRef.current?.scrollTo({ y, animated: false }); } catch { /* 忽略 */ }
     }, 0);
     return () => clearTimeout(timer);
-  }, [landscape]);
+  }, [layoutLandscape]);
   const setLandscapeMode = (next: boolean) => {
     orientationController.request(next, { source: "player-toggle" });
     setControlsVisible(true);
@@ -1886,7 +1900,7 @@ export function PlayerPage({
   // 校验：window 须同为横屏且接近全屏（宽高均 >=screen 的
   // 80%），PiP/分屏小窗不得套全屏 screen 几何溢出
   const screenDims = Dimensions.get("screen");
-  const useScreenDims = landscape
+  const useScreenDims = layoutLandscape
     && Number.isFinite(screenDims.width) && Number.isFinite(screenDims.height)
     && screenDims.width > screenDims.height
     && windowWidth > windowHeight
@@ -1894,11 +1908,26 @@ export function PlayerPage({
     && windowHeight >= screenDims.height * 0.8;
   const geoWidth = useScreenDims ? screenDims.width : windowWidth;
   const geoHeight = useScreenDims ? screenDims.height : windowHeight;
+  // 几何日志（CR-20261231 查证口径，CR-20270101 改落定后记，
+  // 整改轮2 L3 合并单记）：窗口/screen/geo/insets/比例/黑边对称
+  // 量进诊断日志，真机截图量左右黑边差与日志对账。依赖窗口尺寸
+  // 且仅窗口已转横时记——旧口径只依赖方向锁，翻转瞬间窗口未
+  // 更新，快照记竖屏值且永不重记。黑边按 geo 口径算（套 screen
+  // 几何时与实际渲染同源）。
   useEffect(() => {
-    if (!landscape) return;
-    logFeedback(`操作 播放器 横屏几何: screen=${Math.round(screenDims.width)}x${Math.round(screenDims.height)} window=${Math.round(windowWidth)}x${Math.round(windowHeight)} geo=${Math.round(geoWidth)}x${Math.round(geoHeight)}`);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在进横屏时记一行几何校准日志，尺寸取当刻快照
-  }, [landscape]);
+    if (!windowLandscape) return;
+    const g = landscapeVideoGeometry({
+      w: geoWidth, h: geoHeight,
+      aspect: prefs.aspect === "fill" ? "fill" : "fit", insets,
+    });
+    logFeedback(
+      `操作 播放器 横屏几何: 窗口=${Math.round(windowWidth)}x${Math.round(windowHeight)} ` +
+      `screen=${Math.round(screenDims.width)}x${Math.round(screenDims.height)} geo=${Math.round(geoWidth)}x${Math.round(geoHeight)} ` +
+      `insets=${Math.round(insets.left)},${Math.round(insets.right)},${Math.round(insets.top)},${Math.round(insets.bottom)} ` +
+      `aspect=${prefs.aspect === "fill" ? "fill" : "fit"} videoAspect=${g.videoAspect === null ? "null" : g.videoAspect.toFixed(3)} aspectAssumed=${g.aspectAssumed ? 1 : 0}${g.aspectAssumed ? "（假设16:9非实测）" : ""} 左黑边=${Math.round(g.leftBar)} 右黑边=${Math.round(g.rightBar)} 底色=${g.barColor}`,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 窗口尺寸落定/变化时记几何日志（落定值对账，不记翻转瞬间竖屏快照）；screen/geo/insets/aspect 取记录时刻派生值/快照，不单独触发重复记
+  }, [windowLandscape, windowWidth, windowHeight]);
   // B3-12 系统打断前台恢复：进后台记 wasPlaying，回前台按判定续播
   const wasPlayingRef = useRef(false);
   useEffect(() => {
@@ -1950,14 +1979,14 @@ export function PlayerPage({
     logFeedback(`操作 播放器 慢态只转圈: ${hint} 第${selectedEpisode}集`);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在 slowVisible 置真边沿播报并记日志一次；selectedEpisode/t 补入会在慢态持续期间因切集/切语言重复播报与写日志，集号与文案取置真时刻快照
   }, [slowVisible]);
-  const topbarH = landscape ? 46 : 6 + insets.top + 44;
-  const barMetrics = bottomBarMetrics({ landscape, isLive, insets });
+  const topbarH = layoutLandscape ? 46 : 6 + insets.top + 44;
+  const barMetrics = bottomBarMetrics({ landscape: layoutLandscape, isLive, insets });
   // 字幕轨启用判定前移到 geo 调用前（按轨判定、不按 cue 有无，
   // 防 cue 切换跳动）；中心上移/HUD 上移/字幕预算全由
   // playerGeometry 派生（退步消除 2026-12-26），此处只消费。
   const subtitleTrackEnabled = subtitlesOn && !!(prefs.subtitleUrl || "").trim();
   const geo = playerGeometry({
-    w: geoWidth, h: geoHeight, landscape, insets, isLive,
+    w: geoWidth, h: geoHeight, landscape: layoutLandscape, insets, isLive,
     bottomBarHeight: bottomBarHeight > 0 ? bottomBarHeight : barMetrics.totalH,
     topbarH, controlsVisible, fontScale, subtitleTrackEnabled,
   });
@@ -2036,19 +2065,26 @@ export function PlayerPage({
 
   return (
     <>
-    <View style={[styles.layer, landscape ? { backgroundColor: C.playerBg } : null]} accessibilityLabel={t("playerSection")} accessibilityElementsHidden={!!accessibilityHidden} importantForAccessibility={accessibilityHidden ? "no-hide-descendants" : "auto"}>
+    <View style={[styles.layer, layoutLandscape ? { backgroundColor: C.playerBg } : null]} accessibilityLabel={t("playerSection")} accessibilityElementsHidden={!!accessibilityHidden} importantForAccessibility={accessibilityHidden ? "no-hide-descendants" : "auto"}>
       {/* 状态栏随控件显隐（横屏恒隐），卸载恢复 App 层显示 */}
       <StatusBar hidden={statusBarHidden({ landscape, controlsVisible: controlsVisible || error })} animated />
       {/* 视频区：手势层 + 覆盖层 */}
       <View
         style={[
           styles.videoZone,
-          landscape ? styles.videoZoneLandscape : null,
-          // 失败页 A 大 inset 扩高（同骨架失败几何）：竖屏 16:9 高
-          // （390→219）塞不下顶栏（6+top+44）+失败内容（图标/标题/
-          // 重试钮 172）时视频区扩高，下方区随之下移；inset 小时
-          // minHeight 低于 16:9 高、不改变布局
-          error && !landscape
+          // CR-20270101 拆基样式：16/9 比例只挂竖屏播放态专属
+          // 样式。失败态 minHeight 与基比例共存时 Yoga 按比例反推
+          // 容器宽（290×16/9≈516>屏宽388，双钮右偏切边）；横屏
+          // aspectRatio:undefined 覆盖不保证解除比例（高388反推
+          // 宽690占82.4%，右侧黑带17.7%）。失败/横屏合并样式里
+          // aspectRatio 键彻底缺席，高度分别由 minHeight/撑满定。
+          !layoutLandscape && !error ? styles.videoZonePortrait : null,
+          layoutLandscape ? styles.videoZoneLandscape : null,
+          // 失败页 A 大 inset 扩高（同骨架失败几何）：失败内容
+          // （顶栏 6+top+44 + 图标/标题/双钮）高度由 minHeight
+          // 定，下方区随之下移；无比例反推，容器宽恒=窗口宽，
+          // 双钮居中不切边
+          error && !layoutLandscape
             ? { minHeight: 6 + insets.top + 44 + failedContentHeight(fontScale, windowWidth) }
             : null,
         ]}
@@ -2079,7 +2115,7 @@ export function PlayerPage({
           ref={videoViewRef}
           player={player}
           style={styles.video}
-          contentFit={landscape
+          contentFit={layoutLandscape
             ? landscapeVideoGeometry({ w: geoWidth, h: geoHeight, aspect: prefs.aspect === "fill" ? "fill" : "fit", insets }).contentFit
             : prefs.aspect === "fill" ? "cover" : "contain"}
           nativeControls={false}
@@ -2090,8 +2126,9 @@ export function PlayerPage({
         <View style={styles.gestureLayer} {...gestureResponder.panHandlers} />
         {/* 亮度遮罩（RN 无系统亮度 API：<1 黑色遮罩、>1 白色提亮近似） */}
         {brightness > 1 ? <View pointerEvents="none" style={[styles.brightnessMask, { backgroundColor: C.onPurple, opacity: (brightness - 1) * 0.25 }]} /> : null}
-        {/* L01 方向切换过渡遮罩：pending 盖住旋转过程，沉浸态落定才翻 */}
-        {orient.pending ? (
+        {/* L01 方向切换过渡遮罩：pending 盖住旋转过程，并保持到
+            窗口方向与目标一致（CR-20270101，见 showTransitionMask） */}
+        {showTransitionMask ? (
           <View testID="orientation-transition" pointerEvents="none" style={styles.transitionMask}>
             <ActivityIndicator color={C.onPurple} />
           </View>
@@ -2283,7 +2320,7 @@ export function PlayerPage({
         {/* 顶栏只留返回+标题+源名（换源中小转圈）+更多入口；
             音量/画质/问号假控件删，投屏/比例/锁屏进更多抽屉 */}
         {showUi || error ? (
-          <View style={[styles.topbar, landscape ? styles.topbarLandscape : null, error ? styles.topbarError : null]} pointerEvents="box-none">
+          <View style={[styles.topbar, layoutLandscape ? styles.topbarLandscape : null, error ? styles.topbarError : null]} pointerEvents="box-none">
             <Pressable style={styles.topBtn} onPress={handleBackPress} disabled={orientPending} accessibilityState={{ disabled: orientPending }} accessibilityRole="button" accessibilityLabel={t("back")}>
               <Feather name="arrow-left" size={22} color={C.textOnMedia} />
             </Pressable>
@@ -2451,7 +2488,7 @@ export function PlayerPage({
       </View>
 
       {/* 视频下方内容区（L11：横屏卸载省内存，退横按保存偏移恢复） */}
-      {!landscape ? (
+      {!layoutLandscape ? (
       <ScrollView
         ref={belowScrollRef}
         testID="player-below-scroll"
@@ -2610,10 +2647,15 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   StyleSheet.create({
   layer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.bg, zIndex: 30 },
   flex: { flex: 1 },
-  videoZone: { width: "100%", aspectRatio: playerLayout.videoAspect, backgroundColor: C.playerBg, position: "relative" },
-  // 横屏沉浸：视频区撑满整屏（去掉 16/9 定高），下方内容区隐藏
-  // 横屏 fit 黑边纯黑对称（CR-20261231，不再深蓝带）
-  videoZoneLandscape: { flex: 1, aspectRatio: undefined, backgroundColor: C.playerBg },
+  // 基样式不带 aspectRatio（CR-20270101）：比例与失败 minHeight/
+  // 横屏 flex 共存会被 Yoga 反推容器宽。比例只挂竖屏播放态
+  // 专属样式，失败/横屏合并样式无 aspectRatio 键。
+  videoZone: { width: "100%", backgroundColor: C.playerBg, position: "relative" },
+  videoZonePortrait: { aspectRatio: playerLayout.videoAspect },
+  // 横屏沉浸：视频区撑满整屏，下方内容区隐藏；横屏 fit 黑边
+  // 纯黑对称（CR-20261231，不再深蓝带），由 contentFit 产生，
+  // 不再由容器过窄产生单侧黑带
+  videoZoneLandscape: { flex: 1, width: "100%", height: "100%", alignSelf: "stretch", backgroundColor: C.playerBg },
   video: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
   brightnessMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
   subtitleWrap: { position: "absolute", left: 16, right: 16, alignItems: "center" },

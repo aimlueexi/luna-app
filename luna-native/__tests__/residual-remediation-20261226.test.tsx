@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Dimensions, StyleSheet } from "react-native";
 import * as SafeArea from "react-native-safe-area-context";
+import * as ScreenOrientation from "expo-screen-orientation";
 import App from "../App";
 import {
   PlayerPage,
@@ -207,6 +208,16 @@ const enterSlow = async () => {
   await emit("playingChange", { isPlaying: false });
   await advance(1300);
 };
+// 第五批几何根治 supersede（2027-01-01 整改轮1）：布局方向随窗口
+// 尺寸，锁成功须同时旋转窗口、退横恢复竖屏（本文件窗口为用例专属
+// 尺寸，旋转=宽高互换保留档位；已同向不重复换）。enterLandscape
+// 进横与用例内直按「退出全屏」退横都经此锁 mock 落定窗口。
+const lockAsync = (ScreenOrientation as any).lockAsync as jest.Mock<any>;
+const rotateWindowForLock = (v: number) => {
+  const { width: w, height: h } = Dimensions.get("window");
+  if ((v === 5 && w > h) || (v === 3 && w < h)) return;
+  setWindow(h, w);
+};
 const enterLandscape = async (utils: any) => {
   await fireEvent.press(utils.getByLabelText("全屏"));
   await flush();
@@ -214,6 +225,8 @@ const enterLandscape = async (utils: any) => {
 
 beforeEach(() => {
   setWindow(390, 844);
+  lockAsync.mockClear();
+  lockAsync.mockImplementation(async (v: number) => { rotateWindowForLock(v); });
   Object.assign(mockInsets, { top: 0, left: 0, bottom: 0, right: 0 });
   Object.keys(mockListeners).forEach((k) => delete mockListeners[k]);
   mockPlayer.currentTime = 0;
