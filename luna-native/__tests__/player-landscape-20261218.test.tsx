@@ -11,8 +11,9 @@
 //   再点 lockAsync(PORTRAIT_UP=3)，全程不调用 VideoView 的
 //   enterFullscreen/exitFullscreen（页内横屏，非原生全屏层）。
 // - 横屏时下方内容区（简介/选集区等）不渲染（或 display:none 等效隐藏），
-//   视频区撑满（flex/height:100% 等效，不再是 16/9 定高留黑边）；
-//   控制行/顶栏仍在（暂停/全屏/返回可达）。
+//   视频区撑满全屏（2027-01-02 横屏显式钉死 supersede 旧 flex/height:100%
+//   口径：显式数值宽高=geo、flex:0、maxHeight=geo 高、无 aspectRatio，
+//   不再是 16/9 定高留黑边）；控制行/顶栏仍在（暂停/全屏/返回可达）。
 // - 横屏中硬件返回/顶栏返回：只退横屏（lock PORTRAIT_UP、下方恢复、
 //   仍在播放器），第二次返回才关播放器；竖屏返回直接关播放器（既有口径）。
 // - 抽屉打开时硬件返回先关抽屉（既有守卫优先），不顺带退横屏。
@@ -418,7 +419,7 @@ describe("播放器横屏方案A（页内横屏）", () => {
     utils.getByLabelText("返回");
   }, 40000);
 
-  it("横屏沉浸：视频区撑满（flex/height:100% 等效），不再 16/9 定高", async () => {
+  it("横屏沉浸：视频区显式钉死撑满全屏（数值宽高=geo 844x390+flex0+maxHeight），不再 16/9 定高、底栏在场", async () => {
     const utils = await render(<App />);
     await openPlayer(utils);
     await fireEvent.press(fullscreenBtn(utils));
@@ -426,8 +427,17 @@ describe("播放器横屏方案A（页内横屏）", () => {
     const zone = utils.getByTestId("player-video-view").parent;
     expect(zone).not.toBeNull();
     const st = StyleSheet.flatten(zone!.props?.style) || {};
-    const immersive = st.flex >= 1 || st.flexGrow >= 1 || st.height === "100%";
-    expect(immersive).toBe(true);
+    // 2027-01-02 显式钉死契约（supersede 旧 flex/height:100% 撑满口径）：
+    // 本例锁横屏模拟窗口=screen=844x390，geo 同值；显式数值宽高钉死
+    // 全屏、flex:0 不再靠弹性撑、maxHeight 同高兜底、无 aspectRatio
+    // 残留反推（旧口径 flex>=1/height:100% 与新实现互斥，不得回退）。
+    expect(st.width).toBe(844);
+    expect(st.height).toBe(390);
+    expect(st.flex).toBe(0);
+    expect(st.maxHeight).toBe(390);
+    expect(st.aspectRatio).toBeUndefined();
+    // 撑满不得把底栏挤出屏外：底栏仍在场
+    expect(utils.queryByTestId("player-bottom-bar")).not.toBeNull();
   }, 40000);
 
   it("再点全屏钮 toggle 退横屏：lock PORTRAIT_UP=3，不走原生 exitFullscreen，下方恢复、图标 maximize", async () => {

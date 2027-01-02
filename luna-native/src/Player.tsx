@@ -1913,21 +1913,242 @@ export function PlayerPage({
   // 量进诊断日志，真机截图量左右黑边差与日志对账。依赖窗口尺寸
   // 且仅窗口已转横时记——旧口径只依赖方向锁，翻转瞬间窗口未
   // 更新，快照记竖屏值且永不重记。黑边按 geo 口径算（套 screen
-  // 几何时与实际渲染同源）。
+  // 几何时与实际渲染同源）。CR-20270102 补 zone 实测（onLayout
+  // 落定值）：只记窗口/geo 查不出视频区实际高溢出（471>388），
+  // zone 才是 Yoga 落定证据。zone 未测（0）记「未测」，不拿
+  // geo/窗口值冒充实测。
+  // CR-20270102 整改轮 M1 守卫/去重：已测 zone 只有在布局已落
+  // 横屏（layoutLandscape）时才评估——旋转前竖屏实测不得记进
+  // 横屏行冒充当前几何；同一落定几何（窗口/screen/geo/zone/
+  // insets/aspect 元组相同）重复触发、或中间不一致态后回到原
+  // 几何，不重复记同一行（ref 元组去重，退横清 ref 下次重
+  // 记）。zone 未测行保留旧口径兼容（仅窗口转横即记，
+  // batch5-round2 L3 窗口转横恰一条），测到后元组变化再记。
+  // 横屏 Low 日志补强 round2（2027-01-02）四项：
+  // ③ mismatch 统一口径：期望 zone=min(geo,窗口) 逐边取小
+  // （与 zone 样式钉死值同源），实测宽/高任一边与期望差>2dp
+  // 才算 mismatch，每行标 zoneMismatchBasis=min(geo,window)；
+  // 所有 mismatch 一律约 600ms 落定才记（真溢出 837x471 不被
+  // 守卫吞、瞬时旧实测落定前纠正永不记，R2/R5 口径不变），
+  // 不得按 geo/窗口双口径立即记。
+  // ① 未落定 mismatch 退横不丢证据：pending 快照在退横当下
+  // （意图退横 layout 落竖、或窗口直接转竖）补记恰一条含退
+  // 横前窗口/实测 zone/zoneMismatch=1，原定时随 cleanup 取消
+  // 不再补第二条；已纠正/已落定的 pending 已清，退横不补记。
+  // ② insets 四边入依赖：横屏内 insets 单独变化（元组含四
+  // 边）重记一行带新值，反复变化每变各记、同值去重；未落定
+  // 期内变化以新快照替换 pending，落定行带新 insets 恰一条；
+  // 竖屏窗口 insets 变化不记（窗口转竖分支只补记/清 ref）。
+  // ⑥ 未测明确标注：单边为 0 仍未测，行含 zone=未测+
+  // zoneMeasured=0、无推算数字、无 mismatch；实测行含
+  // zone=<实测>+zoneMeasured=1；未测元组 zone 归一 0x0，单边
+  // 0 变化不重复记同一未测行，实测后回 0 末行回未测口径。
+  // fit/fill 切换 aspect 入依赖重记（元组含 aspect，去重不吞）。
+  // 盲验 Low4 round3（2027-01-02）：
+  // L-1 卸载补记：pending 定时器归 pending ref 所有（不随
+  // effect cleanup 取消），卸载 cleanup 当下 flush 恰一条并
+  // 取消定时；已纠正/已落定/已补记 pending 为空不重复。
+  // L-2 意图退横伪行：本轮 layout 落横后意图退横、窗口未
+  // 落竖期间不记几何行——未测时 geo 随 layout 翻回窗口口径
+  // 也不得记伪行，期间 insets 变化同然（抑制标记至再进横
+  // 或窗口落竖才清）。从未落横的宽窗（系统旋转/分屏、
+  // desired 竖）保留旧口径：未测记一行、已测守卫不记
+  // （batch5 B5R2-L3 窗口转横恰一条不退步）。
+  // L-3 轮次去重：意图退横/窗口转竖即轮次界，flush 后清
+  // 去重元组，窗口未落竖快速再进横同几何每轮各记一条；
+  // 同轮内同元组仍去重。每行带递增 geoSeq：同几何多轮行
+  // 文本不完全相同，不被反馈日志高频重复合并（10 秒窗第三
+  // 次起合并）吞掉第三轮起的轮次证据。
+  // L-4 zone 回 0 不吞 pending：pending 期 zone 回 0x0/单边
+  // 0 不是纠正，保留原实测快照与原定时（久等落定记、退横/
+  // 卸载提前 flush，总数恰一条），期间窗口/insets/aspect
+  // 变化只更新快照附属字段；回 0 后测到正确值清 pending、
+  // 测到新 mismatch 以新快照替换，只补新值。
+  // 复审 Low-1 分数 dp 跨容差：去重元组纳入 mismatch 标志，
+  // 舍入同值但跨容差（839.0 正常/839.4 mismatch）不互吞——
+  // 正向走落定/退横补记、反向回正常新记一行；亚 dp 同侧
+  // 变化舍入与标志均同，仍去重不刷行（不以原始浮点入元组）。
+  const geoLogTupleRef = useRef("");
+  const geoLogSeqRef = useRef(0);
+  type GeoLogSnapshot = {
+    windowWidth: number; windowHeight: number;
+    screenWidth: number; screenHeight: number;
+    geoWidth: number; geoHeight: number;
+    zoneWidth: number; zoneHeight: number; zoneMeasured: boolean;
+    insets: { left: number; right: number; top: number; bottom: number };
+    aspect: "fit" | "fill";
+  };
+  const pendingGeoLogRef = useRef<{
+    snapshot: GeoLogSnapshot;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+  const geoLogTupleOf = (s: GeoLogSnapshot, zoneMismatch: boolean) => [
+    Math.round(s.windowWidth), Math.round(s.windowHeight),
+    Math.round(s.screenWidth), Math.round(s.screenHeight),
+    Math.round(s.geoWidth), Math.round(s.geoHeight),
+    s.zoneMeasured ? Math.round(s.zoneWidth) : 0,
+    s.zoneMeasured ? Math.round(s.zoneHeight) : 0,
+    Math.round(s.insets.left), Math.round(s.insets.right),
+    Math.round(s.insets.top), Math.round(s.insets.bottom),
+    s.aspect,
+    // Low-1：mismatch 标志入元组，分数 dp 跨容差但舍入同值
+    // 时正常/mismatch 两行不互吞；亚 dp 同侧标志不变仍去重
+    zoneMismatch ? 1 : 0,
+  ].join("x");
+  // 实际记行函数定义在下方几何 effect 内守卫之后（守卫/
+  // 依赖与记行同 effect，batch5 B5-03 静态口径），经 ref
+  // 供退横/卸载 flush 调用；函数只读 refs 与导入，任一版
+  // 本等价。pending 只在该 effect 守卫后创建、创建前 ref
+  // 已赋值，故 flush 时 ref 必已赋值，空操作初值不吞证据
+  const logGeoSnapshotRef = useRef<
+    (s: GeoLogSnapshot, zoneMismatch: boolean) => void
+  >(() => {});
+  // L-2/L-3 轮次状态：上一轮 layout 是否落横、意图退横抑制
+  const geoPrevLayoutRef = useRef(false);
+  const geoIntentExitSuppressRef = useRef(false);
+  const clearPendingGeoLog = () => {
+    const pending = pendingGeoLogRef.current;
+    if (pending?.timer) clearTimeout(pending.timer);
+    pendingGeoLogRef.current = null;
+  };
+  const flushPendingGeoLog = () => {
+    const pending = pendingGeoLogRef.current;
+    if (!pending) return;
+    pendingGeoLogRef.current = null;
+    if (pending.timer) clearTimeout(pending.timer);
+    logGeoSnapshotRef.current(pending.snapshot, true);
+  };
+  const flushPendingGeoLogRef = useRef(flushPendingGeoLog);
+  flushPendingGeoLogRef.current = flushPendingGeoLog;
+  // L-1：仅卸载时 flush 未落定 mismatch 恰一条（定时已取消，
+  // 不再补第二条）；无 pending 时为空操作不多记伪行
+  useEffect(() => () => flushPendingGeoLogRef.current(), []);
   useEffect(() => {
-    if (!windowLandscape) return;
-    const g = landscapeVideoGeometry({
-      w: geoWidth, h: geoHeight,
-      aspect: prefs.aspect === "fill" ? "fill" : "fit", insets,
-    });
-    logFeedback(
-      `操作 播放器 横屏几何: 窗口=${Math.round(windowWidth)}x${Math.round(windowHeight)} ` +
-      `screen=${Math.round(screenDims.width)}x${Math.round(screenDims.height)} geo=${Math.round(geoWidth)}x${Math.round(geoHeight)} ` +
-      `insets=${Math.round(insets.left)},${Math.round(insets.right)},${Math.round(insets.top)},${Math.round(insets.bottom)} ` +
-      `aspect=${prefs.aspect === "fill" ? "fill" : "fit"} videoAspect=${g.videoAspect === null ? "null" : g.videoAspect.toFixed(3)} aspectAssumed=${g.aspectAssumed ? 1 : 0}${g.aspectAssumed ? "（假设16:9非实测）" : ""} 左黑边=${Math.round(g.leftBar)} 右黑边=${Math.round(g.rightBar)} 底色=${g.barColor}`,
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 窗口尺寸落定/变化时记几何日志（落定值对账，不记翻转瞬间竖屏快照）；screen/geo/insets/aspect 取记录时刻派生值/快照，不单独触发重复记
-  }, [windowLandscape, windowWidth, windowHeight]);
+    const wasLayoutLandscape = geoPrevLayoutRef.current;
+    geoPrevLayoutRef.current = layoutLandscape;
+    const zoneMeasured = zoneWidth > 0 && zoneHeight > 0;
+    if (!windowLandscape) {
+      // 窗口直接转竖（系统旋转）或退横落竖：先补记未落定
+      // mismatch 的退横前快照恰一条，再清去重元组作轮次界
+      // （L-3 再进横同几何重记）并清意图退横抑制
+      flushPendingGeoLog();
+      geoLogTupleRef.current = "";
+      geoIntentExitSuppressRef.current = false;
+      return;
+    }
+    if (!layoutLandscape) {
+      if (wasLayoutLandscape) geoIntentExitSuppressRef.current = true;
+      if (geoIntentExitSuppressRef.current) {
+        // 意图退横、窗口未落竖：补记未落定 mismatch 恰一条
+        // 并清去重元组作轮次界，本期间不记任何几何行，未测
+        // +screen≠window 也不记 geo 翻转伪行（L-2），insets
+        // 变化重跑本分支同然
+        flushPendingGeoLog();
+        geoLogTupleRef.current = "";
+        return;
+      }
+      if (zoneMeasured) {
+        // 从未落横的宽窗已测 zone 守卫（旧口径）：竖屏/分屏
+        // 实测不得记进横屏行；pending 为空不记不补
+        flushPendingGeoLog();
+        return;
+      }
+      // 从未落横的宽窗未测：落到下方记一行未测（旧口径，
+      // batch5 B5R2-L3 窗口转横恰一条，元组去重防重复）
+    } else {
+      geoIntentExitSuppressRef.current = false;
+    }
+    const logGeoSnapshot = (s: GeoLogSnapshot, zoneMismatch: boolean) => {
+      const tuple = geoLogTupleOf(s, zoneMismatch);
+      if (geoLogTupleRef.current === tuple) return;
+      geoLogTupleRef.current = tuple;
+      geoLogSeqRef.current += 1;
+      const g = landscapeVideoGeometry({
+        w: s.geoWidth, h: s.geoHeight, aspect: s.aspect, insets: s.insets,
+      });
+      const zoneText = s.zoneMeasured
+        ? `${Math.round(s.zoneWidth)}x${Math.round(s.zoneHeight)}`
+        : "未测";
+      logFeedback(
+        `操作 播放器 横屏几何: 窗口=${Math.round(s.windowWidth)}x${Math.round(s.windowHeight)} ` +
+        `screen=${Math.round(s.screenWidth)}x${Math.round(s.screenHeight)} geo=${Math.round(s.geoWidth)}x${Math.round(s.geoHeight)} zone=${zoneText} zoneMeasured=${s.zoneMeasured ? 1 : 0} ` +
+        `insets=${Math.round(s.insets.left)},${Math.round(s.insets.right)},${Math.round(s.insets.top)},${Math.round(s.insets.bottom)} ` +
+        `aspect=${s.aspect} videoAspect=${g.videoAspect === null ? "null" : g.videoAspect.toFixed(3)} aspectAssumed=${g.aspectAssumed ? 1 : 0}${g.aspectAssumed ? "（假设16:9非实测）" : ""} 左黑边=${Math.round(g.leftBar)} 右黑边=${Math.round(g.rightBar)} 底色=${g.barColor} zoneMismatchBasis=min(geo,window)${zoneMismatch ? " zoneMismatch=1" : ""} geoSeq=${geoLogSeqRef.current}`,
+      );
+    };
+    logGeoSnapshotRef.current = logGeoSnapshot;
+    const aspect = prefs.aspect === "fill" ? "fill" : "fit";
+    if (!zoneMeasured && pendingGeoLogRef.current) {
+      // L-4：zone 回 0/单边 0 不是纠正，保留原实测 mismatch
+      // 快照与原落定定时，不记未测行吞证据；附属字段（窗口/
+      // screen/geo/insets/aspect）更新到当前值，落定/补记行
+      // 带新值。窗口变化后原实测已不再 mismatch 的，清
+      // pending 并落到下方未测评估
+      const s = pendingGeoLogRef.current.snapshot;
+      s.windowWidth = windowWidth;
+      s.windowHeight = windowHeight;
+      s.screenWidth = screenDims.width;
+      s.screenHeight = screenDims.height;
+      s.geoWidth = geoWidth;
+      s.geoHeight = geoHeight;
+      s.insets = {
+        left: insets.left, right: insets.right,
+        top: insets.top, bottom: insets.bottom,
+      };
+      s.aspect = aspect;
+      const stillMismatch =
+        Math.abs(s.zoneWidth - Math.min(geoWidth, windowWidth)) > 2
+        || Math.abs(s.zoneHeight - Math.min(geoHeight, windowHeight)) > 2;
+      if (stillMismatch) return;
+      clearPendingGeoLog();
+    }
+    // 本轮实测/未测评估取代旧 pending：纠正/新 mismatch/无
+    // pending 未测均清旧定时（mismatch 分支以新快照重建），
+    // 退横/卸载不再补旧值
+    clearPendingGeoLog();
+    const snapshot: GeoLogSnapshot = {
+      windowWidth, windowHeight,
+      screenWidth: screenDims.width, screenHeight: screenDims.height,
+      geoWidth, geoHeight,
+      zoneWidth: zoneMeasured ? zoneWidth : 0,
+      zoneHeight: zoneMeasured ? zoneHeight : 0,
+      zoneMeasured,
+      insets: {
+        left: insets.left, right: insets.right,
+        top: insets.top, bottom: insets.bottom,
+      },
+      aspect,
+    };
+    // Low-1：先算 mismatch 再去重，元组含标志——分数 dp 跨
+    // 容差但舍入同值（839.0->839.4）不得在评估前被吞，
+    // 反向回正常（839.4->839.0）同理新记一行；亚 dp 同侧
+    // 舍入与标志均同，仍在此去重不刷行
+    const expectedZoneWidth = Math.min(geoWidth, windowWidth);
+    const expectedZoneHeight = Math.min(geoHeight, windowHeight);
+    const zoneMismatch = zoneMeasured
+      && (Math.abs(zoneWidth - expectedZoneWidth) > 2
+        || Math.abs(zoneHeight - expectedZoneHeight) > 2);
+    if (geoLogTupleRef.current === geoLogTupleOf(snapshot, zoneMismatch)) return;
+    if (zoneMismatch) {
+      // 持续不一致落定才记：600ms 内 zone 纠正/新 mismatch/
+      // 窗口/aspect/insets 变化均重跑 effect 并以新快照替换
+      // pending（旧定时在 clearPendingGeoLog 取消），瞬时值
+      // 不记；zone 回 0 保留本 pending 与定时（L-4）；退横/
+      // 卸载由 flush 提前补记恰一条
+      const pending: {
+        snapshot: GeoLogSnapshot;
+        timer: ReturnType<typeof setTimeout> | null;
+      } = { snapshot, timer: null };
+      pending.timer = setTimeout(() => {
+        if (pendingGeoLogRef.current === pending) pendingGeoLogRef.current = null;
+        logGeoSnapshot(snapshot, true);
+      }, 600);
+      pendingGeoLogRef.current = pending;
+      return;
+    }
+    logGeoSnapshot(snapshot, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 窗口尺寸/布局落横/zone 实测/aspect/insets 四边变化时记几何日志（落定值对账，不记翻转瞬间竖屏快照与瞬时旧实测）；screen/geo 取记录时刻派生值/快照并入去重元组，不单独触发重复记
+  }, [windowLandscape, layoutLandscape, windowWidth, windowHeight, zoneWidth, zoneHeight, prefs.aspect, insets.left, insets.right, insets.top, insets.bottom]);
   // B3-12 系统打断前台恢复：进后台记 wasPlaying，回前台按判定续播
   const wasPlayingRef = useRef(false);
   useEffect(() => {
@@ -2080,12 +2301,66 @@ export function PlayerPage({
           // aspectRatio 键彻底缺席，高度分别由 minHeight/撑满定。
           !layoutLandscape && !error ? styles.videoZonePortrait : null,
           layoutLandscape ? styles.videoZoneLandscape : null,
+          // CR-20270102 A 方案显式钉死：同一 Yoga 节点先竖后横，
+          // 竖屏 aspectRatio 键缺席不保证清掉节点残留比例，横屏
+          // 宽 837 被反推高 471>屏高 388（底栏溢出屏外、中心钮
+          // 下偏、顶部黑带）。横屏内联显式数值宽高+flex:0 钉死
+          // 尺寸不给比例反推机会。整改轮 H1 封顶窗口：geo 套
+          // screen 时可大于窗口（窗口 700x320/screen 837x388，
+          // useScreenDims 80% 守卫仍取 geo），宽高取
+          // min(geo,窗口) 且 maxWidth/maxHeight=窗口，zone 恒
+          // 不溢出窗口（geo 小于窗口时仍取 geo 与几何同源）
+          layoutLandscape
+            ? {
+              width: Math.min(geoWidth, windowWidth),
+              height: Math.min(geoHeight, windowHeight),
+              // 整改轮4 R4-M1：横屏条目显式 minHeight:0 覆盖
+              // 竖屏失败态 minHeight 残留（键缺席不保证清除同一
+              // Yoga 节点残留，残留会撑高横屏播放/失败区）
+              minHeight: 0,
+              flex: 0, maxWidth: windowWidth, maxHeight: windowHeight,
+            }
+            : null,
+          // CR-20270102 整改轮 H2 竖屏播放态显式钉高：横屏显式
+          // height/maxHeight 键在竖屏缺席时同一 Yoga 节点残留
+          // 值不保证清除（与 aspectRatio 残留同机制，退横高
+          // 388 残留会撑高竖屏视频区）。竖屏非失败态显式
+          // height=maxHeight=窗口宽*9/16+flex:0 覆盖残留，
+          // 与 aspectRatio 16/9 同值不改视觉；失败态除外（下方
+          // minHeight 居中口径不封顶，见失败条目）
+          !layoutLandscape && !error
+            ? {
+              height: (windowWidth * 9) / 16,
+              // 整改轮4 R4-M1：竖屏播放条目显式 minHeight:0
+              // 覆盖失败态 minHeight 残留（失败重试恢复同一节点，
+              // 残留 minHeight>钉高会把恢复后视频区撑到失败区高）
+              minHeight: 0,
+              // 整改轮5 R5-M2：显式 maxWidth=窗口宽覆盖横屏
+              // maxWidth 残留（键缺席不保证清除，窄窗横屏残留
+              // 会封顶退横后更宽竖屏的视频区宽）
+              maxWidth: windowWidth,
+              maxHeight: (windowWidth * 9) / 16, flex: 0,
+            }
+            : null,
           // 失败页 A 大 inset 扩高（同骨架失败几何）：失败内容
           // （顶栏 6+top+44 + 图标/标题/双钮）高度由 minHeight
           // 定，下方区随之下移；无比例反推，容器宽恒=窗口宽，
-          // 双钮居中不切边
+          // 双钮居中不切边。整改轮3 R3-H1：失败态 height/
+          // maxHeight 键缺席不保证清除同一节点上一态残留
+          // （竖屏播放钉高 9/16 或横屏失败 388），残留 maxHeight
+          // 小于失败 minHeight 会封顶截断失败区。显式
+          // height=minHeight、maxHeight=窗口高、flex:0 覆盖
+          // 残留；height 为失败内容高（非 9/16 钉高，R2 守护
+          // 不被 9/16 封顶口径不变），横屏失败退横同此条目
           error && !layoutLandscape
-            ? { minHeight: 6 + insets.top + 44 + failedContentHeight(fontScale, windowWidth) }
+            ? {
+              minHeight: 6 + insets.top + 44 + failedContentHeight(fontScale, windowWidth),
+              height: 6 + insets.top + 44 + failedContentHeight(fontScale, windowWidth),
+              // 整改轮5 R5-M2 同竖屏播放：maxWidth 显式=窗口宽
+              // 覆盖横屏残留
+              maxWidth: windowWidth,
+              maxHeight: windowHeight, flex: 0,
+            }
             : null,
         ]}
         onLayout={(e) => { setZoneWidth(e.nativeEvent.layout.width); setZoneHeight(e.nativeEvent.layout.height); }}
@@ -2666,7 +2941,10 @@ export function PlayerPage({
 
 const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: number, leftInset: number, rightInset: number, compactControls = false) =>
   StyleSheet.create({
-  layer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.bg, zIndex: 30 },
+  // overflow hidden 兜底裁溢出（CR-20270102）：视频区尺寸异常
+  // 时不许内容溢出屏外压住/挤走底栏；抽屉走 Modal、控件在
+  // 视频区内，不受 layer 裁剪影响
+  layer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: C.bg, zIndex: 30, overflow: "hidden" },
   flex: { flex: 1 },
   // 基样式不带 aspectRatio（CR-20270101）：比例与失败 minHeight/
   // 横屏 flex 共存会被 Yoga 反推容器宽。比例只挂竖屏播放态
@@ -2675,7 +2953,9 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   videoZonePortrait: { aspectRatio: playerLayout.videoAspect },
   // 横屏沉浸：视频区撑满整屏，下方内容区隐藏；横屏 fit 黑边
   // 纯黑对称（CR-20261231，不再深蓝带），由 contentFit 产生，
-  // 不再由容器过窄产生单侧黑带
+  // 不再由容器过窄产生单侧黑带。实际宽高由渲染处内联显式
+  // 数值钉死覆盖此处 flex/百分比（CR-20270102，防 aspectRatio
+  // 残留反推高溢出），此处保留 alignSelf/底色与撑满兜底口径
   videoZoneLandscape: { flex: 1, width: "100%", height: "100%", alignSelf: "stretch", backgroundColor: C.playerBg },
   video: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
   brightnessMask: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },

@@ -325,8 +325,11 @@ export function PlayerSkeletonView({
             landscape ? styles.contentRow : styles.contentCol,
             // 横屏内容行高=窗口高，视频区 height:100% 才真撑满
             // （ScrollView 内容高不定，百分比无锚会塌到 minHeight，
-            // 与 Player 横屏撑满交接跳动）
-            landscape ? { height } : null,
+            // 与 Player 横屏撑满交接跳动）。整改轮4 R4-M1：竖屏
+            // 显式 height:"auto" 覆盖横屏 height 残留（键缺席不
+            // 保证清除同一节点残留，横转竖 content 会残留窗口高
+            // 撑高竖屏内容区；auto=随内容高，不数值钉死）
+            landscape ? { height } : { height: "auto" as const },
           ]}
         >
           <View
@@ -338,7 +341,58 @@ export function PlayerSkeletonView({
               // 容器宽（失败双钮右偏、横屏单侧黑带同根）
               !landscape && !failed ? styles.videoPortrait : null,
               landscape ? styles.videoLandscape : null,
-              failed && !landscape ? { minHeight: topbarH + failedContentH } : null,
+              // CR-20270102 骨架横屏同 Player 口径显式钉死：同一
+              // 节点先竖后横 aspectRatio 残留会反推高溢出窗口，
+              // 内联显式数值宽高=窗口+flex:0+overflow hidden 裁
+              // 溢出（骨架无 geo/screen 口径，不套 screen 尺寸，
+              // 窗口尺寸即封顶口径）。整改轮 H1 同 Player 封顶：
+              // maxWidth/maxHeight=窗口，宽高恒不溢出窗口
+              // （screen 大于窗口时亦然）
+              landscape
+                ? {
+                  width, height, flex: 0,
+                  // 整改轮4 R4-M1 同 Player：横屏条目显式
+                  // minHeight:0 覆盖竖屏 failed minHeight 残留
+                  minHeight: 0,
+                  maxWidth: width, maxHeight: height,
+                  overflow: "hidden" as const,
+                }
+                : null,
+              // CR-20270102 整改轮 H2 骨架竖屏 loading 显式钉高
+              // 同 Player：横屏 height/maxHeight 键缺席不保证清
+              // 除同一节点残留，竖屏非失败态显式
+              // height=maxHeight=窗口宽*9/16+flex:0 覆盖；失败态
+              // 除外（下方 minHeight 居中口径不封顶）
+              !landscape && !failed
+                ? {
+                  height: (width * 9) / 16,
+                  // 整改轮4 R4-M1 同 Player：竖屏 loading 条目
+                  // 显式 minHeight:0 覆盖 failed minHeight 残留
+                  // （failed 转 loading 同一节点，残留>钉高撑高）
+                  minHeight: 0,
+                  // 整改轮5 R5-M2 同 Player：显式 maxWidth=窗口
+                  // 宽覆盖横屏 maxWidth 残留（键缺席不保证清除，
+                  // 窄窗横屏残留会封顶退横后更宽竖屏视频区宽）
+                  maxWidth: width,
+                  maxHeight: (width * 9) / 16, flex: 0,
+                }
+                : null,
+              // 整改轮3 R3-H1 同 Player 口径：failed 态 height/
+              // maxHeight 键缺席不保证清除同一节点 loading 钉高
+              // （9/16）/横屏残留，残留 maxHeight 小于失败
+              // minHeight 会封顶失败区。显式 height=minHeight、
+              // maxHeight=窗口高、flex:0 覆盖残留（height 为
+              // 失败内容高非 9/16 钉高，R2 守护口径不变）
+              failed && !landscape
+                ? {
+                  minHeight: topbarH + failedContentH,
+                  height: topbarH + failedContentH,
+                  // 整改轮5 R5-M2 同竖屏 loading：maxWidth 显式
+                  // =窗口宽覆盖横屏残留
+                  maxWidth: width,
+                  maxHeight: height, flex: 0,
+                }
+                : null,
             ]}
           >
             <View
@@ -554,7 +608,9 @@ const makeStyles = (C: ThemeTokens) =>
     },
     videoPortrait: { aspectRatio: playerLayout.videoAspect },
     // 整改轮2 L4：删 minHeight:320 下限——短窗横屏（高<320）下限
-    // 溢出窗口；flex+100% 已撑满父容器（横屏父高=窗口高），无需下限
+    // 溢出窗口。实际宽高由渲染处内联显式数值钉死覆盖此处
+    // flex/百分比（CR-20270102 同 Player，防比例残留反推高），
+    // 此处保留 alignSelf 与撑满兜底口径
     videoLandscape: { flex: 1, width: "100%", height: "100%", alignSelf: "stretch" },
     topbar: {
       position: "absolute", left: 0, right: 0, top: 0, zIndex: 3,

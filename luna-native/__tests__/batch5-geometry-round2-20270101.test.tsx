@@ -27,7 +27,9 @@
 // L4 骨架横屏 minHeight:320 短窗溢出：行为样式断言——短窗
 //    横屏（700x280）骨架 video 合并样式 minHeight 不得超过
 //    窗口高（删除下限或 Math.min(320, height) 动态钳制均可）；
-//    常规横屏仍撑满（flex/100%）防删过头。
+//    常规横屏仍撑满防删过头（2027-01-02 骨架横屏显式钉死
+//    supersede 旧 flex/100% 口径：显式数值宽高=窗口、flex:0、
+//    maxHeight=窗口高、overflow hidden、无 aspectRatio）。
 // 证据等级：行为/样式契约防退步，不宣称真机像素；分屏/折叠
 // 真机形态以真机验收为准。
 import { act, cleanup, fireEvent, render } from "@testing-library/react-native";
@@ -432,17 +434,21 @@ describe("B5R2-L4 骨架横屏minHeight短窗不溢出", () => {
     );
     expect(flat.minHeight ?? 0).toBeLessThanOrEqual(280);
   });
-  it("常规横屏844x390骨架video仍撑满（flex或100%宽高，防删过头）", async () => {
+  it("常规横屏844x390骨架video仍显式钉死撑满（数值宽高=窗口+flex0+maxHeight，防删过头）", async () => {
     await setWindow(844, 390);
     const u = await renderSkeleton();
     const flat: any = StyleSheet.flatten(
       u.getByTestId("player-skeleton-video").props.style,
     );
-    const fills =
-      (flat.width === "100%" && flat.height === "100%") ||
-      (flat.flex === 1 && flat.alignSelf === "stretch") ||
-      (flat.flex === 1 && flat.width === "100%");
-    expect(fills).toBe(true);
+    // 2027-01-02 显式钉死契约（supersede 旧 flex/100% 撑满口径）：
+    // 骨架无 geo/screen 口径，显式数值宽高=窗口 844x390 钉死全屏、
+    // flex:0、maxHeight 同高兜底、overflow hidden 裁溢出、无
+    // aspectRatio 残留反推（旧口径 flex:1/100% 与新实现互斥）。
+    expect(flat.width).toBe(844);
+    expect(flat.height).toBe(390);
+    expect(flat.flex).toBe(0);
+    expect(flat.maxHeight).toBe(390);
+    expect(flat.overflow).toBe("hidden");
     expect(flat.aspectRatio).toBeUndefined();
   });
 });
