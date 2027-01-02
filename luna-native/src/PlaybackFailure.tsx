@@ -23,6 +23,7 @@ import { Sheet } from "./Sheet";
 import { lightTokens, useThemeTokens, type ThemeTokens } from "./theme";
 import { bottomBarMetrics } from "./landscapeLayout";
 import { buildPlayerMeta } from "./playerMeta";
+import { logFeedback } from "./feedbackLog";
 export { buildPlayerMeta };
 
 // 与 Player.tsx 共用的几何常量（防骨架/播放器布局漂移）
@@ -166,6 +167,7 @@ export function PlayerSkeletonView({
   onToggleAspect,
   myWatchlist,
   onToggleWatchlist,
+  showToast,
 }: {
   item: VideoItem;
   ep: number;
@@ -199,6 +201,8 @@ export function PlayerSkeletonView({
   onToggleAspect?: () => void;
   myWatchlist?: string[];
   onToggleWatchlist?: (id: string, item?: VideoItem) => void;
+  // 禁用面双反馈接缝：宿主 App 传入既有 showToast（可选，缺省只落日志）
+  showToast?: (msg: string) => void;
 }) {
   const C = useThemeTokens();
   const insets = useSafeAreaInsets();
@@ -251,6 +255,12 @@ export function PlayerSkeletonView({
     else if (action === "switch") onSwitchFastest();
     else onBack();
   };
+  // 骨架底栏禁用钮双反馈：禁用态只由 a11y 表达、Pressable 不得
+  // 真 disabled 吞点击静默；点击 toast+日志双有说明取址期暂不可操作
+  const disabledCtlPress = (label: string, reason?: string) => {
+    logFeedback(`操作 骨架 ${label}禁用点击: ${item.title} ${reason || "取址/加载期暂不可操作"}`);
+    showToast?.(tf("ctlUnavailableLoading", { v0: label }));
+  };
   // 控制行按钮（尺寸同 Player：文字钮 min44、全屏图标钮 44，
   // 总宽不超屏宽）；置灰不消失，资源/全屏按态恢复可点
   const ctrlIcon = (
@@ -263,9 +273,8 @@ export function PlayerSkeletonView({
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ disabled: opts.disabled }}
-      disabled={opts.disabled}
-      hitSlop={opts.disabled ? undefined : { top: 4, bottom: 4 }}
-      onPress={opts.onPress}
+      hitSlop={{ top: 4, bottom: 4 }}
+      onPress={opts.disabled ? () => disabledCtlPress(label) : opts.onPress}
       style={[
         opts.wide ? styles.ctrlBtnWide : styles.ctrlBtn,
         compact ? (opts.wide ? styles.ctrlBtnWideCompact : styles.ctrlBtnCompact) : null,
@@ -282,7 +291,7 @@ export function PlayerSkeletonView({
     label: string,
     text: string,
     testID?: string,
-    opts?: { disabled: boolean; onPress?: () => void },
+    opts?: { disabled: boolean; onPress?: () => void; onDisabledPress?: () => void },
   ) => {
     const disabled = opts?.disabled ?? true;
     return (
@@ -291,9 +300,10 @@ export function PlayerSkeletonView({
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityState={{ disabled }}
-        disabled={disabled}
-        hitSlop={disabled ? undefined : { top: 4, bottom: 4 }}
-        onPress={opts?.onPress}
+        hitSlop={{ top: 4, bottom: 4 }}
+        onPress={disabled
+          ? () => (opts?.onDisabledPress ? opts.onDisabledPress() : disabledCtlPress(label))
+          : opts?.onPress}
         style={[styles.ctrlTextBtn, compact ? styles.ctrlTextBtnCompact : null, disabled ? styles.btnDisabled : null]}
       >
         <Text style={[styles.ctrlText, compact ? styles.ctrlTextCompact : null]} numberOfLines={1}>{text}</Text>
@@ -413,8 +423,8 @@ export function PlayerSkeletonView({
                 styles.controlsWrap,
                 {
                   paddingTop: barMetrics.progressHitPadTop,
-                  paddingLeft: (compact ? 6 : 10) + insets.left,
-                  paddingRight: (compact ? 6 : 10) + insets.right,
+                  paddingLeft: 12 + insets.left,
+                  paddingRight: 12 + insets.right,
                   paddingBottom: barMetrics.bottomPad,
                 },
               ]}
@@ -444,6 +454,12 @@ export function PlayerSkeletonView({
                 {ctrlText(t("episodes"), t("episodes"), "player-ctl-episodes")}
                 {ctrlText(t("sourcesBtn"), t("sourcesBtn"), "player-ctl-sources", {
                   disabled: isLive || !onOpenSources, onPress: onOpenSources,
+                  onDisabledPress: isLive
+                    ? () => {
+                        logFeedback(`操作 骨架 资源禁用点击: ${item.title} 直播不可切换资源`);
+                        showToast?.(t("liveNoSwitchSource"));
+                      }
+                    : undefined,
                 })}
                 {ctrlText(t("speed"), t("speed"), "player-ctl-speed")}
                 {ctrlText(t("subtitleLabel"), t("subtitleLabel"), "player-ctl-subtitles")}
@@ -465,6 +481,7 @@ export function PlayerSkeletonView({
                 item={item}
                 t={t}
                 tf={tf}
+                showToast={showToast}
                 sections={belowSectionsForPhase(failed ? "failed" : "playing")}
                 descExpanded={descExpanded}
                 onToggleDesc={() => setDescExpanded(!descExpanded)}
@@ -589,8 +606,8 @@ const makeStyles = (C: ThemeTokens) =>
       backgroundColor: C.mediaShade,
     },
     // 骨架同构：track 视觉高 20 横竖一致，
-    // ctrl* 高 36（可点钮 hitSlop 上下各 4 补触摸高 44 同 Player，
-    // 置灰钮不虚设），bottomPad 取 metrics，骨架视觉栏高=Player
+    // ctrl* 高 36（hitSlop 上下各 4 补触摸高 44 同 Player，禁用钮
+    // 可点双反馈同口径），bottomPad 取 metrics，骨架视觉栏高=Player
     // 视觉栏高=totalH 交接 y 差 0。progressRow
     // 高 44+上下负 margin -12（流高仍 20）同 Player 结构。
     progressRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 0, height: 44, marginTop: -12, marginBottom: -12 },

@@ -749,7 +749,7 @@ describe("审查整改 M1/M2/M3/L2（修前红）", () => {
     expect(stored.items.map((i: any) => i.title)).toContain("缓存片12");
   }, 20000);
 
-  it("M3 水合挂起落partial只读壳：追剧导航不执行、不显假空态、失败行可重试", async () => {
+  it("M3 水合挂起落partial：追剧页可达、不显假空态、失败行可重试", async () => {
     await seedSource();
     (AsyncStorage as any).getItem = () => new Promise(() => {}); // 永挂起
     const utils = await render(<App />);
@@ -757,9 +757,10 @@ describe("审查整改 M1/M2/M3/L2（修前红）", () => {
     await waitFor(() => expect(utils.queryByTestId("boot-brand-gate", { includeHiddenElements: true })).toBeNull(), { timeout: 6000, interval: 100 });
     await fireEvent.press(utils.getByTestId("bottom-tab-watchlist"));
     await act(async () => { await delay(300); });
-    // 新口径A1/A3：每键超时落partial+只读壳，导航意图不执行不排队
-    expect(utils.getByTestId("bottom-tab-watchlist").props.accessibilityState?.selected).toBe(false);
-    expect(utils.getByTestId("bottom-tab-home").props.accessibilityState?.selected).toBe(true);
+    // 新口径：partial 期页面可达（不再整层只读壳拦截导航），
+    // 清单未知只靠不下空结论+写操作守卫兜底
+    expect(utils.getByTestId("bottom-tab-watchlist").props.accessibilityState?.selected).toBe(true);
+    expect(utils.getByTestId("bottom-tab-home").props.accessibilityState?.selected).toBe(false);
     expect(utils.getAllByText(/加载失败，点击重试|Failed to load/).length).toBeGreaterThanOrEqual(1); // partial 多域 FailureRow 可并存
     // 追剧清单未知，不得下「还没有追剧」结论
     expect(utils.queryByText("还没有追剧")).toBeNull();
@@ -1116,7 +1117,7 @@ describe("终审残留 M1/M2/M3/L1（修前红）", () => {
     expect(stored.items.map((i: any) => i.title)).toContain("缓存片12");
   }, 20000);
 
-  it("终审M3 水合挂起落partial只读壳：视频源子页不可达、不显假空态", async () => {
+  it("终审M3 水合挂起落partial：我的页/视频源子页可达、写操作守卫、不显假空态", async () => {
     await seedSource(); // 真实存有视频源，只是水合读挂起、清单未知
     (AsyncStorage as any).getItem = () => new Promise(() => {}); // 永挂起
     const utils = await render(<App />);
@@ -1124,9 +1125,13 @@ describe("终审残留 M1/M2/M3/L1（修前红）", () => {
     await waitFor(() => expect(utils.queryByTestId("boot-brand-gate", { includeHiddenElements: true })).toBeNull(), { timeout: 6000, interval: 100 });
     await fireEvent.press(utils.getByTestId("bottom-tab-profile"));
     await act(async () => { await delay(300); });
-    // 只读壳：导航不执行，子页入口不在场；失败行重试为唯一出口
-    expect(utils.getByTestId("bottom-tab-profile").props.accessibilityState?.selected).toBe(false);
-    expect(utils.queryByLabelText(/视频源管理|Video sources/)).toBeNull();
+    // 新口径：我的页可达、子页入口在场且可进入；清单未知不下
+    // 空结论，添加/导入等写操作禁用守卫
+    expect(utils.getByTestId("bottom-tab-profile").props.accessibilityState?.selected).toBe(true);
+    await fireEvent.press(utils.getByLabelText(/^(视频源管理|視頻源管理|Video sources)$/));
+    await act(async () => { await delay(300); });
+    expect(utils.getByLabelText(/^(添加视频源|添加視頻源|Add video source)$/).props.accessibilityState?.disabled).toBe(true);
+    expect(utils.getByLabelText(/^(导入|導入|Import)$/).props.accessibilityState?.disabled).toBe(true);
     expect(utils.getAllByText(/加载失败，点击重试|Failed to load/).length).toBeGreaterThanOrEqual(1); // partial 多域 FailureRow 可并存
     expect(utils.queryByText("暂无视频源")).toBeNull();
     expect(utils.queryByText("No video sources yet")).toBeNull();
@@ -1167,22 +1172,43 @@ describe("复审残留 M3动作/L1首帧前（修前红）", () => {
     return utils;
   };
 
-  it("复审M3动作 水合挂起只读壳：视频源页不可达，添加/导入无从触发", async () => {
+  it("复审M3动作 水合挂起partial：视频源页可达，添加/导入写操作守卫不触发", async () => {
     const utils = await renderHydrationFallback();
     await act(async () => { await delay(300); });
-    expect(utils.getByTestId("bottom-tab-profile").props.accessibilityState?.selected).toBe(false);
-    expect(utils.queryByLabelText(/^(视频源管理|Video sources)$/)).toBeNull();
-    expect(utils.queryByLabelText(/^(添加视频源|Add video source)$/)).toBeNull();
-    expect(utils.queryByLabelText(/^(导入|Import)$/)).toBeNull();
+    // 新口径：我的页/子页可达，写钮在场但禁用，点按不打开表单
+    expect(utils.getByTestId("bottom-tab-profile").props.accessibilityState?.selected).toBe(true);
+    await fireEvent.press(utils.getByLabelText(/^(视频源管理|視頻源管理|Video sources)$/));
+    await act(async () => { await delay(300); });
+    const addBtn = utils.getByLabelText(/^(添加视频源|添加視頻源|Add video source)$/);
+    const importBtn = utils.getByLabelText(/^(导入|導入|Import)$/);
+    expect(addBtn.props.accessibilityState?.disabled).toBe(true);
+    expect(importBtn.props.accessibilityState?.disabled).toBe(true);
+    await fireEvent.press(addBtn);
+    await fireEvent.press(importBtn);
+    await act(async () => { await delay(300); });
+    // 守卫拦截：添加表单/导入面板均未打开
+    expect(utils.queryByLabelText(/^(源名称|源名稱|Source name)$/)).toBeNull();
+    expect(utils.queryByLabelText(/^(选择文件导入|選擇文件導入|Choose a file to import)$/)).toBeNull();
+    expect(utils.queryByLabelText(/^(粘贴 JSON 文本|粘貼 JSON 文本|Paste JSON text)$/)).toBeNull();
     expect(utils.getAllByText(/加载失败，点击重试|Failed to load/).length).toBeGreaterThanOrEqual(1); // partial 多域 FailureRow 可并存
   }, 15000);
 
-  it("复审M3动作 水合挂起只读壳：播放设置不可达，开关无从拨动", async () => {
+  it("复审M3动作 水合挂起partial：播放设置可达，开关写操作守卫拨不动", async () => {
     const utils = await renderHydrationFallback();
     await act(async () => { await delay(300); });
-    expect(utils.getByTestId("bottom-tab-profile").props.accessibilityState?.selected).toBe(false);
-    expect(utils.queryByLabelText(/^(播放与外观|Playback & appearance)$/)).toBeNull();
-    expect(utils.queryByLabelText(/^(自动连播下一集|Autoplay next episode)$/)).toBeNull();
+    // 新口径：我的页/子页可达，开关在场但禁用，点按状态不变
+    expect(utils.getByTestId("bottom-tab-profile").props.accessibilityState?.selected).toBe(true);
+    await fireEvent.press(utils.getByLabelText(/^(播放与外观|播放與外觀|Playback & appearance)$/));
+    await act(async () => { await delay(300); });
+    const autoplaySwitch = utils.getByLabelText(/^(自动连播下一集|自動連播下一集|Autoplay next episode)$/);
+    expect(autoplaySwitch.props.accessibilityState?.disabled).toBe(true);
+    const checkedBefore = autoplaySwitch.props.accessibilityState?.checked;
+    await fireEvent.press(autoplaySwitch);
+    await act(async () => { await delay(300); });
+    expect(
+      utils.getByLabelText(/^(自动连播下一集|自動連播下一集|Autoplay next episode)$/)
+        .props.accessibilityState?.checked,
+    ).toBe(checkedBefore);
     expect(utils.getAllByText(/加载失败，点击重试|Failed to load/).length).toBeGreaterThanOrEqual(1); // partial 多域 FailureRow 可并存
   }, 15000);
 

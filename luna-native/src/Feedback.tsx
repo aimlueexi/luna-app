@@ -5,7 +5,8 @@
 // shareAsync，避微信 Activity 压入 Luna 任务栈只能杀进程），
 // 「分享」为可选次选走系统分享；截图失败降级为状态+日志；分享后
 // zip 不立即删、延到下次导出清理）、清空日志
-// （二次确认）。
+// （二次确认）。CR-20270102：水合 partial 期保存/分享解禁（state
+// 标注 phase+失败键），清空/诊断开关仍禁用但点击必 toast+日志。
 // 状态文件只含计数/开关/版本等，不含访问密码哈希、代理地址等秘密；
 // 描述与日志经 feedbackLog 脱敏口径处理后入包。
 
@@ -79,11 +80,35 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
   const C = ctx.theme;
   const styles = useMemo(() => makeStyles(C), [C]);
   const { t, tf, showToast } = ctx;
-  // 兜底期/partial（任一键失败）写动作与导出/清空全禁用（M新2：
-  // ctx.ready 在 partial 时为 true，须以 ctx.hydrated（phase===ready）
-  // 为准，同 DataPage/Profile；partial 期导出会带不完整状态、清日志
-  // 会毁诊断证据）
+  // CR-20270102 导出死锁根治：partial（任一键失败）期保存/分享解禁
+  // ——水合失败恰是最需要导出日志的场景，state.json 标注 phase+失败
+  // 键防误读不完整状态；清空仍禁用护诊断证据、诊断开关仍禁用，
+  // 但禁用点击禁止静默（toast+日志，见下）。unknown（未落定）期
+  // 导出仍禁用（状态未知），点击同样给提示+日志。
+  // 接缝：ctx.hydrationPhase/ctx.hydrationFailedKeys（App 水合落定
+  // 写入）；partial 口径同时认既有 ready=true 且 hydrated=false。
   const hydrated = (ctx.hydrated ?? ctx.ready) !== false;
+  const ctxExt = ctx as unknown as { hydrationPhase?: unknown; hydrationFailedKeys?: unknown; hydrationPendingKeys?: unknown };
+  const hydrationPhase = typeof ctxExt.hydrationPhase === "string" ? ctxExt.hydrationPhase : undefined;
+  const hydrationFailedKeys: string[] = Array.isArray(ctxExt.hydrationFailedKeys)
+    ? ctxExt.hydrationFailedKeys.filter((k): k is string => typeof k === "string")
+    : [];
+  // M4 early partial 在途键：与失败键分开标注，防「尚未落定」误读为
+  // 「已确认为空」。Low2 重试在途键同时在 failed（失败域保留）与
+  // pending（重试未落定），不得过滤掉重叠键，否则导出误读无在途
+  const hydrationPendingKeys: string[] = Array.isArray(ctxExt.hydrationPendingKeys)
+    ? ctxExt.hydrationPendingKeys.filter((k): k is string => typeof k === "string")
+    : [];
+  const partial =
+    hydrationPhase === "partial" || (ctx.hydrated === false && ctx.ready !== false);
+  // early partial（单键先失败、大键在途）ctx.ready 可为 false，
+  // 但 phase=partial 已解禁导出，不算 unknown
+  const hydrationUnknown =
+    hydrationPhase === "unknown" || (ctx.ready === false && !partial);
+  const effectivePhase = hydrationPhase ?? (partial ? "partial" : hydrated ? "ready" : "unknown");
+  // 禁用提示文案（i18n 表无对应键，按 ctx.lang 内联三语）
+  const pick = (zh: string, tw: string, en: string) =>
+    ctx.lang === "en" ? en : ctx.lang === "zh-TW" ? tw : zh;
   const [enabled, setEnabled] = useState(isFeedbackEnabled());
   const [logCount, setLogCount] = useState(getFeedbackLogs().length);
   const [description, setDescriptionState] = useState(getFeedbackDraft());
@@ -100,7 +125,8 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
   const dangerText = C.diagFail;
   const dangerBg = C.dangerBg;
   const clearDisabled = exporting || logCount === 0 || !hydrated;
-  const exportDisabled = exporting || !hydrated;
+  // partial 解禁导出（保存/分享），仅导出中/水合未落定禁用
+  const exportDisabled = exporting || hydrationUnknown;
 
   useEffect(() => {
     const sync = () => {
@@ -118,8 +144,53 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
     if (clearDisabled) setConfirmClear(false);
   }, [clearDisabled]);
 
+  // A3 禁用点击禁止静默：toast 说明原因 + 记日志，状态不变。
+  // Pressable 本身不设 disabled（会吞点击），禁用态由
+  // accessibilityState.disabled 表达，onPress 走此处给提示。
+  const onClearDisabledPress = () => {
+    if (!hydrated) {
+      logFeedback(
+        partial
+          ? `操作 帮助与反馈 清空日志禁用点击：部分数据加载失败（partial，失败键=${hydrationFailedKeys.join(",") || "未知"}），为保留诊断证据不可清空`
+          : "操作 帮助与反馈 清空日志禁用点击：数据加载未完成，不可清空",
+      );
+      showToast(
+        partial
+          ? pick("部分数据加载失败，为保留诊断证据暂不可清空日志", "部分資料載入失敗，為保留診斷證據暫不可清空日誌", "Some data failed to load; logs are kept as diagnostic evidence and cannot be cleared yet")
+          : pick("数据加载未完成，暂不可清空日志", "資料載入未完成，暫不可清空日誌", "Data is still loading; logs cannot be cleared yet"),
+      );
+    } else if (exporting) {
+      logFeedback("操作 帮助与反馈 清空日志禁用点击：导出进行中不可清空");
+      showToast(pick("正在导出，暂不可清空日志", "正在匯出，暫不可清空日誌", "Export in progress; logs cannot be cleared yet"));
+    } else {
+      logFeedback("操作 帮助与反馈 清空日志禁用点击：暂无日志可清空（0条）");
+      showToast(pick("暂无日志可清空", "暫無日誌可清空", "No logs to clear"));
+    }
+  };
+  const onDiagDisabledPress = () => {
+    logFeedback(
+      partial
+        ? `操作 帮助与反馈 诊断日志开关禁用点击：部分数据加载失败（partial，失败键=${hydrationFailedKeys.join(",") || "未知"}）不可切换`
+        : "操作 帮助与反馈 诊断日志开关禁用点击：数据加载未完成不可切换",
+    );
+    showToast(
+      partial
+        ? pick("部分数据加载失败，暂不可切换诊断日志", "部分資料載入失敗，暫不可切換診斷日誌", "Some data failed to load; the diagnostic log switch is unavailable")
+        : pick("数据加载未完成，暂不可切换诊断日志", "資料載入未完成，暫不可切換診斷日誌", "Data is still loading; the diagnostic log switch is unavailable yet"),
+    );
+  };
+  const onExportDisabledPress = () => {
+    if (exportingRef.current) {
+      logFeedback("操作 帮助与反馈 导出禁用点击：导出进行中不可重复导出");
+      showToast(pick("正在导出，请稍候", "正在匯出，請稍候", "Export in progress, please wait"));
+    } else {
+      logFeedback("操作 帮助与反馈 导出禁用点击：数据加载未完成不可导出");
+      showToast(pick("数据加载未完成，暂不可导出", "資料載入未完成，暫不可匯出", "Data is still loading; export is unavailable yet"));
+    }
+  };
+
   const toggleEnabled = () => {
-    if (!hydrated) return;
+    if (!hydrated) { onDiagDisabledPress(); return; }
     // 包D-2 关日志先记后关：关闭动作本身落日志，时间线不断环；
     // 开启先开后记。SettingSwitch 通用日志抑制，防重复/被拦截
     if (isFeedbackEnabled()) {
@@ -134,7 +205,7 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
   };
 
   const doClear = async () => {
-    if (clearDisabled) return;
+    if (clearDisabled) { onClearDisabledPress(); return; }
     setConfirmClear(false);
     await clearFeedbackLogs();
     setLogCount(getFeedbackLogs().length);
@@ -142,7 +213,9 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
   };
 
   const exportReport = async (channel: "save" | "share") => {
-    if (exportingRef.current || !hydrated) return;
+    // partial 期允许导出（state 标注 phase+失败键）；仅导出中/
+    // 水合未落定拦截，且拦截必 toast+日志不静默
+    if (exportingRef.current || hydrationUnknown) { onExportDisabledPress(); return; }
     logFeedback(`操作 帮助与反馈 导出 开始点击 通道=${channel === "save" ? "保存到下载" : "分享"}`);
     setConfirmClear(false);
     exportingRef.current = true;
@@ -197,6 +270,12 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
         recentActions: logs.filter((l) => l.message.startsWith("操作")).slice(-10).map((l) => l.message),
         feedbackEnabled: isFeedbackEnabled(),
         logCount: logs.length,
+        // partial 期导出状态可能不完整：标注水合阶段+失败键，
+        // 诊断时先看此字段再解读其余计数（CR-20270102）
+        hydrationPhase: effectivePhase,
+        hydrationFailedKeys,
+        hydrationPendingKeys,
+        hydration: { phase: effectivePhase, failedKeys: hydrationFailedKeys, pendingKeys: hydrationPendingKeys },
         screenshot: shotBytes ? "ok" : `截图失败 screenshot failed: ${shotError}`,
         videoSources: {
           total: ctx.videoSources.length,
@@ -349,6 +428,7 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
           on={enabled}
           onToggle={toggleEnabled}
           disabled={!hydrated}
+          onDisabledPress={onDiagDisabledPress}
           suppressLog
         />
       </View>
@@ -356,6 +436,7 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
       <View style={[styles.card, styles.cardPad]}>
         <Text style={styles.hint}>{t("feedbackDescHint")}</Text>
         <Text style={styles.hint}>{t("feedbackShotWarn")}</Text>
+        {/* M2 描述是本地草稿、导出正需要它：partial/unknown 均可编辑 */}
         <TextInput
           style={styles.input}
           value={description}
@@ -365,7 +446,6 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
           accessibilityLabel={t("feedbackDescLabel")}
           maxLength={FEEDBACK_DESC_LIMIT}
           multiline
-          editable={hydrated}
         />
         <Text style={styles.descCount}>{`${description.length}/${FEEDBACK_DESC_LIMIT}`}</Text>
       </View>
@@ -374,7 +454,6 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
         style={[styles.exportBtn, exportDisabled ? styles.btnDisabled : null]}
         accessibilityLabel={t("feedbackSaveToDownloads")}
         accessibilityState={{ disabled: exportDisabled }}
-        disabled={exportDisabled}
         onPress={() => void exportReport("save")}
       >
         <Feather name="download" size={17} color={C.onPurple} />
@@ -384,7 +463,6 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
         style={[styles.shareBtn, exportDisabled ? styles.btnDisabled : null]}
         accessibilityLabel={t("feedbackShare")}
         accessibilityState={{ disabled: exportDisabled }}
-        disabled={exportDisabled}
         onPress={() => void exportReport("share")}
       >
         <Feather name="share-2" size={16} color={C.text} />
@@ -394,9 +472,9 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
         style={[styles.clearBtn, clearDisabled ? styles.btnDisabled : null]}
         accessibilityLabel={t("feedbackClear")}
         accessibilityState={{ disabled: clearDisabled }}
-        disabled={clearDisabled}
         onPress={() => {
-          if (!clearDisabled) { logFeedback("操作 帮助与反馈 清空日志 点击待确认"); setConfirmClear(true); }
+          if (clearDisabled) { onClearDisabledPress(); return; }
+          logFeedback("操作 帮助与反馈 清空日志 点击待确认"); setConfirmClear(true);
         }}
       >
         <Feather name="trash-2" size={16} color={dangerText} />
@@ -405,11 +483,11 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
       {confirmClear ? (
         <View style={styles.confirmRow}>
           <Pressable
-            style={[styles.cancelBtn, clearDisabled ? styles.btnDisabled : null]}
+            style={styles.cancelBtn}
             accessibilityLabel={t("cancel")}
-            accessibilityState={{ disabled: clearDisabled }}
-            disabled={clearDisabled}
-            onPress={() => { if (!clearDisabled) { logFeedback("操作 帮助与反馈 清空日志 取消"); setConfirmClear(false); } }}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: false }}
+            onPress={() => { logFeedback("操作 帮助与反馈 清空日志 取消"); setConfirmClear(false); }}
           >
             <Text style={styles.cancelText}>{t("cancel")}</Text>
           </Pressable>
@@ -417,7 +495,6 @@ export function FeedbackPage({ ctx }: { ctx: AppCtx }) {
             style={[styles.confirmBtn, { backgroundColor: dangerBg }, clearDisabled ? styles.btnDisabled : null]}
             accessibilityLabel={t("feedbackClearConfirm")}
             accessibilityState={{ disabled: clearDisabled }}
-            disabled={clearDisabled}
             onPress={() => void doClear()}
           >
             <Text style={styles.confirmText}>{t("feedbackClearConfirm")}</Text>

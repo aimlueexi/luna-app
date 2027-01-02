@@ -45,7 +45,9 @@
 // ⑮ 清空取消与 0 条置灰：二次确认须有「取消」，取消后原日志保留、
 //    确认入口消失，且「清空日志」点击与「取消」本身均入日志（计数 +2）；
 //    0 条时「清空日志」disabled（accessibilityState
-//    同步、置灰）且点按不弹确认，有日志后恢复可点。
+//    同步、置灰）且点按不弹确认；新口径（2027-01-02）禁用点击
+//    不静默：落日志 + toast「暂无日志可清空」（计数 0→1），
+//    再记一条新日志计数 1→2 且清空恢复可点。
 // ---- 复审补基线（2026-12-16，High1 + Medium4；只 QA 改用例，
 // 预期先红，开发按接缝整改业务）----
 // ⑰ High1 复合键脱敏：access_token/refresh_token/client_secret/
@@ -999,7 +1001,7 @@ describe("⑮ 清空取消与 0 条置灰", () => {
     await waitFor(() => expect(joinedText(ui)).toMatch(/3\s*条\s*\/\s*2000/));
   });
 
-  it("0 条时清空置灰 disabled 且点按不弹确认；有日志后恢复可点", async () => {
+  it("0 条时清空置灰 disabled 且点按不弹确认、落日志+toast（0→1）；有日志后恢复可点（1→2）", async () => {
     const mod = loadFeedbackLog();
     mod.setFeedbackEnabled(true);
     await mod.clearFeedbackLogs();
@@ -1009,11 +1011,15 @@ describe("⑮ 清空取消与 0 条置灰", () => {
     expect(isDisabled(btn)).toBe(true);
     await fireEvent.press(btn);
     expect(ui.queryByLabelText(/确认清空/)).toBeNull();
+    // 新口径：禁用点击禁止静默——toast 在屏且点击本身落一条日志
+    await waitFor(() => expect(joinedText(ui)).toMatch(/暂无日志可清空/));
+    expect(logsText(mod)).toMatch(/清空[^\n"]*(暂无|没有|空|禁用|不可|0)/);
+    await waitFor(() => expect(joinedText(ui)).toMatch(/1\s*条\s*\/\s*2000/));
     await act(async () => {
       mod.logFeedback("置灰恢复-marker-enable");
     });
     await waitFor(() => expect(isDisabled(ui.getByLabelText("清空日志"))).toBe(false));
-    await waitFor(() => expect(joinedText(ui)).toMatch(/1\s*条\s*\/\s*2000/));
+    await waitFor(() => expect(joinedText(ui)).toMatch(/2\s*条\s*\/\s*2000/));
   });
 });
 

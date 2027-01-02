@@ -2254,7 +2254,7 @@ export function PlayerPage({
         ) : null}
 
 {/* 暂停态且控制层隐藏：中央大播放钮指示（控制层可见时中心钮承担） */}
-        {userPaused && !isPlaying && !ended && !locked && !error && !controlsVisible ? (
+        {userPaused && !isPlaying && !ended && !locked && !error && !controlsVisible && !centerVisible ? (
           <View pointerEvents="none" style={styles.centerMask}>
             <View style={styles.pausedBtn}>
               <Feather name="play" size={26} color={C.textOnMedia} />
@@ -2407,13 +2407,22 @@ export function PlayerPage({
                 style={styles.ctlTextBtn} hitSlop={{ top: 4, bottom: 4 }}
                 onPress={() => {
                   if (orientPendingNow()) return;
+                  // 电影/单集无选集：禁用态只由 a11y 表达，真 disabled
+                  // 只留 orientPending 瞬态（豁免拆分；非 pending 传
+                  // undefined，传 false 会被 Pressable 覆盖 a11y disabled），
+                  // 点击 toast+日志双有
+                  if (!isDrama) {
+                    logFeedback(`操作 播放器 选集禁用点击: ${item.title} 单集/电影无选集`);
+                    showToast(t("singleEpNoEpisodes"));
+                    return;
+                  }
                   const total = item.episodes || 1;
                   const idx = episodeDesc ? total - selectedEpisode : selectedEpisode - 1;
                   setEpisodePage(Math.floor(Math.max(0, idx) / 30));
                   setEpisodeDrawerNotice(false);
                   setSheet("episodes");
                 }}
-                disabled={orientPending || !isDrama} accessibilityState={{ disabled: orientPending || !isDrama }}
+                disabled={orientPending || undefined} accessibilityState={{ disabled: orientPending || !isDrama }}
                 accessibilityLabel={t("episodes")}
               >
                 <Text style={[styles.ctlTextSmall, !isDrama ? styles.ctlDisabled : null]}>{t("episodes")}</Text>
@@ -2421,8 +2430,18 @@ export function PlayerPage({
               <Pressable
                 testID="player-ctl-sources"
                 style={styles.ctlTextBtn} hitSlop={{ top: 4, bottom: 4 }}
-                onPress={() => openSheet("sources")}
-                disabled={orientPending || isLive} accessibilityState={{ disabled: orientPending || isLive }}
+                onPress={() => {
+                  if (orientPendingNow()) return;
+                  // 直播不可切换资源：同选集钮口径，禁用态只由 a11y
+                  // 表达、真 disabled 只留 orientPending 瞬态，点击双反馈
+                  if (isLive) {
+                    logFeedback(`操作 播放器 资源禁用点击: ${item.title} 直播不可切换资源`);
+                    showToast(t("liveNoSwitchSource"));
+                    return;
+                  }
+                  openSheet("sources");
+                }}
+                disabled={orientPending || undefined} accessibilityState={{ disabled: orientPending || isLive }}
                 accessibilityLabel={t("sourcesBtn")}
               >
                 <Text style={[styles.ctlTextSmall, isLive ? styles.ctlDisabled : null]}>{t("sourcesBtn")}</Text>
@@ -2507,6 +2526,7 @@ export function PlayerPage({
           item={item}
           t={t}
           tf={tf}
+          showToast={showToast}
           sections={belowSectionsForPhase(error ? "failed" : "playing")}
           showWatchlistShare={!isLive}
           nowPlayingLabel={!isLive && !error && phaseInfo.showPlayingControls ? tf("nowPlayingEp", { v0: selectedEpisode }) : undefined}
@@ -2554,6 +2574,7 @@ export function PlayerPage({
           }}
           t={t}
           tf={tf}
+          showToast={showToast}
         />
       </Sheet>
       <Sheet visible={sheet === "more"} title={t("moreOptions")} closeLabel={t("close")} onClose={() => setSheet(null)}>
@@ -2683,8 +2704,8 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   // 尺寸/居中偏移由使用处按 geo.spinnerSize 内联（76 wrap 内
   // 居中，不溢出不压 ±10），此处只留绝对定位
   bufferSpinner: { position: "absolute", zIndex: 4 },
-  topSourceWrap: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "34%" },
-  topSource: { color: C.textOnMedia2, fontSize: 13 },
+  topSourceWrap: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "34%", flexShrink: 1, minWidth: 0 },
+  topSource: { color: C.textOnMedia2, fontSize: 13, flexShrink: 1, minWidth: 0 },
   errorSub: { color: C.textOnMedia2, fontSize: 13, lineHeight: 18, textAlign: "center" },
   centerMainBtn: {
     width: 64,
@@ -2744,16 +2765,17 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
     right: 0,
     flexDirection: "row",
     alignItems: "center",
-    // 左右垫安全区：横屏刘海/挖孔不遮返回/音量钮（竖屏 inset 为 0 不变）
-    paddingLeft: 6 + leftInset,
-    paddingRight: 6 + rightInset,
+    // 左右垫安全区+12 基础边距（CR-20270102 横屏标题/源名右端
+    // 截断根治：旧 6+inset 不足，更多钮被挤出/贴边）
+    paddingLeft: 12 + leftInset,
+    paddingRight: 12 + rightInset,
     paddingTop: topbarPaddingTop,
     backgroundColor: C.mediaShade,
   },
   topbarLandscape: { paddingTop: 2 },
   topbarError: { backgroundColor: "transparent" },
   topBtn: { width: 40, height: 44, alignItems: "center", justifyContent: "center" },
-  topTitle: { flex: 1, color: C.textOnMedia, fontSize: 15, fontWeight: "600" },
+  topTitle: { flex: 1, flexShrink: 1, minWidth: 0, color: C.textOnMedia, fontSize: 15, fontWeight: "600" },
   lockedBadge: {
     position: "absolute",
     right: 8 + rightInset,
@@ -2768,8 +2790,10 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   // 容器透明底+顶部垫层（paddingTop 渲染处取
   // metrics.progressHitPadTop），栏底色移 bottomBg 绝对层
   // （top=垫层）保视觉栏高；直播垫层 0 背景层贴顶同旧视觉。
-  bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "transparent", paddingLeft: (compactControls ? 6 : 10) + leftInset, paddingRight: (compactControls ? 6 : 10) + rightInset, paddingBottom: bottomPadding },
-  bottomBg: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: C.mediaShade },
+  bottom: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: "transparent", paddingLeft: 12 + leftInset, paddingRight: 12 + rightInset, paddingBottom: bottomPadding },
+  // B2 遮罩铺满：底栏容器带左右 padding，背景层反向补偿
+  // padding 铺满横屏宽，安全区侧不留未覆盖灰色竖带
+  bottomBg: { position: "absolute", left: -(12 + leftInset), right: -(12 + rightInset), bottom: 0, backgroundColor: C.mediaShade },
   // track 视觉高 20 横竖一致（metrics.progressH）；
   // progressRow 高 44+上下负 margin -12（流高仍
   // 20），track hitSlop 12/12 扩张区落在行界内触摸高 44。

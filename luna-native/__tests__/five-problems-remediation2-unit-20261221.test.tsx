@@ -10,7 +10,7 @@
 // Medium：
 // - 安全区跳动：骨架把 inset 垫在滚动容器（视频下移/变窄），
 //   Player 视频贴顶全宽、inset 只垫顶栏（6+top/6+left/6+right，
-//   横屏顶衬 2）与控制层（10+left/10+right/6+bottom）。骨架须
+//   横屏顶衬 2）与控制层（12+left/12+right/6+bottom，本批统一 12+inset）。骨架须
 //   与 Player 一致，起播切换不跳。
 // - 相关推荐缺失：原型下方区含相关推荐海报格，骨架无此区。
 //   契约：新增可选 props related?: VideoItem[]、
@@ -285,8 +285,8 @@ describe("Medium 安全区与 Player 一致（不跳动）", () => {
     expect(pad(topS, "Left")).toBe(6 + 20);
     expect(pad(topS, "Right")).toBe(6 + 20);
     const ctlS = flat(u.getByTestId("player-skeleton-controls").props.style);
-    expect(pad(ctlS, "Left")).toBe(10 + 20);
-    expect(pad(ctlS, "Right")).toBe(10 + 20);
+    expect(pad(ctlS, "Left")).toBe(12 + 20);
+    expect(pad(ctlS, "Right")).toBe(12 + 20);
     expect(pad(ctlS, "Bottom")).toBe(4); // A1 竖屏 bottomPad=4，不加 insets.bottom
   });
 
@@ -302,8 +302,8 @@ describe("Medium 安全区与 Player 一致（不跳动）", () => {
     expect(pad(topS, "Left")).toBe(6 + 44);
     expect(pad(topS, "Right")).toBe(6 + 44);
     const ctlS = flat(u.getByTestId("player-skeleton-controls").props.style);
-    expect(pad(ctlS, "Left")).toBe(10 + 44);
-    expect(pad(ctlS, "Right")).toBe(10 + 44);
+    expect(pad(ctlS, "Left")).toBe(12 + 44);
+    expect(pad(ctlS, "Right")).toBe(12 + 44);
     expect(pad(ctlS, "Bottom")).toBe(4 + 21); // A1 横屏 bottomPad=4+ib
   });
 });

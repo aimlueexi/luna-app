@@ -10,6 +10,7 @@ import { cleanHtmlText, episodeRangeLabel, getEpisodePage, type VideoItem } from
 import { PosterCard } from "./PosterCard";
 import { clampEpisodeHighlight, episodeCellDisabled } from "./playerMeta";
 import { useThemeTokens, type ThemeTokens } from "./theme";
+import { logFeedback } from "./feedbackLog";
 
 export const MAX_FUTURE_EPISODES = 12;
 export type BelowSectionKind = "intro" | "source" | "episodes" | "related";
@@ -49,6 +50,7 @@ export function BelowSection({
   onToggleWatchlist,
   showWatchlistShare,
   nowPlayingLabel,
+  showToast,
 }: {
   item: VideoItem;
   t: (key: string) => string;
@@ -70,6 +72,8 @@ export function BelowSection({
   // 播放器/骨架下方区追剧+分享行（详情自有操作栏不重复渲染）
   showWatchlistShare?: boolean;
   nowPlayingLabel?: string;
+  // 禁用面双反馈接缝：宿主传入既有 showToast（可选，缺省只落日志）
+  showToast?: (msg: string) => void;
 }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
@@ -166,8 +170,15 @@ export function BelowSection({
           {onSwitchSource ? (
             <Pressable
               style={[styles.sourceSwitch, switchDisabled ? styles.btnDisabled : null]}
-              onPress={onSwitchSource}
-              disabled={switchDisabled}
+              onPress={() => {
+                // 无资源/切换禁用行禁止 disabled 吞点击静默：toast+日志双有不切换
+                if (switchDisabled) {
+                  logFeedback(`操作 下方区 切换资源禁用点击: ${item.title} 当前源=${sourceName} 无可切换资源或暂不可操作`);
+                  showToast?.(t("switchResourceUnavailable"));
+                  return;
+                }
+                onSwitchSource();
+              }}
               accessibilityRole="button"
               accessibilityLabel={t("switchResource")}
               accessibilityState={{ disabled: !!switchDisabled }}
@@ -236,8 +247,15 @@ export function BelowSection({
                         highlight === n ? styles.epBtnCurrent : null,
                         unavailable ? styles.epBtnUnavailable : null,
                       ]}
-                      disabled={disabled}
-                      onPress={() => episodes.onSelect?.(n)}
+                      onPress={() => {
+                        // 未更新集（无资源）/选集禁用格禁止静默：toast+日志双有不选集
+                        if (disabled) {
+                          logFeedback(`操作 下方区 选集禁用点击: ${item.title} 第${n}集${unavailable ? "未更新无资源" : "暂不可操作"}`);
+                          showToast?.(t(unavailable ? "epNotUpdated" : "selectUnavailable"));
+                          return;
+                        }
+                        episodes.onSelect?.(n);
+                      }}
                       accessibilityRole="button"
                       accessibilityLabel={tf("epTitle", { v0: n })}
                       accessibilityState={{ disabled, selected: highlight === n }}

@@ -805,10 +805,12 @@ describe("A1 骨架同构：骨架栏高=Player 栏高=metrics", () => {
       expect(a.width ?? a.minWidth).toBe(b.width ?? b.minWidth);
       expect(a.height).toBe(b.height);
     }
-    // 紧凑档锚点：防两侧同退非紧凑档（380 窄窗必溢出）假绿
+    // 紧凑档锚点：防两侧同退非紧凑档（380 窄窗必溢出）假绿。
+    // 新口径容器衬 = inset + 12（本例 inset 左右均为 0）；骨架须与
+    // Player 同几何，骨架仍为 6 即实现不一致，不得改断言迁就。
     for (const geo of [skGeo, playerGeo]) {
-      expect(geo.paddingLeft).toBe(6);
-      expect(geo.paddingRight).toBe(6);
+      expect(geo.paddingLeft).toBe(12);
+      expect(geo.paddingRight).toBe(12);
       expect(geo.buttons["退出全屏"].width).toBe(40);
       for (const label of ["选集", "资源", "倍速", "字幕"]) {
         expect(geo.buttons[label].width ?? geo.buttons[label].minWidth).toBe(36);

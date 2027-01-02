@@ -207,7 +207,7 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
         )}
       </View>
 
-      <ScrollView key={`hub-${hubTab}`} style={styles.flex} contentContainerStyle={styles.listContent} scrollEventThrottle={16} onScroll={(e) => logFeedbackThrottled("hub", `操作 追剧 滚动: ${hubTab} y=${Math.round(e.nativeEvent.contentOffset.y)}`)}>
+      <ScrollView key={`hub-${hubTab}`} style={styles.flex} contentContainerStyle={styles.listContent} scrollEventThrottle={16} onScroll={(e) => logFeedbackThrottled("hub", `操作 追剧 滚动: ${hubTab} y=${Math.round(e.nativeEvent.contentOffset.y)}`, 10000)}>
         {!hydrated && sectionCount === 0 ? (
           <View style={styles.empty}>
             <ActivityIndicator size="small" color={C.purple} />
@@ -259,10 +259,22 @@ export function HubPage({ ctx, pool, freshPool, tab: tabProp, onTabChange }: { c
                         ) : null}
                         <Pressable
                           style={[styles.rowPlay, !playable || caughtUp ? styles.btnDisabled : null]}
-                          disabled={!playable || caughtUp}
                           accessibilityRole="button"
+                          accessibilityState={{ disabled: !playable || caughtUp }}
                           accessibilityLabel={playLabel}
-                          onPress={(e) => { e.stopPropagation(); logFeedback(`操作 追剧 行续播: ${item.title} 第${playEp}集`); playItemWithDetail(item, playEp); }}
+                          onPress={(e) => {
+                            e.stopPropagation();
+                            // M2 !playable 禁止 disabled 吞点击静默：toast+日志说明不可播放，不触发播放；
+                            // caughtUp 文案已说明状态豁免反馈，点击同样不触发播放
+                            if (!playable) {
+                              logFeedback(`操作 追剧 行续播禁用点击不可播放: ${item.title} 无播放源（未知影片）暂不可操作`);
+                              showToast(t("unknownTitle"));
+                              return;
+                            }
+                            if (caughtUp) return;
+                            logFeedback(`操作 追剧 行续播: ${item.title} 第${playEp}集`);
+                            playItemWithDetail(item, playEp);
+                          }}
                         >
                           <Feather name="play" size={13} color={C.onPurple} />
                           <Text style={styles.resumeBtnText} numberOfLines={1} maxFontSizeMultiplier={1.3}>{playLabel}</Text>

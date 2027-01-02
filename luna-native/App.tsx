@@ -214,6 +214,78 @@ import {
 
 type TabId = "home" | "category" | "watchlist" | "profile";
 
+// CR-20270102 水合失败域人话名（常驻条 detail 显示域而非只显键名；
+// 键名进诊断日志）。未映射键回落「设置」。
+const HYDRATION_DOMAIN_ZH: Record<string, string> = {
+  "luna-video-sources": "视频源",
+  "luna-live-sources": "直播源",
+  "luna-watch-history": "历史",
+  "luna-watchlist": "追剧",
+  "luna-search-history": "搜索历史",
+  "luna-theme-mode": "主题外观",
+  "luna-language": "语言",
+  "luna-disclaimer-accepted": "设置",
+  "luna-recommend-settings": "推荐设置",
+  "luna-douban-endpoint": "豆瓣设置",
+  "luna-douban-display-type": "豆瓣设置",
+  "luna-douban-movie-tags": "豆瓣设置",
+  "luna-douban-tv-tags": "豆瓣设置",
+  "luna-playback-settings": "播放设置",
+  "luna-subtitle-url": "字幕设置",
+  "luna-recent-subtitle-urls": "字幕设置",
+  "luna-gesture-hint-count": "设置",
+  "luna-auto-skip-segments": "播放设置",
+  "luna-network-proxy": "网络代理",
+  "luna-network-proxy-backup": "网络代理",
+  "luna-source-routes": "视频源",
+  "luna-source-health": "视频源",
+  "luna-access-lock": "访问保护",
+  "luna-qos-enabled": "设置",
+  "luna-qos-stats": "设置",
+  "luna-live-favorites": "直播",
+  "luna-live-recent": "直播",
+  "luna-imported-items": "导入内容",
+  "luna-tvbox-subs": "TVBox订阅",
+  "luna-cms-classes": "分类缓存",
+  "luna-category-cache": "分类缓存",
+  "luna-latest-cache": "最新缓存",
+  "luna-poster-backfill-fail": "海报缓存",
+  "luna-notice-read": "通知",
+};
+const hydrationDomainOf = (key: string): string => HYDRATION_DOMAIN_ZH[key] ?? "设置";
+// 常驻条 detail 本地化：域人话名三语（zh-CN 输出与旧口径逐字一致）
+const HYDRATION_DOMAIN_TW: Record<string, string> = {
+  "视频源": "視頻源", "直播源": "直播源", "历史": "歷史", "追剧": "追劇",
+  "搜索历史": "搜尋歷史", "主题外观": "主題外觀", "语言": "語言", "设置": "設定",
+  "推荐设置": "推薦設定", "豆瓣设置": "豆瓣設定", "播放设置": "播放設定",
+  "字幕设置": "字幕設定", "网络代理": "網路代理", "访问保护": "存取保護",
+  "直播": "直播", "导入内容": "匯入內容", "TVBox订阅": "TVBox訂閱",
+  "分类缓存": "分類快取", "最新缓存": "最新快取", "海报缓存": "海報快取", "通知": "通知",
+};
+const HYDRATION_DOMAIN_EN: Record<string, string> = {
+  "视频源": "Video sources", "直播源": "Live sources", "历史": "History", "追剧": "Watchlist",
+  "搜索历史": "Search history", "主题外观": "Theme", "语言": "Language", "设置": "Settings",
+  "推荐设置": "Recommendations", "豆瓣设置": "Douban settings", "播放设置": "Playback settings",
+  "字幕设置": "Subtitle settings", "网络代理": "Network proxy", "访问保护": "Access lock",
+  "直播": "Live", "导入内容": "Imported content", "TVBox订阅": "TVBox subscriptions",
+  "分类缓存": "Category cache", "最新缓存": "Latest cache", "海报缓存": "Poster cache", "通知": "Notifications",
+};
+const hydrationFailureDetail = (failedKeys: string[], lang: string = "zh-CN"): string => {
+  const map = lang === "en" ? HYDRATION_DOMAIN_EN : lang === "zh-TW" ? HYDRATION_DOMAIN_TW : null;
+  const domains = [...new Set(failedKeys.map((k) => {
+    const zh = hydrationDomainOf(k);
+    return map ? map[zh] ?? zh : zh;
+  }))];
+  if (domains.length === 0) return "";
+  if (lang === "en") {
+    const shown = domains.slice(0, 3).join(", ");
+    return `${shown}${domains.length > 3 ? ` and ${domains.length - 3} more` : ""} failed to load`;
+  }
+  const shown = domains.slice(0, 3).join("、");
+  if (lang === "zh-TW") return `${shown}${domains.length > 3 ? `等${domains.length}項` : ""}載入失敗`;
+  return `${shown}${domains.length > 3 ? `等${domains.length}项` : ""}加载失败`;
+};
+
 // 源站搜索防抖毫秒数（默认 500）；仅测试可注入改小，避免用例真实等待防抖窗口
 let searchDebounceMs = 500;
 export const __setSearchDebounceMsForTest = (ms: number) => {
@@ -616,9 +688,19 @@ function AppContent() {
   // §A1 水合三态：unknown（未落定）/partial（有键失败）/ready；
   // ready 派生兼容既有 effect 门控，落盘仍走 failed 键守卫
   const [phase, setPhase] = useState<"unknown" | "partial" | "ready">("unknown");
-  const ready = phase !== "unknown";
+  // ready = 全部键落定（partial 或 ready）才 true，保持原 ready
+  // 门控语义；phase 可因单键失败先 partial（失败行/只读壳/导出
+  // 解禁不等大键），但 sections 应用与 ready 仍等全部落定。
+  const [ready, setReady] = useState(false);
   const [keyStates, setKeyStates] = useState<Record<string, "pending" | "ok" | "failed">>({});
+  // 常驻条关闭仅本会话隐藏（不持久化）：重开 App 同键仍失败再出现。
+  // M3 关闭只隐藏「当前失败集合」快照（签名）：关闭后新键失败或
+  // 重试落定仍失败（landEntry 清除签名）条重新出现，不永久失明
+  const [hydrationBarDismissedFor, setHydrationBarDismissedFor] = useState<string | null>(null);
   const [hydrationBusy, setHydrationBusy] = useState(false);
+  // Low2 重试在途键：重试期 keyStates 仍 failed（失败域保留），另记
+  // 在途集合并入导出 pendingKeys，防「重试中」误读为无在途
+  const [retryPendingKeys, setRetryPendingKeys] = useState<string[]>([]);
   const hydrationRetryRef = useRef<(() => void) | null>(null);
   // 前台恢复补锁；phase 变化重注册（骨架 shimmer 监听之后）
   useEffect(() => {
@@ -857,6 +939,10 @@ function AppContent() {
   }, [abortSourceSwitchControllers, clearResolverTimers]);
   // 回落搜索复用结果带时间戳+源池指纹，过期/源池变化丢弃重查
   const hydrationFailedKeysRef = useRef<Set<string>>(new Set());
+  // CR-20270102 渐进落定：任一键失败即 partial（ready 放行），但
+  // 仍在途的大键默认值不得落盘覆盖存量——pending 键 persistGuard
+  // 一律拦截，落定后移除（失败键再走下方 failed 守卫口径）。
+  const hydrationPendingKeysRef = useRef<Set<string>>(new Set());
   // 显式修改标记（第三轮审查）：读失败键只有用户显式操作（ctx setter/
   // 明确的用户动作/恢复出厂）才解除守卫；自动变化（进度、海报补图、
   // 直播频道状态、QoS 统计、健康/路由/缓存写入等）值再变也不得解除，
@@ -866,6 +952,7 @@ function AppContent() {
     keys.forEach((k) => hydrationExplicitKeysRef.current.add(k));
   }, []);
   const persistGuard = useCallback((key: string, _rawValue?: string): boolean => {
+    if (hydrationPendingKeysRef.current.has(key)) return false;
     if (!hydrationFailedKeysRef.current.has(key)) return true;
     // partial 禁覆盖整份追剧清单/搜索历史：显式操作也不解除，
     // 只有失败键重试读成功才放行（防 fallback 空表+增量覆盖存量）
@@ -2648,8 +2735,12 @@ function AppContent() {
 
 
   // 启动加载：声明、语言、源、历史、豆瓣与推荐设置
-  // §A1 每键独立 2.5 秒超时落定（settled-ok/failed），迟到结果
-  // 丢弃不覆盖；全部落定后有 failed 为 partial 否则 ready。
+  // §A1 每键独立超时落定（settled-ok/failed），迟到结果丢弃不
+  // 覆盖；全部落定后有 failed 为 partial 否则 ready。
+  // CR-20270102 分级超时：大键（历史/源/缓存等数组与大 JSON）
+  // 8 秒有界、小键 2.5 秒不变——34 键并发读时大键易被 2.5 秒
+  // 误杀落 partial；渐进落定任一失败即 partial，pending 大键
+  // 落盘守卫护存量。失败键名落定即进诊断日志。
   // 初载与失败重试共用 applySections 按键合并，防两套赋值漂移
   useEffect(() => {
     let cancelled = false;
@@ -2695,11 +2786,21 @@ function AppContent() {
     ];
     const values = new Map<string, any>();
     const okMap = new Map<string, boolean>();
+    // 大键集：数组/大 JSON 键（历史/视频源/直播源/追剧/搜索历史/
+    // 导入/订阅/分类与最新缓存/健康账/路由/QoS 统计/直播收藏最近）
+    const LARGE_HYDRATION_KEYS = new Set([
+      K_VIDEO_SOURCES, K_LIVE_SOURCES, K_WATCH_HISTORY, K_WATCHLIST,
+      K_SEARCH_HISTORY, K_IMPORTED_ITEMS, K_TVBOX_SUBS, K_CMS_CLASSES,
+      K_CATEGORY_CACHE, K_LATEST_CACHE, K_SOURCE_HEALTH, K_SOURCE_ROUTES,
+      K_QOS_STATS, K_LIVE_FAVORITES, K_LIVE_RECENT, K_RECENT_SUBTITLE_URLS,
+      "luna-notice-read",
+    ]);
+    const hydrationTimeoutMs = (key: string) => (LARGE_HYDRATION_KEYS.has(key) ? 8000 : 2500);
     const readWithTimeout = (entry: LoadEntry): Promise<{ value: any; ok: boolean }> =>
       Promise.race([
         entry.read().catch(() => ({ value: entry.fallback, ok: false })),
         new Promise<{ value: any; ok: boolean }>((resolve) => {
-          armClock(2500, () => resolve({ value: entry.fallback, ok: false }));
+          armClock(hydrationTimeoutMs(entry.key), () => resolve({ value: entry.fallback, ok: false }));
         }),
       ]);
     const applySections = (keys: Set<string>) => {
@@ -2910,25 +3011,50 @@ function AppContent() {
         setNoticeReadIds((Array.isArray(noticeReadV) ? noticeReadV : []).filter((x: any) => typeof x === "string").slice(-50));
       }
     };
-    const settle = (entries: LoadEntry[], results: Array<{ value: any; ok: boolean }>) => {
-      const newlyOk = new Set<string>();
-      entries.forEach((entry, i) => {
-        values.set(entry.key, results[i].value);
-        okMap.set(entry.key, results[i].ok);
-        if (results[i].ok) {
-          hydrationFailedKeysRef.current.delete(entry.key);
-          newlyOk.add(entry.key);
-        } else {
-          hydrationFailedKeysRef.current.add(entry.key);
+    // CR-20270102 渐进落定：单键落定即更新 keyStates/记失败键名
+    // 日志；任一失败 phase 立即 partial（不等大键 8 秒，只读壳/
+    // 失败行口径不变），全部落定且无失败才 phase=ready；phase
+    // 单调（partial 不回 unknown）。sections 应用与 ready 仍等
+    // 全部落定（骨架/落盘/取源门控原语义），pending 键落盘另由
+    // persistGuard 拦截，默认值不覆盖存量。
+    const unappliedOkKeys = new Set<string>();
+    const landEntry = (entry: LoadEntry, result: { value: any; ok: boolean }, loggedThisRound: Set<string>) => {
+      values.set(entry.key, result.value);
+      okMap.set(entry.key, result.ok);
+      hydrationPendingKeysRef.current.delete(entry.key);
+      setRetryPendingKeys((prev) => (prev.includes(entry.key) ? prev.filter((k) => k !== entry.key) : prev));
+      if (result.ok) {
+        hydrationFailedKeysRef.current.delete(entry.key);
+        unappliedOkKeys.add(entry.key);
+      } else {
+        hydrationFailedKeysRef.current.add(entry.key);
+        // M3 新失败落定（含重试仍失败）：作废关闭快照，常驻条重现
+        setHydrationBarDismissedFor(null);
+        if (!loggedThisRound.has(entry.key)) {
+          loggedThisRound.add(entry.key);
+          logFeedback(
+            `操作 水合加载失败 phase=partial 失败键=${entry.key} 失败域=${hydrationDomainOf(entry.key)}`,
+          );
         }
+      }
+      setKeyStates((prev) => ({ ...prev, [entry.key]: result.ok ? "ok" : "failed" }));
+      if (hydrationPendingKeysRef.current.size === 0) {
+        applySections(new Set(unappliedOkKeys));
+        unappliedOkKeys.clear();
+        setReady(true);
+      }
+      setPhase((prev) => {
+        if (hydrationFailedKeysRef.current.size > 0) return "partial";
+        if (hydrationPendingKeysRef.current.size === 0) return "ready";
+        return prev === "partial" ? "partial" : "unknown";
       });
-      setKeyStates((prev) => {
-        const next = { ...prev };
-        entries.forEach((entry, i) => { next[entry.key] = results[i].ok ? "ok" : "failed"; });
-        return next;
+    };
+    const trackEntry = (entry: LoadEntry, loggedThisRound: Set<string>) => {
+      hydrationPendingKeysRef.current.add(entry.key);
+      return readWithTimeout(entry).then((result) => {
+        if (!cancelled) landEntry(entry, result, loggedThisRound);
+        return result;
       });
-      applySections(newlyOk);
-      setPhase(hydrationFailedKeysRef.current.size > 0 ? "partial" : "ready");
     };
     hydrationRetryRef.current = () => {
       if (retryBusy || cancelled) return;
@@ -2936,17 +3062,19 @@ function AppContent() {
       if (failedEntries.length === 0) return;
       retryBusy = true;
       setHydrationBusy(true);
-      void Promise.all(failedEntries.map(readWithTimeout)).then((results) => {
+      setRetryPendingKeys(failedEntries.map((e) => e.key));
+      const loggedThisRound = new Set<string>();
+      void Promise.all(failedEntries.map((e) => trackEntry(e, loggedThisRound))).then(() => {
         retryBusy = false;
         setHydrationBusy(false);
-        if (cancelled) return;
-        settle(failedEntries, results);
       });
     };
-    void Promise.all(loadEntries.map(readWithTimeout)).then((results) => {
-      if (cancelled) return;
-      settle(loadEntries, results);
-    });
+    const initialLogged = new Set<string>();
+    // M4 keyStates 全键先置 pending：在途键可派生标注（early
+    // partial 导出 pendingKeys），落定逐键改 ok/failed；重试不重置
+    // 已失败键（trackEntry 不写 pending，失败域在重试期保留）
+    setKeyStates(Object.fromEntries(loadEntries.map((e) => [e.key, "pending" as const])));
+    void Promise.all(loadEntries.map((e) => trackEntry(e, initialLogged)));
     return () => {
       cancelled = true;
       hydrationRetryRef.current = null;
@@ -4680,7 +4808,12 @@ function AppContent() {
     const src = categorySource();
     // ref 门控：首屏未完成（fetching ref）禁分页，切签同步重置后
     // 旧页码/旧代次不得串发；不靠 state 闭包时序
-    if (!src || categoryPagingMoreRef.current || categoryFetchingRef.current
+    if (categoryPagingMoreRef.current) {
+      // Low1 分页在途重复触发落日志、不重复发下一页请求
+      logFeedback(`操作 分类 加载更多 busy重复点击: 分页在途加载中不重复请求（${trigger}）`);
+      return;
+    }
+    if (!src || categoryFetchingRef.current
       || categoryPageRef.current >= categoryPageCountRef.current) return;
     const selected = selectedCategoryRef.current;
     const nextPage = categoryPageRef.current + 1;
@@ -5549,6 +5682,21 @@ function AppContent() {
     : liveAllChannels.filter((ch) => (ch.group || "").trim() === effectiveLiveGroup)
   ).slice(0, 20);
 
+  // CR-20270102 水合失败键派生：settle 后以 keyStates 为准，未落定
+  // 期用早失败表；detail 显示失败域、关闭仅本会话隐藏。
+  const hydrationFailedKeys = Object.keys(keyStates).filter((k) => keyStates[k] === "failed");
+  const hydrationPendingKeys = [...new Set([
+    ...Object.keys(keyStates).filter((k) => keyStates[k] === "pending"),
+    ...retryPendingKeys,
+  ])];
+  const hydrationFailureDetailText = hydrationFailureDetail(hydrationFailedKeys, lang);
+  const hydrationBarDismissed =
+    hydrationBarDismissedFor !== null &&
+    hydrationBarDismissedFor === [...hydrationFailedKeys].sort().join(",");
+  const closeHydrationBar = () => {
+    logFeedback(`操作 水合失败常驻条 关闭仅本会话隐藏 失败键=${hydrationFailedKeys.join(",") || "未知"}`);
+    setHydrationBarDismissedFor([...hydrationFailedKeys].sort().join(","));
+  };
   const renderHome = () => {
     // 整页骨架派生状态：水合超时未知期（品牌门退场后 ready 仍 false）
     // 三区骨架占位，不下无源/无内容结论；无转圈无提示文案
@@ -5564,8 +5712,8 @@ function AppContent() {
     // L新7 partial 重试行恰 1 行：水合失败域行（历史/源/标签）同为
     // 同一重试动作，多域同时失败也只显首个域行，其余域留等高占位；
     // 全局行在首页域行在场时抑制（见 homeHydrationRetryVisible）
-    const hydrationRetrySlot =
-      historyFailed && unfinishedWatching.length === 0 ? "history"
+    const hydrationRetrySlot = hydrationBarDismissed ? null
+      : historyFailed && unfinishedWatching.length === 0 ? "history"
       : sourcesFailed ? "sources"
       : tagsFailed ? "tags" : null;
     const latestSkeletonCount =
@@ -5581,7 +5729,9 @@ function AppContent() {
     // 数据/读失败全程不占位（读失败落 FailureRow，见下）。
     const continueSkeleton =
       continueProbe === "has" &&
-      keyStates[K_WATCH_HISTORY] !== "ok" &&
+      // CR-20270102 渐进落定：历史键可先 ok 但 sections 未应用，
+      // 以 ready（全部落定应用）为准保骨架不提前消失
+      !ready &&
       !historyFailed &&
       unfinishedWatching.length === 0;
     // §A4/L7 豆瓣区高度预留按真实构成：标题行46（marginTop18+
@@ -5624,13 +5774,13 @@ function AppContent() {
     // S9 水合未知期锁滚动：品牌门 3 秒兜底放行后仍未知时区段
     // 落定填充会窜位，落定（partial/ready）恢复可滚
     return (
-      <ScrollView style={styles.flex} contentContainerStyle={styles.homeContent} scrollEnabled={!hydrationUnknown} scrollEventThrottle={16} onScroll={(e) => logFeedbackThrottled("home", `操作 首页 滚动: y=${Math.round(e.nativeEvent.contentOffset.y)}`)}>
-        {unfinishedWatching.length > 0 || continueSkeleton || historyFailed ? (
+      <ScrollView style={styles.flex} contentContainerStyle={styles.homeContent} scrollEnabled={!hydrationUnknown} scrollEventThrottle={16} onScroll={(e) => logFeedbackThrottled("home", `操作 首页 滚动: y=${Math.round(e.nativeEvent.contentOffset.y)}`, 10000)}>
+        {unfinishedWatching.length > 0 || continueSkeleton || (historyFailed && !hydrationBarDismissed) ? (
           <View testID="continue-section" style={styles.continueSection}>
             <SectionTitle title={t("homeContinue")} color={C.purple} />
             {historyFailed && unfinishedWatching.length === 0 ? (
               <View style={{ paddingHorizontal: 16 }}>
-                <FailureRow label={t("loadFailRetry")} busy={hydrationBusy} onPress={() => hydrationRetryRef.current?.()} />
+                <FailureRow label={t("loadFailRetry")} detail={hydrationFailureDetailText} busy={hydrationBusy} onPress={() => hydrationRetryRef.current?.()} onClose={closeHydrationBar} closeLabel={t("close")} />
               </View>
             ) : continueSkeleton ? (
               // M2：骨架横排 2 卡，第二卡露边提示可横滑（同宽
@@ -5723,14 +5873,15 @@ function AppContent() {
 
         {/* 最新区固定 254（标题行46+卡行208）：骨架/暂定/补齐同高，
             补齐不顶动豆瓣区；失败清单可超高故 minHeight 不裁剪 */}
-        <View style={styles.latestSection}>
+        <View style={[styles.latestSection, sourcesFailed && hydrationBarDismissed ? { minHeight: 0 } : null]}>
           <SectionTitle title={t("cmsLatest")} color={C.purple} />
           {sourcesFailed ? (
             hydrationRetrySlot === "sources" ? (
               <View style={{ paddingHorizontal: 16 }}>
-                <FailureRow label={t("loadFailRetry")} busy={hydrationBusy} onPress={() => hydrationRetryRef.current?.()} />
+                <FailureRow label={t("loadFailRetry")} detail={hydrationFailureDetailText} busy={hydrationBusy} onPress={() => hydrationRetryRef.current?.()} onClose={closeHydrationBar} closeLabel={t("close")} />
               </View>
-            ) : (
+            ) : hydrationBarDismissed ? null : (
+              // L1 关条回收 56dp 占位：关闭后不留空白行
               <View style={{ minHeight: 56 }} />
             )
           ) : sourceLatestState === "fail" && sourceLatest.length === 0 && !hydrationUnknown && sourcesSettled ? (
@@ -5765,15 +5916,15 @@ function AppContent() {
         </View>
 
         {(recommendOn || tagsFailed) && (doubanItems.length > 0 || doubanState === "fail" || doubanSkeletonCount > 0 || tagsFailed) ? (
-          <View style={{ minHeight: doubanReservedH }}>
+          <View style={{ minHeight: tagsFailed && hydrationBarDismissed ? 0 : doubanReservedH }}>
             <SectionTitle title={t("homeDouban")} color={C.amber} />
             {/* B3-30 豆瓣标签行已删除（Lu 定），只留横滚卡行 */}
             {tagsFailed ? (
               hydrationRetrySlot === "tags" ? (
                 <View style={{ paddingHorizontal: 16 }}>
-                  <FailureRow label={t("loadFailRetry")} busy={hydrationBusy} onPress={() => hydrationRetryRef.current?.()} />
+                  <FailureRow label={t("loadFailRetry")} detail={hydrationFailureDetailText} busy={hydrationBusy} onPress={() => hydrationRetryRef.current?.()} onClose={closeHydrationBar} closeLabel={t("close")} />
                 </View>
-              ) : (
+              ) : hydrationBarDismissed ? null : (
                 <View style={{ minHeight: 56 }} />
               )
             ) : doubanState === "fail" && tagsSettled ? (
@@ -6208,6 +6359,12 @@ function AppContent() {
     playLiveSource,
     goHome: () => switchTab("home"),
   };
+  // CR-20270102 接缝：水合阶段+失败键供 Feedback partial 导出标注
+  // （ctx.ts 不在本批允许清单，经 any 写入；Feedback 同口径读取）
+  const ctxExt = ctx as unknown as { hydrationPhase?: string; hydrationFailedKeys?: string[]; hydrationPendingKeys?: string[] };
+  ctxExt.hydrationPhase = phase;
+  ctxExt.hydrationFailedKeys = hydrationFailedKeys;
+  ctxExt.hydrationPendingKeys = hydrationPendingKeys;
 
   // 通知列表：由未看完列表生成（与原型一致：标题+正文两行；第 3 条更新提醒 + 第 1 条继续观看）
   const noticeKey = (h: VideoItem) => `${h.id}|${h.currentUpdate || ""}|${h.currentEpisode || 0}`;
@@ -6402,6 +6559,7 @@ function AppContent() {
     // 恢复出厂是显式清除：解除全部水合守卫，默认空值允许落盘
     hydrationFailedKeysRef.current.clear();
     hydrationExplicitKeysRef.current.clear();
+    setHydrationBarDismissedFor(null);
     // 恢复出厂清熔断账+会话集并落盘空账（整改 Low）
     const healthReset = factoryResetHealthState();
     sourceHealthRef.current = new Map(Object.entries(healthReset.ledger));
@@ -6486,6 +6644,29 @@ function AppContent() {
   const watchDomainFailed = keyStates[K_WATCH_HISTORY] === "failed" && keyStates[K_WATCHLIST] === "failed";
   const tabBlocked = (id: TabId) =>
     (id === "category" && sourcesDomainFailed) || (id === "watchlist" && watchDomainFailed);
+  // H1 全键失败 partial：内容区可锁定，但底栏与「我的」页必须可达
+  // （诊断导出通道不能关死）；unknown 期仍整层锁定（旧口径）
+  const partialAllFailed =
+    phase === "partial" && !Object.values(keyStates).some((x) => x === "ok");
+  const contentLocked = partialAllFailed && tab !== "profile";
+  // M1 被拦 tab/搜索钮禁用点击禁止静默：toast+日志、不切换
+  const onBlockedTabPress = (id: TabId) => {
+    if (id === "category") {
+      logFeedback("操作 底栏 分类 tab 禁用点击被拦：视频源加载失败（partial）暂不可操作");
+      showToast(lang === "en" ? "Video sources failed to load; Category is unavailable" : lang === "zh-TW" ? "視頻源載入失敗，分類暫不可用" : "视频源加载失败，分类暂不可用");
+    } else if (id === "watchlist") {
+      logFeedback("操作 底栏 追剧 tab 禁用点击被拦：追剧/历史加载失败（partial）暂不可操作");
+      showToast(lang === "en" ? "Watchlist/history failed to load; Watchlist is unavailable" : lang === "zh-TW" ? "追劇/歷史載入失敗，追劇暫不可用" : "追剧/历史加载失败，追剧暂不可用");
+    }
+  };
+  const onSearchPress = () => {
+    if (sourcesDomainFailed) {
+      logFeedback("操作 搜索 入口禁用点击被拦：视频源加载失败（partial）暂不可操作");
+      showToast(lang === "en" ? "Video sources failed to load; Search is unavailable" : lang === "zh-TW" ? "視頻源載入失敗，搜尋暫不可用" : "视频源加载失败，搜索暂不可用");
+      return;
+    }
+    openSearch();
+  };
   // L新7 首页水合域重试行在场时抑制全局行（同动作不重复）；非首页/
   // 搜索/子页/覆盖层下域行不在场，全局行照常保证重试可达。首页
   // 无源空态早退（域行不渲染）时不抑制
@@ -6542,21 +6723,25 @@ function AppContent() {
       {phase !== "ready" ? (
         <Text accessibilityLiveRegion="polite" style={{ height: 0, opacity: 0 }}>{t("loadingText")}</Text>
       ) : null}
-      {phase === "partial" && !homeHydrationRetryVisible ? (
+      {phase === "partial" && !hydrationBarDismissed && !homeHydrationRetryVisible ? (
         <View style={{ paddingHorizontal: 16 }}>
           <FailureRow
             label={t("loadFailRetry")}
+            detail={hydrationFailureDetailText}
             busy={hydrationBusy}
             onPress={() => hydrationRetryRef.current?.()}
+            onClose={closeHydrationBar}
+            closeLabel={t("close")}
           />
         </View>
       ) : null}
       <View
         style={styles.flex}
-        pointerEvents={phase === "unknown" || (phase === "partial" && !Object.values(keyStates).some((x) => x === "ok")) ? "none" : undefined}
+        pointerEvents={phase === "unknown" ? "none" : undefined}
         accessibilityElementsHidden={phase === "unknown"}
         importantForAccessibility={phase === "unknown" ? "no-hide-descendants" : undefined}
       >
+      <View style={styles.flex} pointerEvents={contentLocked ? "none" : undefined}>
       {showSearch ? (
         <KeyboardAvoidingView testID="search-page" style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : "height"}>
           <View style={styles.searchBarRow}>
@@ -6625,7 +6810,7 @@ function AppContent() {
                   <Feather name="bell" size={20} color={C.text2} />
                 </Pressable>
               ) : null}
-              <Pressable style={styles.bellBtn} accessibilityLabel={t("searchAction")} accessibilityRole="button" accessibilityState={{ disabled: sourcesDomainFailed }} disabled={sourcesDomainFailed} onPress={openSearch}>
+              <Pressable style={styles.bellBtn} accessibilityLabel={t("searchAction")} accessibilityRole="button" accessibilityState={{ disabled: sourcesDomainFailed }} onPress={onSearchPress}>
                 <Feather name="search" size={20} color={C.text2} />
               </Pressable>
             </View>
@@ -6637,6 +6822,7 @@ function AppContent() {
       ) : (
         <ProfileHome ctx={ctx} onOpenPage={setProfilePage} />
       )}
+      </View>
 
       {!activePlayerItem ? (
       <View style={[styles.tabBar, { paddingBottom: insets.bottom + 4 }]}>
@@ -6645,8 +6831,7 @@ function AppContent() {
             key={x.id}
             testID={`bottom-tab-${x.id}`}
             style={styles.tabItem}
-            disabled={tabBlocked(x.id)}
-            onPress={() => { if (!tabBlocked(x.id)) switchTab(x.id); }}
+            onPress={() => { if (tabBlocked(x.id)) { onBlockedTabPress(x.id); return; } switchTab(x.id); }}
             accessibilityLabel={x.label}
             accessibilityRole="button"
             accessibilityState={{ selected: tab === x.id && !showSearch, disabled: tabBlocked(x.id) }}
@@ -6754,6 +6939,7 @@ function AppContent() {
           }}
           onSwitchSource={switchDetailSource}
           onOpenRelated={openCmsDetail}
+          showToast={showToast}
         />
       ) : null}
 
@@ -6847,6 +7033,7 @@ function AppContent() {
           onToggleAspect={toggleSkeletonAspect}
           myWatchlist={myWatchlist}
           onToggleWatchlist={toggleWatchlist}
+          showToast={showToast}
         />
       ) : null}
       {/* 骨架资源抽屉：失败态控制行资源/源卡切换资源打开，手动选源
@@ -6868,6 +7055,7 @@ function AppContent() {
             onPick={pickSkeletonSource}
             t={t}
             tf={tf}
+            showToast={showToast}
           />
         ) : null}
       </Sheet>
@@ -7213,14 +7401,14 @@ function CategoryBody({
       columnWrapperStyle={styles.gridRow}
       contentContainerStyle={styles.categoryContent}
       scrollEventThrottle={16}
-      onScroll={(e) => logFeedbackThrottled("category", `操作 分类 滚动: y=${Math.round(e.nativeEvent.contentOffset.y)}`)}
+      onScroll={(e) => logFeedbackThrottled("category", `操作 分类 滚动: y=${Math.round(e.nativeEvent.contentOffset.y)}`, 10000)}
       onEndReached={() => { if (hasMore && !loadingMore) onLoadMore("触底"); }}
       onEndReachedThreshold={0.5}
       ListHeaderComponent={header}
       ListEmptyComponent={emptyView}
       ListFooterComponent={
         cmsState === "ok" && items.length > 0 && hasMore ? (
-          <Pressable style={styles.loadMoreBtn} onPress={() => onLoadMore("加载更多按钮点击")} disabled={loadingMore}>
+          <Pressable style={styles.loadMoreBtn} onPress={() => onLoadMore("加载更多按钮点击")} accessibilityRole="button" accessibilityLabel={t("loadMore")} accessibilityState={{ disabled: loadingMore, busy: loadingMore }}>
             {loadingMore ? <ActivityIndicator size="small" color={C.purple} /> : <Text style={styles.loadMoreText}>{t("loadMore")}</Text>}
           </Pressable>
         ) : undefined

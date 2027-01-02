@@ -7,6 +7,7 @@ import { Feather } from "@expo/vector-icons";
 import { isCurrentSource, normalizeUrlKey, orderProbeRows, probeDisplayCostMs, probeRowDisplay, probeSummary, sourcePickable, type VideoSource } from "./data";
 import { isProbeFresh, type ProbeResult } from "./probe";
 import { useThemeTokens, type ThemeTokens } from "./theme";
+import { logFeedback } from "./feedbackLog";
 
 export function SourcesSheetBody({
   cur,
@@ -18,6 +19,7 @@ export function SourcesSheetBody({
   onPick,
   t,
   tf,
+  showToast,
 }: {
   cur: any;
   videoSources: VideoSource[];
@@ -28,6 +30,8 @@ export function SourcesSheetBody({
   onPick: (src: VideoSource) => void;
   t: (key: string) => string;
   tf: (key: string, vars: Record<string, any>) => string;
+  // 禁用面双反馈接缝：宿主传入既有 showToast（可选，缺省只落日志）
+  showToast?: (msg: string) => void;
 }) {
   const C = useThemeTokens();
   const styles = useMemo(() => makeStyles(C), [C]);
@@ -83,8 +87,16 @@ export function SourcesSheetBody({
           <Pressable
             key={s.id}
             style={[styles.row, isCurrent ? styles.rowCurrent : null, !pickable && !isCurrent ? styles.rowDisabled : null]}
-            onPress={() => { if (pickable) onPick(s); }}
-            disabled={!pickable}
+            onPress={() => {
+              if (pickable) { onPick(s); return; }
+              // 无此资源/当前源行禁止 disabled 吞点击静默：toast+日志双有不进播放尝试
+              logFeedback(isCurrent
+                ? `操作 资源抽屉 当前源行点击: ${s.name} 已是当前播放源`
+                : `操作 资源抽屉 无此资源行禁用点击: ${s.name} 该源无此资源暂不可选`);
+              showToast?.(isCurrent
+                ? t("alreadyCurrentSource")
+                : t(pr?.status === "notfound" ? "titleNotAvailable" : "sourceUnavailable"));
+            }}
             accessibilityRole="button"
             accessibilityState={{ selected: isCurrent, disabled: !pickable }}
             accessibilityLabel={isCurrent ? `${s.name} · ${t("currentPlaying")}` : s.name}

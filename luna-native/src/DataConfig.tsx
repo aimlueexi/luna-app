@@ -501,6 +501,14 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
   // 全禁用，防覆盖或误删未水合数据（M新2：ctx.ready 在 partial 时
   // 为 true，须以 ctx.hydrated（phase===ready）为准，同 Profile）
   const hydrated = (ctx.hydrated ?? ctx.ready) !== false;
+  // M1 禁用点击禁止静默：Pressable 不设 disabled 吞点击，禁用态由
+  // accessibilityState.disabled 表达，点按 toast+日志、状态不变
+  const guardHydrated = (label: string) => {
+    if (hydrated) return true;
+    logFeedback(`操作 数据与配置 ${label} 禁用点击不可操作：数据加载失败或未完成（partial/unknown）暂不可操作`);
+    showToast(t("loadFailedRetryLater"));
+    return false;
+  };
   const [showImport, setShowImport] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [paste, setPaste] = useState("");
@@ -512,7 +520,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
   ctxRef.current = ctx;
 
   const importFromText = (rawText: string, via = "粘贴") => {
-    if (!hydrated) return;
+    if (!guardHydrated(t("importConfig"))) return;
     const raw = rawText.trim();
     if (!raw) {
       showToast(t("pasteJsonFirst"));
@@ -549,6 +557,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
   };
 
   const importFromUrl = async () => {
+    if (!guardHydrated(t("importFromUrl"))) return;
     const u = url.trim();
     if (!u) {
       showToast(t("enterConfigUrl"));
@@ -568,6 +577,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
   };
 
   const pickFile = async () => {
+    if (!guardHydrated(t("chooseFileImport"))) return;
     try {
       const txt = await pickTextFile();
       if (txt === null) return;
@@ -579,7 +589,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
   };
 
   const shareExport = async () => {
-    if (!hydrated) return;
+    if (!guardHydrated(t("saveFile"))) return;
     logFeedback("操作 数据与配置 导出 保存文件 点击");
     try {
       await Share.share({ message: JSON.stringify(buildExportJson(ctx), null, 2) });
@@ -590,7 +600,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
   };
 
   const doClear = (kind: "watch" | "favorites" | "search") => {
-    if (!hydrated) return;
+    if (!guardHydrated(t("confirmClear"))) return;
     logFeedback(kind === "watch" ? `操作 数据与配置 清除观看记录 确认: ${ctx.watchHistory.length}条` : kind === "favorites" ? `操作 数据与配置 清除追剧 确认: ${ctx.myWatchlist.length}部` : `操作 数据与配置 清除搜索历史 确认: ${ctx.searchHistory.length}条`);
     if (kind === "watch") {
       const backup = ctx.watchHistory;
@@ -611,7 +621,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
   };
 
   const doFactoryReset = async () => {
-    if (!hydrated) return;
+    if (!guardHydrated(t("confirmFactoryReset"))) return;
     // 先清诊断日志模块状态（作废防抖旧写），再清全部 luna- 存储
     await resetFeedbackState();
     try {
@@ -633,44 +643,44 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
     <View>
       <Text style={styles.subpageSection}>{t("configMgmt")}</Text>
       <View style={styles.card}>
-        <Pressable style={styles.menuRow} accessibilityLabel={t("importConfig")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => { logFeedback("操作 数据与配置 导入配置 打开点击"); setShowImport(true); }}>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("importConfig")} accessibilityState={{ disabled: !hydrated }} onPress={() => { if (!guardHydrated(t("importConfig"))) return; logFeedback("操作 数据与配置 导入配置 打开点击"); setShowImport(true); }}>
           <Text style={styles.menuRowLabel}>{t("importConfig")}</Text>
           <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
-        <Pressable style={styles.menuRow} accessibilityLabel={t("exportConfigBtn")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => { logFeedback("操作 数据与配置 导出配置 打开点击"); setShowExport(true); }}>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("exportConfigBtn")} accessibilityState={{ disabled: !hydrated }} onPress={() => { if (!guardHydrated(t("exportConfigBtn"))) return; logFeedback("操作 数据与配置 导出配置 打开点击"); setShowExport(true); }}>
           <Text style={styles.menuRowLabel}>{t("exportConfigBtn")}</Text>
           <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
       </View>
       <Text style={styles.subpageSection}>{t("dataMgmt")}</Text>
       <View style={styles.card}>
-        <Pressable style={styles.menuRow} accessibilityLabel={t("clearWatchRecords")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => { logFeedback("操作 数据与配置 清除观看记录 点击待确认"); requireUnlock(() => setClearTarget("watch")); }}>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("clearWatchRecords")} accessibilityState={{ disabled: !hydrated }} onPress={() => { if (!guardHydrated(t("clearWatchRecords"))) return; logFeedback("操作 数据与配置 清除观看记录 点击待确认"); requireUnlock(() => setClearTarget("watch")); }}>
           <Text style={styles.menuRowLabel}>{t("clearWatchRecords")}</Text>
           <Text style={styles.menuRowValue}>{hydrated ? tf("countRecords", { v0: watchHistory.length }) : "…"}</Text>
           <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
-        <Pressable style={styles.menuRow} accessibilityLabel={t("clearWatchlistAction")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => { logFeedback("操作 数据与配置 清除追剧 点击待确认"); requireUnlock(() => setClearTarget("favorites")); }}>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("clearWatchlistAction")} accessibilityState={{ disabled: !hydrated }} onPress={() => { if (!guardHydrated(t("clearWatchlistAction"))) return; logFeedback("操作 数据与配置 清除追剧 点击待确认"); requireUnlock(() => setClearTarget("favorites")); }}>
           <Text style={styles.menuRowLabel}>{t("clearWatchlistAction")}</Text>
           <Text style={styles.menuRowValue}>{hydrated ? tf("countTitlesBadge", { v0: myWatchlist.length }) : "…"}</Text>
           <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
-        <Pressable style={styles.menuRow} accessibilityLabel={t("clearSearchHistory")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => { logFeedback("操作 数据与配置 清除搜索历史 点击待确认"); requireUnlock(() => setClearTarget("search")); }}>
+        <Pressable style={styles.menuRow} accessibilityLabel={t("clearSearchHistory")} accessibilityState={{ disabled: !hydrated }} onPress={() => { if (!guardHydrated(t("clearSearchHistory"))) return; logFeedback("操作 数据与配置 清除搜索历史 点击待确认"); requireUnlock(() => setClearTarget("search")); }}>
           <Text style={styles.menuRowLabel}>{t("clearSearchHistory")}</Text>
           <Text style={styles.menuRowValue}>{hydrated ? tf("countRecords", { v0: searchHistory.length }) : "…"}</Text>
           <Feather name="chevron-right" size={17} color={C.muted} />
         </Pressable>
       </View>
-      <Pressable style={styles.dangerBtn} accessibilityLabel={t("factoryReset")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => { logFeedback("操作 数据与配置 恢复出厂 点击待确认"); requireUnlock(() => setFactoryOpen(true)); }}>
+      <Pressable style={styles.dangerBtn} accessibilityLabel={t("factoryReset")} accessibilityState={{ disabled: !hydrated }} onPress={() => { if (!guardHydrated(t("factoryReset"))) return; logFeedback("操作 数据与配置 恢复出厂 点击待确认"); requireUnlock(() => setFactoryOpen(true)); }}>
         <Text style={styles.dangerBtnText}>{t("factoryReset")}</Text>
       </Pressable>
 
       <Sheet visible={showImport} title={t("importConfig")} closeLabel={t("close")} onClose={() => setShowImport(false)}>
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseFileImport")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void pickFile()}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("chooseFileImport")} accessibilityState={{ disabled: !hydrated }} onPress={() => void pickFile()}>
                     <Text style={styles.primaryBtnText}>{t("chooseFileImport")}</Text>
         </Pressable>
         <View style={styles.fieldRow}>
           <TextInput style={styles.textInput} value={url} onChangeText={setUrl} placeholder={t("configUrl")} placeholderTextColor={C.muted} accessibilityLabel={t("configUrl")} autoCapitalize="none" autoCorrect={false} editable={hydrated} />
-          <Pressable style={styles.fieldBtn} accessibilityLabel={t("importFromUrl")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void importFromUrl()}>
+          <Pressable style={styles.fieldBtn} accessibilityLabel={t("importFromUrl")} accessibilityState={{ disabled: !hydrated }} onPress={() => void importFromUrl()}>
             <Text style={styles.fieldBtnText}>{t("importFromUrl")}</Text>
           </Pressable>
         </View>
@@ -686,7 +696,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
           autoCorrect={false}
           editable={hydrated}
         />
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("importJson")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => importFromText(paste)}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("importJson")} accessibilityState={{ disabled: !hydrated }} onPress={() => importFromText(paste)}>
                     <Text style={styles.primaryBtnText}>{t("importJson")}</Text>
         </Pressable>
       </Sheet>
@@ -699,10 +709,10 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
         <Pressable
           style={styles.primaryBtn}
           accessibilityLabel={t("copyJson")}
-          disabled={!hydrated}
+         
           accessibilityState={{ disabled: !hydrated }}
           onPress={() => {
-            if (!hydrated) return;
+            if (!guardHydrated(t("copyJson"))) return;
             logFeedback("操作 数据与配置 导出 复制JSON 点击");
             void Clipboard.setStringAsync(exportJson)
               .then(() => showToast(t("copied"), "success"))
@@ -711,14 +721,14 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
         >
           <Text style={styles.primaryBtnText}>{t("copyJson")}</Text>
         </Pressable>
-        <Pressable style={styles.ghostBtn} accessibilityLabel={t("saveFile")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void shareExport()}>
+        <Pressable style={styles.ghostBtn} accessibilityLabel={t("saveFile")} accessibilityState={{ disabled: !hydrated }} onPress={() => void shareExport()}>
           <Text style={styles.ghostBtnText}>{t("saveFile")}</Text>
         </Pressable>
       </Sheet>
 
       <Sheet visible={clearTarget !== null} title={t("clearData")} closeLabel={t("close")} onClose={() => setClearTarget(null)}>
         <Text style={styles.confirmText}>{clearLabel}</Text>
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmClear")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => clearTarget && doClear(clearTarget)}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmClear")} accessibilityState={{ disabled: !hydrated }} onPress={() => clearTarget && doClear(clearTarget)}>
                     <Text style={styles.primaryBtnText}>{t("confirmClear")}</Text>
         </Pressable>
         <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => { logFeedback("操作 数据与配置 清除 取消"); setClearTarget(null); }}>
@@ -728,7 +738,7 @@ export function DataPage({ ctx, onFactoryReset }: { ctx: AppCtx; onFactoryReset:
 
       <Sheet visible={factoryOpen} title={t("factoryReset")} closeLabel={t("close")} onClose={() => setFactoryOpen(false)}>
         <Text style={styles.confirmText}>{t("factoryResetConfirm")}</Text>
-        <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmFactoryReset")} disabled={!hydrated} accessibilityState={{ disabled: !hydrated }} onPress={() => void doFactoryReset()}>
+        <Pressable style={styles.primaryBtn} accessibilityLabel={t("confirmFactoryReset")} accessibilityState={{ disabled: !hydrated }} onPress={() => void doFactoryReset()}>
                     <Text style={styles.primaryBtnText}>{t("confirmFactoryReset")}</Text>
         </Pressable>
         <Pressable style={styles.ghostBtn} accessibilityLabel={t("cancel")} onPress={() => { logFeedback("操作 数据与配置 恢复出厂 取消"); setFactoryOpen(false); }}>

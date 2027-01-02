@@ -423,7 +423,7 @@ describe("M新2 DataPage partial 禁导入导出清除 + 单键失败追剧不�
     expect(u.queryByText("还没有追剧")).toBeNull();
   });
 
-  it("任一键失败 partial：Feedback 保存到下载/分享/清空日志全禁用（双通道同口径）", async () => {
+  it("任一键失败 partial：Feedback 保存到下载/分享可用、清空日志禁用（新口径）", async () => {
     await seedApp();
     // 先造一条真实日志：清日志禁用须来自 partial 口径，非零条假禁用
     setFeedbackEnabled(true);
@@ -435,10 +435,11 @@ describe("M新2 DataPage partial 禁导入导出清除 + 单键失败追剧不�
     await flush();
     await fireEvent.press(u.getByLabelText("帮助与反馈"));
     await flush();
-    // 两钮一次断言全报：红时导出/清空各自 disabled 值都可见
+    // 新口径：partial 期保存/分享解禁（诊断导出通道不关死），
+    // 清空仍禁用（保留诊断证据）；三钮一次断言全报
     expect(Object.fromEntries(["保存到下载", "分享", "清空日志"].map((label) => [
       label, u.getByLabelText(label).props.accessibilityState?.disabled,
-    ]))).toEqual({ "保存到下载": true, "分享": true, "清空日志": true });
+    ]))).toEqual({ "保存到下载": false, "分享": false, "清空日志": true });
   });
 
   it("全键正常：Feedback 导出/清空可用（守护，日志非零）", async () => {

@@ -58,6 +58,7 @@ export function DetailPage({
   onCastSearch,
   onSwitchSource,
   onOpenRelated,
+  showToast,
 }: {
   item: VideoItem;
   loading: boolean;
@@ -80,6 +81,8 @@ export function DetailPage({
   onCastSearch: (name: string) => void;
   onSwitchSource: (src: VideoSource) => void;
   onOpenRelated: (item: VideoItem) => void;
+  // 禁用面双反馈接缝：宿主 App 传入既有 showToast（可选，缺省只落日志）
+  showToast?: (msg: string) => void;
 }) {
   const C = useThemeTokens();
   const insets = useSafeAreaInsets();
@@ -255,6 +258,7 @@ export function DetailPage({
             item={item}
             t={t}
             tf={tf}
+            showToast={showToast}
             descExpanded={descExpanded}
             onToggleDesc={() => setDescExpanded(!descExpanded)}
             onCastSearch={onCastSearch}
@@ -298,6 +302,7 @@ export function DetailPage({
           }}
           t={t}
           tf={tf}
+          showToast={showToast}
         />
       </Sheet>
     </View>
