@@ -37,7 +37,7 @@ dump_failure() { # 失败取证：logcat 关键行 + dumpsys 原始输出，打�
   log "--- failure evidence: dumpsys window (mCurrentFocus/mFocusedApp) ---"
   
 
-"$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp' | tee -a "$LOG" || true
+"$ADB" shell dumpsys window 2>/dev/null | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp' | tee -a "$LOG" || true
   log "--- failure evidence: pidof $PKG ---"
   "$ADB" shell pidof "$PKG" 2>&1 | tee -a "$LOG" || true
 }
@@ -336,7 +336,7 @@ app_in_foreground() {
   fi
   
 
-"$ADB" shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep "mCurrentFocus.*$PKG" >/dev/null
+"$ADB" shell dumpsys window 2>/dev/null | tr -d '\r' | grep "mCurrentFocus.*$PKG" >/dev/null
 }
 
 # --- 注入无 token Fixture源：先冷启建库，再 adb root 写 AsyncStorage 数据库 RKStorage ---
@@ -620,7 +620,7 @@ PY
   chaos_foreground() {
     local try
     for try in 1 2 3; do
-      if "$ADB" shell dumpsys window windows 2>/dev/null </dev/null | tr -d '\r' \
+      if "$ADB" shell dumpsys window 2>/dev/null </dev/null | tr -d '\r' \
           | grep -E 'mCurrentFocus|mFocusedApp' | grep -q "$PKG"; then
         return 0
       fi
@@ -701,5 +701,5 @@ PY
   log "chaos result: events_done=$chaos_i crashes=0 exits=$chaos_exits adb_failures=$chaos_adb_failures seed=$CHAOS_SEED"
 fi
 
-"$ADB" shell dumpsys window windows > "$OUT/final-window.txt" 2>&1 || true
+"$ADB" shell dumpsys window > "$OUT/final-window.txt" 2>&1 || true
 log "done: 10/10 pages reached, $(ls "$OUT"/*.png | wc -l) screenshots in $OUT"
