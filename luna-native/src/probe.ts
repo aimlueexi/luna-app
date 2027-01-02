@@ -631,3 +631,130 @@ export function candidateGateStreamMs(
   });
   return best;
 }
+
+// ---- 第六批①A 探活证据复用（只存内存不落盘）----
+// 详情探活 hit+流层判定落证据表，取址复用窗 120 秒内 playable
+// 实证直接落定不重验；unknown/streamfail 只作 fallback 资格；
+// 集号不符/地址变化只复用 hit 集表目标集重验；过期/未来时间/
+// 池或成人指纹变化失效；播放熔断（api/host）优先于证据。
+export const PROBE_EVIDENCE_REUSE_MS = 120000;
+export type ProbeEvidence = {
+  api: string; title: string; episode: number; playUrl: string;
+  verdict: "playable" | "unknown" | "streamfail";
+  probedAt: number; hit?: any; poolKey?: string; adultKey?: string;
+};
+export type ProbeEvidenceTable = Record<string, ProbeEvidence>;
+const evidenceApiKey = (api: string): string =>
+  String(api || "").trim().toLowerCase().replace(/\/+$/, "");
+const evidenceTitleKey = (title: string): string =>
+  normalizeTitle(stripSeasonSuffix(String(title || "")));
+const evidenceKey = (api: string, title: string, episode: number): string =>
+  `${evidenceApiKey(api)}|${evidenceTitleKey(title)}|${episode}`;
+// 整改 L5：证据表有界（只存内存但 hit 带集表，长会话不无限涨），
+// 超上限按 probedAt 淘汰最旧
+export const PROBE_EVIDENCE_MAX = 64;
+export function recordProbeEvidence(
+  table: ProbeEvidenceTable | undefined | null, ev: ProbeEvidence,
+): ProbeEvidenceTable {
+  const next: ProbeEvidenceTable = { ...(table || {}) };
+  if (!ev || !ev.api || !ev.title) return next;
+  next[evidenceKey(ev.api, ev.title, ev.episode)] = { ...ev };
+  const keys = Object.keys(next);
+  if (keys.length > PROBE_EVIDENCE_MAX) {
+    keys
+      .sort((a, b) => (next[a]?.probedAt || 0) - (next[b]?.probedAt || 0))
+      .slice(0, keys.length - PROBE_EVIDENCE_MAX)
+      .forEach((k) => { delete next[k]; });
+  }
+  return next;
+}
+// 整改 C1：证据 hit 按规范化片名+年份兼容直取（同 api 他片
+// hit 不得复用播错片）；优先目标集 key，次同片任一集 hit。
+export function findProbeEvidenceHit(
+  table: ProbeEvidenceTable | undefined | null,
+  opts: { api: string; title: string; year?: unknown; episode?: number },
+): any | undefined {
+  if (!table || typeof table !== "object" || !opts.api || !opts.title) return undefined;
+  const prefix = `${evidenceApiKey(opts.api)}|${evidenceTitleKey(opts.title)}|`;
+  const exact = opts.episode !== undefined
+    ? table[evidenceKey(opts.api, opts.title, opts.episode)] : undefined;
+  const candidates = [
+    ...(exact ? [exact] : []),
+    ...Object.entries(table)
+      .filter(([k, ev]) => k.startsWith(prefix) && ev !== exact)
+      .map(([, ev]) => ev),
+  ];
+  for (const ev of candidates) {
+    if (!ev?.hit) continue;
+    // hit 自身片名再核（证据 title 与 hit 不一致时不冒充本片）
+    const hitTitle = String(ev.hit.title || ev.hit.vod_name || "");
+    if (hitTitle && evidenceTitleKey(hitTitle) !== evidenceTitleKey(opts.title)) continue;
+    if (!yearCompatible(opts.year, ev.hit.year ?? ev.hit.vod_year)) continue;
+    return ev.hit;
+  }
+  return undefined;
+}
+export function lookupProbeEvidence(
+  table: ProbeEvidenceTable | undefined | null,
+  opts: {
+    api: string; title: string; episode: number; playUrl: string; now: number;
+    poolKey?: string; adultKey?: string;
+    ledger?: Record<string, { playFails?: number; playFailAt?: number }>;
+  },
+): { action: "settle" | "fallback-only" | "hit-only" | "none"; reason: string; evidence?: ProbeEvidence } {
+  if (!table || typeof table !== "object") return { action: "none", reason: "no-evidence" };
+  // 同 api+title 任一集证据（集号不符时 hit-only）
+  const prefix = `${evidenceApiKey(opts.api)}|${evidenceTitleKey(opts.title)}|`;
+  const exact = table[evidenceKey(opts.api, opts.title, opts.episode)];
+  const anyEp = exact || Object.entries(table)
+    .find(([k]) => k.startsWith(prefix))?.[1];
+  const ev = anyEp;
+  if (!ev) return { action: "none", reason: "no-evidence" };
+  const age = opts.now - ev.probedAt;
+  if (!(age >= 0) || age > PROBE_EVIDENCE_REUSE_MS) {
+    return { action: "none", reason: age < 0 ? "future" : "expired", evidence: ev };
+  }
+  if (opts.poolKey !== undefined && ev.poolKey !== undefined && ev.poolKey !== opts.poolKey) {
+    return { action: "none", reason: "pool-changed", evidence: ev };
+  }
+  if (opts.adultKey !== undefined && ev.adultKey !== undefined && ev.adultKey !== opts.adultKey) {
+    return { action: "none", reason: "adult-changed", evidence: ev };
+  }
+  // 熔断优先：api 或播放 host 任一播放熔断，证据不落定
+  const ledger = opts.ledger || {};
+  const circuitOpen = (entry?: { playFails?: number; playFailAt?: number }): boolean => {
+    const fails = typeof entry?.playFails === "number" ? entry.playFails : 0;
+    if (fails < 2) return false;
+    const at = typeof entry?.playFailAt === "number" ? entry.playFailAt : 0;
+    if (!at || opts.now - at > 24 * 3600 * 1000) return false;
+    const cooldown = Math.min(30 * 60 * 1000, 2 * 60 * 1000 * Math.pow(2, fails - 2));
+    return opts.now - at < cooldown;
+  };
+  let host = "";
+  try { host = new URL(String(opts.playUrl || ev.playUrl || "")).hostname.toLowerCase(); } catch { host = ""; }
+  // ledger 键为源 api 原样：规范化比对找 api 条目
+  const apiEntry = Object.entries(ledger)
+    .find(([k]) => evidenceApiKey(k) === evidenceApiKey(opts.api))?.[1];
+  if (circuitOpen(apiEntry) || (host && circuitOpen(ledger[`host:${host}`]))) {
+    return { action: "none", reason: "circuit", evidence: ev };
+  }
+  if (ev.episode !== opts.episode || ev.playUrl !== opts.playUrl) {
+    return { action: "hit-only", reason: ev.episode !== opts.episode ? "episode-mismatch" : "address-changed", evidence: ev };
+  }
+  if (ev.verdict === "playable") return { action: "settle", reason: "probe-evidence", evidence: ev };
+  return { action: "fallback-only", reason: ev.verdict, evidence: ev };
+}
+export function invalidateProbeEvidence(
+  table: ProbeEvidenceTable | undefined | null,
+  opts: { api?: string; title?: string },
+): ProbeEvidenceTable {
+  const next: ProbeEvidenceTable = { ...(table || {}) };
+  const apiKey = opts.api ? evidenceApiKey(opts.api) : "";
+  const titleKey = opts.title ? evidenceTitleKey(opts.title) : "";
+  for (const [key, ev] of Object.entries(next)) {
+    const apiMatch = !apiKey || evidenceApiKey(ev.api) === apiKey;
+    const titleMatch = !titleKey || evidenceTitleKey(ev.title) === titleKey;
+    if (apiMatch && titleMatch && (apiKey || titleKey)) delete next[key];
+  }
+  return next;
+}

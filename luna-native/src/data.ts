@@ -4,7 +4,8 @@
 
 import { tr, trf, type LangCode } from "./i18n";
 import { logFeedback } from "./feedbackLog";
-import { isSearchCircuitOpen, orderInitialSources, playHealthTierForSource, type HealthLedger } from "./playbackResolve";
+import { isSearchCircuitOpen, orderInitialSources, playHealthTierForSource, poolVideolistFallbackDecision, POOL_PROXY_HEDGE_MS, type HealthLedger } from "./playbackResolve";
+export { POOL_PROXY_HEDGE_MS };
 
 // 网络生产者：请求失败写入诊断环形日志（host/状态/脱敏 URL；开关关
 // 时 logFeedback 自行不记）。外部主动 abort（切页/竞速落败）不记，
@@ -958,6 +959,12 @@ export type SearchCmsOptions = {
   // 调用方后续详情段留 reserveMs；list 腿不受此限（无命中时详情
   // 无从谈起，list 慢赢家不提前误杀）
   reserveMs?: number;
+  // 第六批①D 池路径：健康序名次（0 基）+池剩余，list 超时且
+  // 前 4 名/剩余>=2500 回落 videolist 一次；hedgeMs 池代理
+  // 对冲延迟（池默认 2000，非池不外溢、显式传参才生效）
+  poolRank?: number;
+  poolRemainMs?: number;
+  hedgeMs?: number;
 };
 export async function searchCmsByTitle(api: string, title: string, timeoutMs: number, signal?: any, priority: FetchPriority = "interactive", allowFallback = true, onSlotAcquired?: (queueWaitMs: number) => void, opts?: SearchCmsOptions): Promise<any> {
   const base = `${api.replace(/\/+$/, "")}/`;
@@ -984,6 +991,12 @@ export async function searchCmsByTitle(api: string, title: string, timeoutMs: nu
       }
     : undefined;
   const fetchOptsFor = (stage: string): FetchJsonOptions => ({
+    // 第六批①D：池路径代理对冲 800→2000（路由记忆 1500 不变）；
+    // 直连快速 fail 立即对冲不变（fetchJsonViaProxy 先行腿失败
+    // 即 startSecond）；非池不传 hedgeMs 口径不外溢
+    hedgeMs: typeof opts?.hedgeMs === "number" && opts.hedgeMs > 0
+      ? opts.hedgeMs
+      : isPoolPath ? POOL_PROXY_HEDGE_MS : undefined,
     rememberedHedgeMs: typeof opts?.rememberedHedgeMs === "number" && opts.rememberedHedgeMs > 0
       ? opts.rememberedHedgeMs
       : isPoolPath ? 1500 : undefined,
@@ -992,7 +1005,35 @@ export async function searchCmsByTitle(api: string, title: string, timeoutMs: nu
     stage,
   });
   // L-A：每腿取槽后回调本腿排队等待，调用方记健康耗时时扣除
-  const d = await fetchJsonViaProxy(`${base}?ac=list&wd=${wd}`, "", "", listMs, signal, priority, (ms) => { queueWaitMs = ms; onSlotAcquired?.(ms); }, fetchOptsFor("list"));
+  let d: { list?: unknown; total?: unknown; msg?: unknown } | null | undefined;
+  try {
+    d = await fetchJsonViaProxy(`${base}?ac=list&wd=${wd}`, "", "", listMs, signal, priority, (ms) => { queueWaitMs = ms; onSlotAcquired?.(ms); }, fetchOptsFor("list"));
+  } catch (err) {
+    const e = err as { __lunaTimeoutMs?: unknown; name?: unknown } | null;
+    // 第六批①D：池路径 list 超时不再直接判死——前 4 名且池
+    // 剩余>=2500 回落 ac=videolist 一次（自带集表免补详情，
+    // 预算=剩余-1500 下限 1000）；第 5 名/剩余不足/非超时
+    // 原样抛。回落空不冒充命中，形状错误带标记不洗成功空。
+    const timedOut = !signal?.aborted
+      && (typeof e?.__lunaTimeoutMs === "number" || e?.name === "QueueTimeoutError"
+        || (e?.name === "AbortError" && Date.now() - t0 >= listMs - 5));
+    const decision = poolVideolistFallbackDecision({
+      rank: typeof opts?.poolRank === "number" ? opts.poolRank : -1,
+      poolRemainMs: typeof opts?.poolRemainMs === "number"
+        ? opts.poolRemainMs - Math.max(0, Date.now() - t0 - queueWaitMs) : 0,
+      listOutcome: timedOut ? "timeout" : "error",
+    });
+    if (!decision.fallback) throw e;
+    const d2 = await fetchJsonViaProxy(
+      `${base}?ac=videolist&wd=${wd}`, "", "", decision.budgetMs, signal, priority,
+      (ms) => onSlotAcquired?.(ms), fetchOptsFor("fallback"),
+    );
+    if (isShapeBrokenList(d2)) {
+      const obj = d2 && typeof d2 === "object" && !Array.isArray(d2) ? d2 : null;
+      return obj ? { ...obj, __lunaShapeError: true } : { list: [], __lunaShapeError: true };
+    }
+    return d2;
+  }
   const list = sanitizeCmsList(d?.list);
   const norm = (x: unknown) => String(x || "").toLowerCase().replace(/[\s·・:：\-—_()（）【】\[\]]/g, "");
   const q = norm(title);
@@ -1318,7 +1359,9 @@ export function mapCmsVod(v0: any, sourceName: string, sourceApi: string, source
     director: v.vod_director || "",
     area: v.vod_area || "",
     lang: v.vod_lang || "",
-    episodes: eps.length > 0 ? eps.length : 1,
+    // 第六批⑤：分类缓存瘦身条目无 vod_play_url，集数认 epCount
+    episodes: eps.length > 0 ? eps.length
+      : typeof v.epCount === "number" && v.epCount > 0 ? Math.floor(v.epCount) : 1,
     episodeUrls: eps.length > 0 ? eps.map((e) => e.url) : undefined,
     episodeNames: eps.length > 0 ? eps.map((e) => e.name) : undefined,
     currentEpisode: 1,
@@ -2008,18 +2051,19 @@ export async function fetchCmsDetail(item: any, totalMs = TIMEOUT_DETAIL, extern
       // 给 detail 回落留 40%，不再首腿吃满 8 秒无回落时间
       const firstMs = Math.max(1, Math.ceil(totalMs * 0.6));
       const d = await fetchJsonViaProxy(`${base}?ac=videolist&ids=${id}`, "", "", firstMs, ctrl?.signal, priority, () => onSlotAcquired?.(), { bypassSlot: opts?.bypassSlot });
-      // M2：接口成功即通知（空 list 是内容缺失不是源失败，健康账记 ok）
-      onInterfaceOk?.();
       const v = Array.isArray(d?.list) && d.list[0];
-      if (v) return v;
+      // 整改 M4：详情命中才记接口成功；空回/形状错误不记 Ok
+      // （不清 fails/streak、不冒充源健康）
+      if (v) { onInterfaceOk?.(); return v; }
     } catch {
       /* 回落 detail（封顶已到则下方直接返回 null） */
     }
     const remain = totalMs - (Date.now() - t0);
     if (remain <= 0) return null;
     const d2 = await fetchJsonViaProxy(`${base}?ac=detail&ids=${id}`, "", "", remain, ctrl?.signal, priority, undefined, { bypassSlot: opts?.bypassSlot });
-    onInterfaceOk?.();
-    return (Array.isArray(d2?.list) && d2.list[0]) || null;
+    const v2 = (Array.isArray(d2?.list) && d2.list[0]) || null;
+    if (v2) onInterfaceOk?.();
+    return v2;
   } finally {
     if (timer) clearTimeout(timer);
     externalSignal?.removeEventListener?.("abort", onExternalAbort);

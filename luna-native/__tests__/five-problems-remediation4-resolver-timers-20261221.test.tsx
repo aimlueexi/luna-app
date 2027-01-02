@@ -354,10 +354,10 @@ describe("Low-1 resolver 定时器作废清理", () => {
     expect(searchHosts().length).toBe(searchesBefore);
   });
 
-  it("teardown 排队取槽：候选>8 首波 attempt 排队中卸载，卸载后取槽不扇出（hedge 不 abort 新口径）", async () => {
-    // 当前源 A + 10 个池候选（首波 8 个 attempt）。当前源详情挂死占
-    // 1 个全局槽，池首波 7 个搜索占满余下 7 槽，第 8 个首波 attempt
-    // 排队等槽。2026-12-23 起 hedge 不 abort 在途、排队取槽后运行，
+  it("teardown 排队取槽：worker4 首波 attempt 在途卸载，卸载后取槽/下一波不扇出（hedge 不 abort 新口径）", async () => {
+    // 当前源 A + 10 个池候选。第六批 worker 8→4：首波 4 个 attempt
+    // 全发出（当前源占 1 全局槽），其余候选等下一波（1.5 秒节拍）。
+    // 2026-12-23 起 hedge 不 abort 在途、排队取槽后运行，
     // 故卸载作废必须覆盖排队 attempt：卸载若不 abort/不递增代次，
     // 之后任一在途搜索落定释放槽，排队 attempt 取槽仍会扇出搜索
     // （teardown 后触发）——本条锁定此面，断言强度不变。
@@ -390,9 +390,8 @@ describe("Low-1 resolver 定时器作废清理", () => {
     expect(requested.some((r) => r.includes("ids=701"))).toBe(true);
     await advance(600); // 对冲到点，池启动
     const issuedBefore = searchHosts();
-    // 前置：首波 8 个 attempt 只发出 7 个搜索（1 当前源 + 7 池 = 8 槽满），
-    // 第 8 个首波 attempt 确在排队等槽
-    expect(new Set(issuedBefore).size).toBe(7);
+    // 前置：worker4 首波恰发出 4 个池搜索，其余候选未发（等下一波）
+    expect(new Set(issuedBefore).size).toBe(4);
     expect(releaseOne).not.toBeNull();
     const hedgeRange = (from: number) =>
       createdTimers.slice(from).filter((r) => r.delay >= 600 && r.delay <= 1000).length;

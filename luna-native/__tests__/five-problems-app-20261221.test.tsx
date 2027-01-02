@@ -197,6 +197,9 @@ const advance = async (ms: number) => {
 };
 const searchHosts = () =>
   requested.filter((u) => u.includes("wd=")).map(hostOf);
+// 整改 M1：池搜索 ac=list&wd 与探活 ac=videolist&wd 区分
+const poolSearchHosts = () =>
+  requested.filter((u) => u.includes("ac=list") && u.includes("wd=")).map(hostOf);
 const playedUri = (): string[] =>
   mockPlayer.replace.mock.calls.map((c: any[]) => String(c[0]?.uri || c[0] || ""));
 const logMessages = () => getFeedbackLogs().map((e: any) => String(e.message || e));
@@ -338,7 +341,7 @@ describe("P2 自动取址换源池（D1/D2）", () => {
     expect(playedUri().some((x) => x.includes("b.com/"))).toBe(false);
   });
 
-  it("成人/熔断/不支持搜索源不进池，目标集缺失候选不胜出", async () => {
+  it("成人/不支持搜索源硬排除不进池，搜索熔断观察档补入，目标集缺失候选不胜出", async () => {
     const now = Date.now();
     await seed({
       sources: [
@@ -354,11 +357,16 @@ describe("P2 自动取址换源池（D1/D2）", () => {
         "https://cms-unsupported.example.com/api": { fails: 0, lastMs: 100, unsupportedSearch: true, lastFailAt: now },
       },
     });
+    // 整改 M1：观察档不补满首波、下一波才探活——D 搜索门控
+    // 拖住赢家落定，观察下一波请求
+    const dGate = deferred<any>();
     searchRule = (host) => {
       if (host === "cms-b.example.com")
         return jsonRes({ list: [vod(801, TITLE, "b.com", { vod_play_url: eps("b.com", 1) })] });
       if (host === "cms-d.example.com")
-        return jsonRes({ list: [vod(1001, TITLE, "d.com")] });
+        return dGate.promise;
+      if (host === "cms-circuit.example.com")
+        return jsonRes({ list: [] }); // 观察档补入探活：查无命中不胜出
       return jsonRes({ list: [vod(999, TITLE, "x.com")] });
     };
     const u = await renderHome();
@@ -366,9 +374,14 @@ describe("P2 自动取址换源池（D1/D2）", () => {
     useFake();
     await act(async () => { fireEvent.press(u.getByLabelText("继续播")); });
     await advance(700);
-    expect(searchHosts()).not.toContain("cms-adult.example.com");
-    expect(searchHosts()).not.toContain("cms-circuit.example.com");
-    expect(searchHosts()).not.toContain("cms-unsupported.example.com");
+    expect(poolSearchHosts()).not.toContain("cms-adult.example.com");
+    expect(poolSearchHosts()).not.toContain("cms-circuit.example.com");
+    await advance(3600);
+    // 第六批+整改 M1：搜索熔断观察档下一波补入发出探活请求
+    expect(poolSearchHosts()).toContain("cms-circuit.example.com");
+    await act(async () => { dGate.resolve(jsonRes({ list: [vod(1001, TITLE, "d.com")] })); });
+    await advance(300);
+    expect(poolSearchHosts()).not.toContain("cms-unsupported.example.com");
     expect(u.queryByTestId("player-video-view")).toBeTruthy();
     expect(playedUri().some((x) => x.includes("d.com/2.m3u8"))).toBe(true);
     expect(playedUri().some((x) => x.includes("b.com/"))).toBe(false);

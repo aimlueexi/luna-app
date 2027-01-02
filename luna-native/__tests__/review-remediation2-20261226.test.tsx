@@ -611,7 +611,7 @@ describe("N2 App自动切源池排序按streamMs+新鲜度", () => {
     ctx.poolOrder.splice(0, ctx.poolOrder.length, ...[...new Set(ctx.poolOrder)]);
   };
 
-  it("N2a 池按streamMs排：接口慢流快A先于接口快流慢B", async () => {
+  it("N2a 新鲜证据复用直接落定：池零 wd 请求（streamMs 序决定复用候选）", async () => {
     const ctx = await setupPool({ health: fastHealth([1, 2, 3]) });
     // t=0 探活：当前即时 ok；A 接口挂起；B 接口即时、流挂起
     await advance(2000);
@@ -621,9 +621,11 @@ describe("N2 App自动切源池排序按streamMs+新鲜度", () => {
     await ctx.releaseGate((g) => wdSourceOf(g.key) === 2, res({ list: [hit("stream-a")] }));
     // A: ms≈4000 streamMs≈0 落定
     await playAndAutoSwitch(ctx);
-    expect(ctx.poolOrder.length).toBeGreaterThanOrEqual(2);
-    expect(ctx.poolOrder[0]).toBe(2); // A 流最快先行
-    expect(ctx.poolOrder[1]).toBe(3);
+    // 第六批证据复用：A/B 新鲜 playable 证据（120 秒窗内）直接
+    // 落定 via=probe-evidence，不再发池 wd 搜索；播放器保持打开。
+    // 陈旧证据不复用、池回落健康序由 N2b 覆盖。
+    expect(ctx.poolOrder).toEqual([]);
+    expect(ctx.u.queryByTestId("player-bottom-bar")).toBeTruthy();
   });
 
   it("N2b 探活陈旧池回落健康序：健康B先于陈旧全快A", async () => {

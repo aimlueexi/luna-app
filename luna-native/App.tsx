@@ -109,18 +109,24 @@ import {
 import { DetailPage } from "./src/Detail";
 import { PlayerSkeletonView, type PlaybackBusyAction, type PlaybackFailureAction, type SkeletonFailReason, type SkeletonPhase } from "./src/PlaybackFailure";
 import {
-  factoryResetHealthState, fallbackSettleDecision, isPlayCircuitOpen, isWinnerPlayExcluded,
-  dispatchForegroundState, mergeHealthLedgers, orderInitialSources, partitionPlayCandidates, pickPlayableFallback, planDirectOpen, planResolve,
-  knownPlayHostsFromLedger, playHealthTierForSource, playHostOf, pruneHealthLedger, recordPlayFailureHealth, recordPlayOkHealth, yearCompatible,
+  factoryResetHealthState, fallbackSettleDecision, formatPoolExclusionLog, hasViablePending,
+  inFlightTimeoutSlowMs, poolFirstWaveCount, poolFirstWaveIndexLimit,
+  isPlayCircuitOpen, isWinnerPlayExcluded,
+  dispatchForegroundState, mergeHealthLedgers, OBSERVE_LIST_CAP_MS, orderInitialSources,
+  partitionPoolAdmission, pickPlayableFallback, planCurrentLeg,
+  planDirectOpen, planResolve, parallelVerifyDecision, POOL_NEXT_WAVE_MS, POOL_WORKERS,
+  knownPlayHostsFromLedger, playHealthTierForSource, playHostOf, pruneHealthLedger,
+  recordPlayFailureHealth, recordPlayOkHealth, recordSearchHardFailHealth,
+  recordSearchTimeoutHealth, yearCompatible,
   RESOLVE_KNOWN_SLOW_MS, type HealthEntry, type ResolveFailReason,
   type ResolveMode, type ResolveOrigin,
 } from "./src/playbackResolve";
 import { AGGREGATE_CHILD_CONCURRENCY, AGGREGATE_PAGE_SIZE, AGGREGATE_RACE_CONCURRENCY, aggregateDedupeKey, aggregateHasMore, childrenOf, takeAggregatePage, type AggregateCursor, type AggregateState } from "./src/categoryAggregate";
-import { planSwitchPool, SWITCH_NEXT_WAVE_MS, SWITCH_WORKERS } from "./src/switchPool";
+import { planSwitchPool } from "./src/switchPool";
 import { PlayerPage } from "./src/Player";
 import { SourcesSheetBody } from "./src/SourcesSheet";
 import { PosterCard, PosterImage } from "./src/PosterCard";
-import { isProbeFresh, probeCostMs, useSourceProbes, verifyPlayableUrl, VERIFY_PLAYABLE_TIMEOUT_MS } from "./src/probe";
+import { findProbeEvidenceHit, invalidateProbeEvidence, isProbeFresh, lookupProbeEvidence, probeCostMs, recordProbeEvidence, useSourceProbes, verifyPlayableUrl, VERIFY_PLAYABLE_TIMEOUT_MS, type ProbeEvidenceTable } from "./src/probe";
 import { HubPage } from "./src/Hub";
 import {
   AboutPage,
@@ -206,6 +212,14 @@ import {
   sanitizeWatchHistory,
   sanitizeWatchlistIds,
   sanitizeWatchlistEntries,
+  slimCategoryCacheTable,
+  fitCategoryCacheTable,
+  guardCacheWrite,
+  hydrationSelfHealDecision,
+  persistGuardDecision,
+  isRegenerableCacheKey,
+  byteLengthUtf8,
+  isBlobTooBigError,
   type WatchlistEntry,
   setStorageFailHandler,
 } from "./src/storage";
@@ -395,6 +409,16 @@ const isCircuitOpen = (h?: SourceHealth): boolean => {
   const d = healthDecayed(h);
   return !!(d && d.fails >= 2 && d.lastFailAt && Date.now() - d.lastFailAt < circuitCooldownMs(d.fails));
 };
+// 第六批①A 探活证据指纹：源池（启用集 id/api/成人标记）+成人
+// 过滤口径，变化后旧证据 lookup 失效不复用
+const probePoolKeyOf = (sources: VideoSource[]): string =>
+  sources.filter((x) => x.enabled)
+    .map((x) => `${x.id}|${x.api}|${x.isAdult ? "adult" : ""}`).sort().join(",");
+const probeAdultKeyOf = (adultFilter: boolean, hideAdultSource: boolean): string =>
+  `${adultFilter ? "adultFilter" : ""}|${hideAdultSource ? "hideAdult" : ""}`;
+// 纯超时判定（第六批②）：自身超时标记/排队超时；外部 abort 不算
+const isPureTimeoutError = (e: any): boolean =>
+  !!e && (typeof e.__lunaTimeoutMs === "number" || e.name === "QueueTimeoutError");
 
 // 分类签（2026-12-12 Lu 确认）：「全部」+ 当前源站分类表原样，不设固定父签、
 // 不做别名/关键词/父子展开；点签只按该分类自身 type_id 查询。
@@ -799,6 +823,8 @@ function AppContent() {
   // 同源同地址时 streamUrl/playIdentity 不变，Player 靠此 tick
   // 强制 replace 重播并清错误态，否则重试成功却停在错误层
   const [playerLaunchTick, setPlayerLaunchTick] = useState(0);
+  // 第六批①E：resolver 取址开始/attempt 透传 Player 首帧日志
+  const [playerResolveMeta, setPlayerResolveMeta] = useState<{ startedAt: number; attemptId: number } | null>(null);
   // 豆瓣卡点按匹配中指示 + 防重复点按；回落搜索时复用已查结果（每源 wd 只请求一次）
   const [doubanOpening, setDoubanOpening] = useState(false);
   const [doubanOpeningId, setDoubanOpeningId] = useState("");
@@ -951,16 +977,26 @@ function AppContent() {
   const markPersistExplicit = useCallback((...keys: string[]) => {
     keys.forEach((k) => hydrationExplicitKeysRef.current.add(k));
   }, []);
-  const persistGuard = useCallback((key: string, _rawValue?: string): boolean => {
-    if (hydrationPendingKeysRef.current.has(key)) return false;
-    if (!hydrationFailedKeysRef.current.has(key)) return true;
-    // partial 禁覆盖整份追剧清单/搜索历史：显式操作也不解除，
-    // 只有失败键重试读成功才放行（防 fallback 空表+增量覆盖存量）
-    if (key === K_WATCHLIST || key === K_SEARCH_HISTORY) return false;
-    if (!hydrationExplicitKeysRef.current.has(key)) return false;
-    hydrationFailedKeysRef.current.delete(key);
-    hydrationExplicitKeysRef.current.delete(key);
-    return true;
+  const persistGuard = useCallback((key: string, rawValue?: string): boolean => {
+    // 第六批⑤：纯决策 persistGuardDecision——pending 恒拦；
+    // 可再生缓存键 failed 时字节守卫过放行破死锁（无 raw 无法
+    // 证明字节守卫、按不过拦）；用户数据键口径一字不动，
+    // watchlist/search-history explicit 也不放行。
+    const failed = hydrationFailedKeysRef.current.has(key);
+    const explicit = hydrationExplicitKeysRef.current.has(key);
+    const bytesOk = rawValue !== undefined
+      ? guardCacheWrite(key, rawValue).ok
+      : !isRegenerableCacheKey(key);
+    const allowed = persistGuardDecision({
+      key,
+      pending: hydrationPendingKeysRef.current.has(key),
+      failed, explicit, bytesOk,
+    });
+    if (allowed && failed && explicit && !isRegenerableCacheKey(key)) {
+      hydrationFailedKeysRef.current.delete(key);
+      hydrationExplicitKeysRef.current.delete(key);
+    }
+    return allowed;
   }, []);
   const guardedSafeSet = useCallback((key: string, rawValue: string) => {
     if (persistGuard(key, rawValue)) void safeSet(key, rawValue);
@@ -1005,7 +1041,7 @@ function AppContent() {
       ? (prevMs !== undefined && prevMs > 0 ? Math.round(prevMs * 0.7 + sample * 0.3) : sample)
       : prevMs;
     sourceHealthRef.current.set(api, {
-      ...h, fails: 0, lastMs, lastOkAt: Date.now(),
+      ...h, fails: 0, timeoutStreak: 0, lastMs, lastOkAt: Date.now(),
       ...(searchOk ? { unsupportedSearch: false } : {}),
     });
     persistHealth();
@@ -1025,8 +1061,12 @@ function AppContent() {
     return !!m && [502, 503, 504].includes(Number(m[1]));
   }, []);
   const recordHealthFail = useCallback((api: string, unsupported = false) => {
+    // 第六批②：硬失败走 recordSearchHardFailHealth 单一账本
     const h = healthDecayed(sourceHealthRef.current.get(api));
-    sourceHealthRef.current.set(api, { ...h, fails: (h?.fails || 0) + 1, lastFailAt: Date.now(), ...(unsupported ? { unsupportedSearch: true } : {}) });
+    const next = recordSearchHardFailHealth(
+      h ? { [api]: h } : {}, api, { now: Date.now(), unsupported },
+    );
+    sourceHealthRef.current.set(api, next[api]);
     persistHealth();
   }, [persistHealth]);
   // 超时降健康序（方案 A）：整轮无成功时不批量记失败账防代理故障
@@ -1034,11 +1074,14 @@ function AppContent() {
   // 代理整体故障时所有源同等降序、相对顺序不变。不改持久化结构，
   // 复用 lastMs 字段，不动 fails/lastFailAt（不触发熔断/衰减）。
   const recordHealthSlow = useCallback((api: string, ms: number) => {
-    const h = sourceHealthRef.current.get(api);
-    const prevMs = sanitizeLastMs(h?.lastMs) ?? 0;
+    // 第六批②：纯超时记 slow+timeoutStreak 不记 fails 不熔断
+    // （recordSearchTimeoutHealth 单一账本）；lastMs 抬至预算
+    // 沉底，接口成功清 streak 回主档。
     const sample = sanitizeLastMs(ms);
-    if (sample === undefined || sample <= prevMs) return;
-    sourceHealthRef.current.set(api, { ...h, fails: h?.fails || 0, lastMs: sample });
+    if (sample === undefined) return;
+    const ledger = Object.fromEntries(sourceHealthRef.current);
+    const next = recordSearchTimeoutHealth(ledger, api, sample, Date.now());
+    sourceHealthRef.current = new Map(Object.entries(next));
     persistHealth();
   }, [persistHealth]);
   // 会话已试标记集合（整改 H3 后不再作排除依据，排除只认 >=2
@@ -1048,6 +1091,11 @@ function AppContent() {
   // B3-01 已知播放 host（api->host）：播放失败/成功实证学习，
   // 候选池按 host 账硬排除换壳同 host 源
   const knownPlayHostsRef = useRef<Record<string, string>>({});
+  // 第六批①A 探活证据表（只存内存）：探活 settled 同步入表，
+  // 播放 error 落账失效；同步签名防池/口径变化后旧探活被
+  // 以新指纹重记冒充新鲜证据
+  const probeEvidenceRef = useRef<ProbeEvidenceTable>({});
+  const probeEvidenceSyncedRef = useRef<Map<string, string>>(new Map());
   const learnPlayHost = useCallback((api: string | undefined, playUrl: string) => {
     const host = playHostOf(playUrl);
     if (!api || !host) return;
@@ -1070,6 +1118,10 @@ function AppContent() {
     if (info.scope === "episode" || info.errorKind === "episode") return;
     if (!["extractor", "http", "unplayable"].includes(info.errorKind)) return;
     learnPlayHost(info.api, info.playUrl);
+    // 第六批①A：播放 error 落账即失效该源该片探活证据
+    if (info.api) {
+      probeEvidenceRef.current = invalidateProbeEvidence(probeEvidenceRef.current, { api: info.api });
+    }
     const ledger = Object.fromEntries(sourceHealthRef.current);
     const next = recordPlayFailureHealth(ledger, { ...info, now: Date.now() });
     if (next === ledger) return;
@@ -1084,7 +1136,8 @@ function AppContent() {
     const hadSession = (!!info.api && sessionFailedApisRef.current.has(info.api))
       || (!!host && sessionFailedHostsRef.current.has(host));
     const ledger = Object.fromEntries(sourceHealthRef.current);
-    const hadLedger = (!!info.api && (ledger[info.api]?.playFails ?? 0) > 0)
+    const hadLedger = (!!info.api && ((ledger[info.api]?.playFails ?? 0) > 0
+        || (ledger[info.api]?.timeoutStreak ?? 0) > 0))
       || (!!host && (ledger[`host:${host}`]?.playFails ?? 0) > 0);
     if (!hadSession && !hadLedger) return;
     if (info.api) sessionFailedApisRef.current.delete(info.api);
@@ -1300,6 +1353,28 @@ function AppContent() {
 
   // 换源测速（详情与播放器共用）
   const { probes: sourceProbes, probe: probeSourcesByTitle } = useSourceProbes(videoSources, adultFilter, hideAdultSource);
+  // 第六批①A：探活 settled（ok/streamfail 带 hit）同步进证据表
+  useEffect(() => {
+    const poolKey = probePoolKeyOf(videoSources);
+    const adultKey = probeAdultKeyOf(adultFilter, hideAdultSource);
+    for (const src of videoSources) {
+      const pr = sourceProbes[src.id];
+      if (!pr || !pr.hit || typeof pr.probedAt !== "number") continue;
+      if (pr.status !== "ok" && pr.status !== "streamfail") continue;
+      const sig = `${pr.probedAt}|${pr.status}|${pr.hit.title || ""}`;
+      if (probeEvidenceSyncedRef.current.get(src.id) === sig) continue;
+      const urls: string[] = Array.isArray(pr.hit.episodeUrls) ? pr.hit.episodeUrls : [];
+      const epIdx = urls.findIndex((u) => typeof u === "string" && u.trim());
+      if (epIdx < 0 || !pr.hit.title) continue;
+      probeEvidenceSyncedRef.current.set(src.id, sig);
+      probeEvidenceRef.current = recordProbeEvidence(probeEvidenceRef.current, {
+        api: src.api, title: pr.hit.title, episode: epIdx + 1,
+        playUrl: urls[epIdx],
+        verdict: pr.status === "ok" ? "playable" : "streamfail",
+        probedAt: pr.probedAt, hit: pr.hit, poolKey, adultKey,
+      });
+    }
+  }, [sourceProbes, videoSources, adultFilter, hideAdultSource]);
 
   // 卡片点按入口：豆瓣条目无播放源，先按片名在源站找精确匹配直达详情（与最新上映一致），
   // 找不到才落到搜索页；其余条目直接开详情
@@ -1461,8 +1536,10 @@ function AppContent() {
               if (st.anySuccess) { recordHealthOk(src.api, st.successMs ?? 0, true); return; }
               // §4.3 在途超时实证记 slow 账（抬 lastMs 降健康序）
               // M9 slow 账记实测耗时（在途=now-启动时刻），不记预算
+              // 整改 H2：在途未达单源预算不记 streak（封顶刚启动
+              // 的源不是超时源），达预算才记实测耗时
               const slowMs = st.anySlowMs || (!st.anySettled && st.taskStates.some((x) => x === "pending") && st.anyStartedAt
-                ? Math.max(0, Date.now() - st.anyStartedAt) : undefined);
+                ? inFlightTimeoutSlowMs(st.anyStartedAt, Date.now(), perSourceMs) || undefined : undefined);
               if (slowMs) recordHealthSlow(src.api, slowMs);
               // 证据不全（在途 pending / 终局 gateSkipped 无实证）不落
               // unsupported/fail 账，防误标不支持搜索
@@ -1641,10 +1718,12 @@ function AppContent() {
                   // 代理网络错不记 fail 证据（终局不落账）
                   state.anySettled = true;
                   state.taskStates[queryIdx] = "settled";
-                  if (!isProxyNetworkError(e)) state.anyFail = true;
+                  // 第六批②：纯超时只记 slow+streak 不记 fail 熔断账
+                  const pureTimeout = isPureTimeoutError(e);
+                  if (!pureTimeout && !isProxyNetworkError(e)) state.anyFail = true;
                   if (isRetryableFetchError(e)) state.anyRetryableFail = true;
                   // §4.3 单源在途超时记 slow 实证（终局落 slow 账）
-                  if (e && (e.__lunaTimeoutMs != null || e.name === "QueueTimeoutError")) {
+                  if (pureTimeout) {
                     state.anySlowMs = Math.max(state.anySlowMs || 0, Math.max(0, Date.now() - t0 - queueWaitMs));
                   }
                   if (isCurrent() && !settledBySrc.has(srcIdx)) {
@@ -1859,7 +1938,7 @@ function AppContent() {
 
   // ---- 启动播放 ----
   const launchPlayer = useCallback(
-    (item: VideoItem, episodeNum = 1, resumeSeconds = 0) => {
+    (item: VideoItem, episodeNum = 1, resumeSeconds = 0, resolveMeta?: { startedAt: number; attemptId: number }) => {
       invalidateSourceSwitch();
       dismissKeyboardProgrammatic();
       // 无播放地址不开播放器：提示后直接返回（P1：目标集不存在不得拿第 1 集冒充）
@@ -1872,6 +1951,7 @@ function AppContent() {
       // positionToApply 判定，换源无条件应用
       setResumeOverride(resumeSeconds > 0 ? { itemId: item.id, ep: episodeNum, seconds: resumeSeconds } : null);
       setPlayerLaunchTick((v) => v + 1);
+      setPlayerResolveMeta(resolveMeta ?? null);
       setActivePlayerItem(item);
       // QoS：每次启动播放计一次会话（起播/缓冲/错误由播放器事件补）
       if (qosEnabled) setQosStats((prev) => ({ ...prev, sessions: prev.sessions + 1 }));
@@ -1913,11 +1993,14 @@ function AppContent() {
   );
   // 切换最快源共享池判定（L11）：骨架失败态禁用判定与 resolver 实际
   // 换源共用同一份。其余启用源（排除当前/已试源规范化 api、成人过滤）
-  // 按规范化 api 去重后经 partitionSearchPool 分区（不支持搜索/熔断
-  // 跳过、全熔断半开探活 1 源），纯健康序（defaultFirst=false，慢默认
-  // 不抢首波，P2）。
-  const fastestSourcePool = useCallback(
-    (item: VideoItem, excludeApis: string[] = []): VideoSource[] => {
+  // 按规范化 api 去重、健康序后经第六批②准入分级
+  // partitionPoolAdmission（主档/观察档/硬排除/半开恰 1），
+  // 排除全日志源名+reason。
+  const fastestSourcePoolInfo = useCallback(
+    (item: VideoItem, excludeApis: string[] = []): {
+      pool: VideoSource[]; mainCount: number; observeCount: number;
+      excludedCount: number; observeApis: Set<string>;
+    } => {
       const excluded = new Set(excludeApis.map((a) => normalizeUrlKey(a || "")));
       const pool = videoSources.filter((s) => {
         if (!s.enabled) return false;
@@ -1935,25 +2018,43 @@ function AppContent() {
         seenApi.add(k);
         deduped.push(s);
       }
-      const searched = partitionSearchPool(deduped, false, false).ordered;
       // B3-02 初始源按播放健康账排序（熔断/近期失败沉底、lastMs
       // 升序、默认只作同速 tiebreak），不再固定先选默认/虎牙
-      const initialOrdered = orderInitialSources(searched, Object.fromEntries(sourceHealthRef.current), Date.now(),
-        { ...knownPlayHostsFromLedger(Object.fromEntries(sourceHealthRef.current)), ...knownPlayHostsRef.current });
-      // B3-01 播放熔断硬排除（含已知播放 host 换壳源），排除原因进日志
-      const partitioned = partitionPlayCandidates(initialOrdered, Object.fromEntries(sourceHealthRef.current), {
+      const ledger = Object.fromEntries(sourceHealthRef.current);
+      const initialOrdered = orderInitialSources(deduped, ledger, Date.now(),
+        { ...knownPlayHostsFromLedger(ledger), ...knownPlayHostsRef.current });
+      // 第六批②准入分级：播放熔断/不支持/成人硬排除，搜索熔断/
+      // timeoutStreak>=3 进观察档（主档<4 补入），排除全日志
+      const admission = partitionPoolAdmission(initialOrdered, ledger, {
         now: Date.now(),
-        sessionFailedApis: sessionFailedApisRef.current,
-        sessionFailedHosts: sessionFailedHostsRef.current,
-        knownPlayHosts: { ...knownPlayHostsFromLedger(Object.fromEntries(sourceHealthRef.current)), ...knownPlayHostsRef.current },
+        knownPlayHosts: { ...knownPlayHostsFromLedger(ledger), ...knownPlayHostsRef.current },
         excludeAdult: adultFilter || hideAdultSource,
       });
-      if (partitioned.skippedReasons.length > 0) {
-        logFeedback(`操作 播放取址 候选池排除: ${partitioned.skippedReasons.map((r) => `${r.id}:${r.reason}`).join(",")}`);
+      if (admission.reasons.length > 0) {
+        const skippedReasons = admission.reasons;
+      logFeedback(`操作 播放取址 候选池排除: ${formatPoolExclusionLog(skippedReasons)}`);
       }
-      return partitioned.ordered;
+      const poolOut = [
+        ...admission.main, ...admission.observe,
+        ...(admission.halfOpen ? [admission.halfOpen] : []),
+      ];
+      return {
+        pool: poolOut,
+        mainCount: admission.main.length,
+        observeCount: admission.observe.length + (admission.halfOpen ? 1 : 0),
+        excludedCount: admission.excluded.length + admission.deferred.length,
+        observeApis: new Set([
+          ...admission.observe.map((x) => x.api),
+          ...(admission.halfOpen ? [admission.halfOpen.api] : []),
+        ]),
+      };
     },
-    [videoSources, adultFilter, hideAdultSource, partitionSearchPool],
+    [videoSources, adultFilter, hideAdultSource],
+  );
+  const fastestSourcePool = useCallback(
+    (item: VideoItem, excludeApis: string[] = []): VideoSource[] =>
+      fastestSourcePoolInfo(item, excludeApis).pool,
+    [fastestSourcePoolInfo],
   );
 
   // ---- 统一播放取址 resolver（五问题 P2+P3）----
@@ -1981,21 +2082,32 @@ function AppContent() {
       const gen = beginSourceSwitch();
       const attemptId = ++resolveAttemptRef.current;
       const startedAt = Date.now();
-      const basePool = mode === "manual-source" ? [] : fastestSourcePool(item, intent.excludeApis);
+      const poolInfo = mode === "manual-source"
+        ? { pool: [] as VideoSource[], mainCount: 0, observeCount: 0, excludedCount: 0, observeApis: new Set<string>() }
+        : fastestSourcePoolInfo(item, intent.excludeApis);
+      const basePool = poolInfo.pool;
       // M1+N2+L1：换源池按探活结果排序（auto-switch/retry/
       // switch-fastest 同口径，初播 auto 与手动选源不排）——只认
       // 新鲜 ok（陈旧/未来/非有限 probedAt 不参与排序、回落健康
       // 序，稳定排序保序），按 probeCostMs（streamMs 优先、缺失/
       // 非有限以 ms 兜底）小者先行；探活全失败/全陈旧时保持纯
       // 健康序，池内按名竞速仍可胜出
+      // 第六批②：探活成本排序只在准入分级内（主档段/观察段
+      // 各自排），观察档不因探活便宜抢进首波
       const pool = mode === "auto-switch" || mode === "retry" || mode === "switch-fastest"
-        ? [...basePool].sort((a, b) => {
-            const cost = (pr: typeof sourceProbes[string] | undefined) =>
-              pr?.status === "ok" && isProbeFresh(pr) ? probeCostMs(pr) : Number.POSITIVE_INFINITY;
-            const ca = cost(sourceProbes[a.id]);
-            const cb = cost(sourceProbes[b.id]);
-            return ca === cb ? 0 : ca - cb;
-          })
+        ? (() => {
+            const byCost = (arr: VideoSource[]) => [...arr].sort((a, b) => {
+              const cost = (pr: typeof sourceProbes[string] | undefined) =>
+                pr?.status === "ok" && isProbeFresh(pr) ? probeCostMs(pr) : Number.POSITIVE_INFINITY;
+              const ca = cost(sourceProbes[a.id]);
+              const cb = cost(sourceProbes[b.id]);
+              return ca === cb ? 0 : ca - cb;
+            });
+            return [
+              ...byCost(basePool.slice(0, poolInfo.mainCount)),
+              ...byCost(basePool.slice(poolInfo.mainCount)),
+            ];
+          })()
         : basePool;
       const curHealth = item.cmsSourceApi ? healthDecayed(sourceHealthRef.current.get(item.cmsSourceApi)) : undefined;
       const currentKnownSlow = !!item.cmsSourceApi
@@ -2025,7 +2137,34 @@ function AppContent() {
       // 播放意图立即进播放器形态骨架，不等取址完成（I1）
       setSkeleton("loading", mode === "switch-fastest" || mode === "auto-switch" || mode === "manual-source" ? "switch" : "fetch");
       setSourceSwitching(true);
-            logFeedback(`操作 播放取址 开始: mode=${mode} origin=${origin} ${item.title} 第${ep}集 当前源=${item.cmsSourceName || ""} 候选池=${planSwitchPool(pool).candidates.length}个 attempt=${attemptId}`);
+      // 第六批①A/②：取址开始行带证据复用计数与准入分级计数
+      const evidencePoolKey = probePoolKeyOf(videoSources);
+      const evidenceAdultKey = probeAdultKeyOf(adultFilter, hideAdultSource);
+      const evidenceLookupFor = (api: string, playUrl: string) => lookupProbeEvidence(
+        probeEvidenceRef.current,
+        {
+          api, title: item.title, episode: ep, playUrl, now: Date.now(),
+          poolKey: evidencePoolKey, adultKey: evidenceAdultKey,
+          ledger: Object.fromEntries(sourceHealthRef.current),
+        },
+      );
+      const evidenceCandidates: Array<{ api: string; playUrl: string }> = [];
+      if (item.cmsSourceApi) {
+        evidenceCandidates.push({ api: item.cmsSourceApi, playUrl: targetEpisodeUrl(item, ep) });
+      }
+      pool.forEach((src) => {
+        // 整改 C1：按规范化片名+年份直取本片 hit，禁按 api 取首个
+        const hit = findProbeEvidenceHit(probeEvidenceRef.current, {
+          api: src.api, title: item.title, year: item.year, episode: ep,
+        });
+        evidenceCandidates.push({
+          api: src.api,
+          playUrl: hit && Array.isArray(hit.episodeUrls) ? hit.episodeUrls[ep - 1] || "" : "",
+        });
+      });
+      const evidenceSettleCount = evidenceCandidates
+        .filter((c) => c.playUrl && evidenceLookupFor(c.api, c.playUrl).action === "settle").length;
+      logFeedback(`操作 播放取址 开始: mode=${mode} origin=${origin} ${item.title} 第${ep}集 当前源=${item.cmsSourceName || ""} 候选池=${planSwitchPool(pool).candidates.length}个 主档=${poolInfo.mainCount} 观察档=${poolInfo.observeCount} 排除=${poolInfo.excludedCount} 证据复用=${evidenceSettleCount}/${evidenceCandidates.length} attempt=${attemptId}`);
 
       let settled = false;
       let currentDone = !plan.useCurrent;
@@ -2033,6 +2172,11 @@ function AppContent() {
       let poolDone = false;
       let roundOk = 0;
       const pendingFails: string[] = [];
+      // 第六批②：纯超时单独记 slow+streak，不进 pendingFails 熔断账
+      const pendingTimeouts: Array<{ api: string; ms: number }> = [];
+      const poolInFlightApis = new Set<string>();
+      const poolCandidateApis: string[] = [];
+      const poolSettledApis = new Set<string>();
       const poolCtrls = new Set<AbortController>();
       // 定时器登记到 ref 注册表（按代次），作废/关骨架/关播放器/卸载
       // 统一清理；触发后自摘登记，不留已触发句柄
@@ -2056,12 +2200,19 @@ function AppContent() {
             if (outcome.kind !== "play" || normalizeUrlKey(api) !== normalizeUrlKey(outcome.winner.cmsSourceApi || "")) recordHealthFail(api);
           });
         }
+        // 纯超时记 slow+timeoutStreak（赢家源不记，成功已清 streak）
+        const timeoutByApi = new Map<string, number>();
+        pendingTimeouts.forEach(({ api, ms }) => {
+          if (outcome.kind === "play" && normalizeUrlKey(api) === normalizeUrlKey(outcome.winner.cmsSourceApi || "")) return;
+          timeoutByApi.set(api, Math.max(timeoutByApi.get(api) || 0, ms));
+        });
+        timeoutByApi.forEach((ms, api) => recordHealthSlow(api, ms));
         if (outcome.kind === "play") {
           logFeedback(`操作 播放取址 成功: ${item.title} 第${ep}集 源=${outcome.winner.cmsSourceName || ""} via=${outcome.via} 耗时=${Date.now() - startedAt}ms attempt=${attemptId}`);
           setPlayerSkeleton(null);
           setSourceSwitching(false);
           // B3-18 换源赢家元信息锁定首开条目，播放字段取赢家
-          launchPlayer(lockDetailMeta(item, outcome.winner, lang), ep, resumeSeconds);
+          launchPlayer(lockDetailMeta(item, outcome.winner, lang), ep, resumeSeconds, { startedAt, attemptId });
         } else {
           logFeedback(`操作 播放取址 失败: ${item.title} 第${ep}集 reason=${outcome.reason} 耗时=${Date.now() - startedAt}ms attempt=${attemptId}`);
           abortSourceSwitchControllers();
@@ -2098,14 +2249,70 @@ function AppContent() {
         settle({ kind: "play", winner: picked.winner, via: `${picked.via}:verify-unknown` });
         return true;
       };
-      const scheduleFallbackGrace = (fallbackAt: number, delayMs = 1500) => {
+      // 第六批①C：viable 在途判定——在途候选近期接口成功过
+      // 才值得等宽限；无 viable 立即落定省 1.5 秒（听银形态）
+      const viablePendingCount = (): number => {
+        // 在途+排队未落定候选都算竞争者（池未启动时整池）
+        const apis = poolStarted
+          ? poolCandidateApis.filter((api) => !poolSettledApis.has(api))
+          : plan.poolDelayMs !== Infinity ? pool.map((src) => src.api) : [];
+        if (!currentDone && item.cmsSourceApi) apis.push(item.cmsSourceApi);
+        // fallback 自身源不算竞争者
+        const fallbackApis = new Set(fallbacks.map((f) => f.api).filter(Boolean));
+        const rivals = apis.filter((api) => !fallbackApis.has(api));
+        // 整改 M3：证据赢家在途算 viable（不重验直接落定），
+        // fallback 不得抢在证据赢家前落定
+        const evidenceSettleApis = rivals.filter((api) => {
+          const hit = findProbeEvidenceHit(probeEvidenceRef.current, {
+            api, title: item.title, year: item.year, episode: ep,
+          });
+          const playUrl = hit && Array.isArray(hit.episodeUrls) ? hit.episodeUrls[ep - 1] || "" : "";
+          return !!playUrl && evidenceLookupFor(api, playUrl).action === "settle";
+        });
+        return hasViablePending(
+          Object.fromEntries(sourceHealthRef.current), rivals, Date.now(),
+          { evidenceSettleApis },
+        ) ? 1 : 0;
+      };
+      const addFallback = (candidate: VideoItem, via: string, playUrl: string) => {
+        if (fallbacks.some((f) => f.api === candidate.cmsSourceApi && f.playUrl === playUrl)) return;
+        const entry: FallbackEntry = {
+          winner: candidate, via, api: candidate.cmsSourceApi, playUrl, at: Date.now(),
+        };
+        fallbacks.push(entry);
+        scheduleFallbackGrace(entry.at);
+      };
+      const scheduleFallbackGrace = (fallbackAt: number, delayMs?: number) => {
+        if (delayMs === undefined) {
+          const decision = fallbackSettleDecision({
+            fallbackAt, now: Date.now(),
+            pendingCount: fallbackPendingCount(),
+            viablePendingCount: viablePendingCount(),
+          });
+          if (decision.action === "settle") {
+            if (trySettleFallback("grace-adaptive")) return;
+            // 全排除时仍排宽限复核（在途落定后半开旁路/复核）
+            delayMs = 1500;
+          } else {
+            delayMs = decision.waitMs;
+          }
+        }
         later(() => {
           if (!isCurrent()) return;
-          const pendingCount = fallbackPendingCount();
-          const decision = fallbackSettleDecision({ fallbackAt, now: Date.now(), pendingCount });
+          const decision = fallbackSettleDecision({
+            fallbackAt, now: Date.now(),
+            pendingCount: fallbackPendingCount(),
+            viablePendingCount: viablePendingCount(),
+          });
           if (decision.action === "wait") { scheduleFallbackGrace(fallbackAt, decision.waitMs); return; }
           if (!trySettleFallback("grace")) checkAllDone();
         }, delayMs);
+      };
+      // 整改 M3：viable 竞争者落定消失时立即复核 fallback，
+      // 不等宽限定时器（池候选落定/当前源落定后调用）
+      const recheckFallbackViable = () => {
+        if (!isCurrent() || fallbacks.length === 0) return;
+        if (viablePendingCount() === 0) trySettleFallback("viable-gone");
       };
       const checkAllDone = () => {
         if (!isCurrent()) return;
@@ -2120,6 +2327,7 @@ function AppContent() {
       // 不验（用户显式意图，失败由播放器 error 落账）
       const trySettleVerified = async (
         candidate: VideoItem, via: string, budgetMs: number, signal?: AbortSignal,
+        opts?: { deferFallback?: boolean; isStale?: () => boolean },
       ): Promise<"settled" | "unplayable" | "unknown" | "excluded"> => {
         if (!isCurrent()) return "excluded";
         const playUrl = targetEpisodeUrl(candidate, ep);
@@ -2139,6 +2347,24 @@ function AppContent() {
           logFeedback(`操作 播放取址 赢家排除: 源=${candidate.cmsSourceName || ""} host=${playHostOf(playUrl)} 原因=播放熔断 attempt=${attemptId}`);
           return "excluded";
         }
+        // 第六批①A 探活证据复用：120 秒内 playable 实证同集
+        // 同地址直接落定不重验（via=probe-evidence）；unknown
+        // 证据只作 fallback 资格不烧验可播；熔断优先已由
+        // lookup+上方赢家排除双守。
+        if (candidate.cmsSourceApi && playUrl) {
+          const ev = evidenceLookupFor(candidate.cmsSourceApi, playUrl);
+          if (ev.action === "settle") {
+            if (opts?.isStale?.()) return "excluded";
+            logFeedback(`操作 播放取址 证据复用落定: 源=${candidate.cmsSourceName || ""} via=probe-evidence attempt=${attemptId}`);
+            recordPlayOk({ api: candidate.cmsSourceApi, playUrl });
+            settle({ kind: "play", winner: candidate, via: "probe-evidence" });
+            return "settled";
+          }
+          if (ev.action === "fallback-only" && ev.evidence?.verdict === "unknown") {
+            if (!opts?.deferFallback) addFallback(candidate, via, playUrl);
+            return "unknown";
+          }
+        }
         const verifyMs = Math.max(1, Math.min(VERIFY_PLAYABLE_TIMEOUT_MS, budgetMs));
         const t0 = Date.now();
         // 验可播与播放路径一致（整改 H5）：HLS 代理+源站 Referer
@@ -2146,6 +2372,8 @@ function AppContent() {
           cmsSourceApi: candidate.cmsSourceApi, hlsProxyBase: networkProxy.hls,
         });
         if (!isCurrent()) return "excluded";
+        // 并行验：详情已回新地址时旧验作废不落旧地址
+        if (opts?.isStale?.()) return "excluded";
         logFeedback(`操作 播放取址 验可播: 源=${candidate.cmsSourceName || ""} host=${r.host} m3u8=${r.isM3u8 ? 1 : 0} verdict=${r.verdict} reason=${r.reason} 耗时=${Date.now() - t0}ms attempt=${attemptId}`);
         if (r.verdict === "playable") {
           recordPlayOk({ api: candidate.cmsSourceApi, playUrl });
@@ -2159,13 +2387,7 @@ function AppContent() {
           });
           return "unplayable";
         }
-        if (!fallbacks.some((f) => f.api === candidate.cmsSourceApi && f.playUrl === playUrl)) {
-          const entry: FallbackEntry = {
-            winner: candidate, via, api: candidate.cmsSourceApi, playUrl, at: Date.now(),
-          };
-          fallbacks.push(entry);
-          scheduleFallbackGrace(entry.at);
-        }
+        if (!opts?.deferFallback) addFallback(candidate, via, playUrl);
         return "unknown";
       };
 
@@ -2179,6 +2401,7 @@ function AppContent() {
         const planPool = planSwitchPool(pool);
         const candidates = planPool.candidates;
         poolCandidateTotal = candidates.length;
+        candidates.forEach((c) => poolCandidateApis.push(c.api));
         let poolSettled = 0;
         logFeedback(`操作 播放取址 换源进度: 已查 0/${candidates.length} 个源 ${item.title} attempt=${attemptId}`);
         if (pool.length === 0) { poolDone = true; checkAllDone(); return; }
@@ -2204,7 +2427,8 @@ function AppContent() {
         // 全局槽时下一波仍真正发出请求，且不 abort 首波；首波 worker
         // 自然取到的后排候选走普通槽。attempt 取消只来自池预算
         // 落定/整轮作废（poolCtrls）
-        const attempt = async (src: VideoSource, bypassSlot: boolean): Promise<void> => {
+        const attempt = async (src: VideoSource, bypassSlot: boolean, rank: number): Promise<void> => {
+          poolInFlightApis.add(src.api);
           const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
           if (ctrl) { poolCtrls.add(ctrl); sourceSwitchControllersRef.current.add(ctrl); }
           const t0 = Date.now();
@@ -2214,6 +2438,25 @@ function AppContent() {
           let attemptOutcome = "no-hit";
           const routeBox: { current: RouteInfo | null } = { current: null };
           try {
+            // 第六批①A：探活证据 hit 集表复用——新鲜证据带目标
+            // 集地址时不重搜，playable 直接落定、unknown 作
+            // fallback、hit-only 重验目标集（trySettleVerified 内）
+            const evHit = findProbeEvidenceHit(probeEvidenceRef.current, {
+              api: src.api, title: item.title, year: item.year, episode: ep,
+            }) as VideoItem | undefined;
+            if (evHit && hasTargetEpisodeUrl(evHit, ep) && yearCompatible(item.year, evHit.year)) {
+              const ev = evidenceLookupFor(src.api, targetEpisodeUrl(evHit, ep));
+              if (ev.action !== "none") {
+                interfaceOk = true;
+                roundOk += 1;
+                const verdict = await trySettleVerified(
+                  { ...evHit, cmsSourceApi: src.api, cmsSourceName: src.name },
+                  "pool", poolDeadlineAt - Date.now(), ctrl?.signal,
+                );
+                attemptOutcome = verdict === "settled" ? "winner" : `verify-${verdict}`;
+                return;
+              }
+            }
             // 搜索段不吃满池预算（审查 H1 后半）：timeout 以池截止
             // 为界，list 腿维持 60% 腿帽（挂死候选及时耗尽、不拖满
             // 池预算），回落腿封顶给详情段预留 reserve（池预算 8s
@@ -2222,10 +2465,22 @@ function AppContent() {
             const detailReserveMs = Math.min(3000, Math.floor(searchMs * 0.375));
             const d = await searchCmsByTitle(src.api, item.title, searchMs, ctrl?.signal, "interactive", true, (ms) => { queueWaitMs += ms; }, {
               reserveMs: detailReserveMs, bypassSlot,
+              // 第六批①D/②：前 4 名 list 超时回落 videolist；
+              // 观察档 list 腿帽 2500 探活式准入
+              poolRank: rank,
+              poolRemainMs: poolDeadlineAt - Date.now(),
+              ...(poolInfo.observeApis.has(src.api) ? { listCapMs: OBSERVE_LIST_CAP_MS } : {}),
               onRoute: (info) => { routeBox.current = info; },
             });
             if (!isCurrent()) { attemptOutcome = "superseded"; return; }
             if (String(d?.msg || "").includes("不支持搜索")) { attemptOutcome = "unsupported"; recordHealthFail(src.api, true); return; }
+            // 整改 H2：形状错误不记 Ok（与搜索/豆瓣口径统一），
+            // 记硬失败候选（整轮有成功才落账，settle 统一处理）
+            if (isShapeBrokenList(d) || d?.__lunaShapeError) {
+              attemptOutcome = "shape-error";
+              pendingFails.push(src.api);
+              return;
+            }
             // M2：搜索接口成功即记 ok 清 fails（无命中/缺目标集是
             // 内容缺失，不记源失败），与搜索/豆瓣查源口径统一
             interfaceOk = true;
@@ -2264,33 +2519,51 @@ function AppContent() {
               }
             }
           } catch (e: any) {
-            attemptOutcome = e?.name === "AbortError" ? "aborted" : "fail";
-            if (!isCurrent() || e?.name === "AbortError") return;
-            // M2：接口已成功过（搜索/详情任一）不再记源失败
-            if (!interfaceOk && !isProxyNetworkError(e)) pendingFails.push(src.api);
+            attemptOutcome = e?.name === "AbortError" && !isPureTimeoutError(e) ? "aborted" : "fail";
+            if (!isCurrent() || (e?.name === "AbortError" && !isPureTimeoutError(e))) return;
+            // M2：接口已成功过（搜索/详情任一）不再记源失败；
+            // 第六批②纯超时记 slow+streak，硬失败才进熔断账
+            if (!interfaceOk && isPureTimeoutError(e)) {
+              pendingTimeouts.push({ api: src.api, ms: Math.max(0, Date.now() - t0 - queueWaitMs) });
+            } else if (!interfaceOk && !isProxyNetworkError(e)) pendingFails.push(src.api);
           } finally {
+            poolInFlightApis.delete(src.api);
+            poolSettledApis.add(src.api);
             // 池 attempt 脱敏日志（方案 §3.6）：只记源名/段/耗时/结果，
             // 不记接口地址与播放地址（可能含 token）
             const routeInfo = routeBox.current;
             const legsText = routeInfo
               ? ` 路由=${routeInfo.route} 腿=${routeInfo.legs.map((l) => `${l.stage ? `${l.stage}:` : ""}${l.route}:${Math.round(l.ms)}ms/${l.outcome}${l.errorKind ? `/${l.errorKind}` : ""}`).join(",")}`
               : " 路由=unknown";
-            logFeedback(`操作 播放取址 池候选: 源=${src.name} 段=${attemptStage} 结果=${attemptOutcome} 耗时=${Date.now() - t0}ms${legsText} attempt=${attemptId}`);
+            logFeedback(`操作 播放取址 池候选: 源=${src.name} 段=${attemptStage} 结果=${attemptOutcome} 耗时=${Date.now() - t0}ms 排队=${Math.round(queueWaitMs)}ms${legsText} attempt=${attemptId}`);
             // 落定计数（赢家已 settle/返回取消后迟到不计数、不复活）
             if (isCurrent()) {
               poolSettled += 1;
               poolSettledTotal = poolSettled;
               logFeedback(`操作 播放取址 换源进度: 已查 ${poolSettled}/${candidates.length} 个源 attempt=${attemptId}`);
+              recheckFallbackViable();
             }
             if (ctrl) { poolCtrls.delete(ctrl); sourceSwitchControllersRef.current.delete(ctrl); }
           }
         };
-        const worker = async (bypassSlot: boolean) => {
-          while (cursor < candidates.length && isCurrent()) {
+        // 整改 M1：首波只跑主档（观察档下一波节拍启动，不
+        // 补满首波陪跑）；worker 以 indexLimit 守波次边界，
+        // 首波 worker 落定后不自然滑入观察档。整改轮2
+        // Medium-1：worker 数与 indexLimit 分离——主档>4 时
+        // 边界=主档末，worker 空闲立即补位后排主档不闲等
+        // 下一波；观察档仍在边界外
+        const firstWaveWorkers = poolFirstWaveCount({
+          mainCount: poolInfo.mainCount, candidateCount: candidates.length,
+        });
+        const firstWaveIndexLimit = poolFirstWaveIndexLimit({
+          mainCount: poolInfo.mainCount, candidateCount: candidates.length,
+        });
+        const worker = async (bypassSlot: boolean, indexLimit: number = candidates.length) => {
+          while (cursor < Math.min(indexLimit, candidates.length) && isCurrent()) {
             const startIndex = cursor++;
             activeAttempts += 1;
             try {
-              await attempt(candidates[startIndex], bypassSlot);
+              await attempt(candidates[startIndex], bypassSlot, startIndex);
             } finally {
               activeAttempts -= 1;
             }
@@ -2302,17 +2575,20 @@ function AppContent() {
             checkAllDone();
           }
         };
-        for (let i = 0; i < Math.min(SWITCH_WORKERS, candidates.length); i++) void worker(false);
+        // 第六批①D：worker 8→4；整改 M1 首波只跑主档
+        for (let i = 0; i < firstWaveWorkers; i++) void worker(false, firstWaveIndexLimit);
         // 下一波启动（审查 H1）：hedge 窗口内不 abort 首波也不扇出；
-        // 节拍到点后额外 worker 走槽位旁路启动剩余候选，池启动后
-        // 3s 内真正发出请求。定时器登记 later，落定/作废统一清理；
-        // 首波已自然推进到剩余候选时 cursor 已尽，额外 worker 空转退出
-        if (candidates.length > SWITCH_WORKERS) {
+        // 节拍到点后额外 worker 走槽位旁路启动剩余候选（观察档/
+        // 首波全忙时的后排主档），池启动后 3s 内真正发出请求。
+        // 定时器登记 later，落定/作废统一清理；补位已排空时
+        // remaining<=0 显式返回不空转 spawn（整改轮2 Low-1）
+        if (candidates.length > firstWaveWorkers) {
           later(() => {
             if (!isCurrent()) return;
             const remaining = candidates.length - cursor;
-            for (let i = 0; i < Math.min(SWITCH_WORKERS, remaining); i++) void worker(true);
-          }, SWITCH_NEXT_WAVE_MS);
+            if (remaining <= 0) return;
+            for (let i = 0; i < Math.min(POOL_WORKERS, remaining); i++) void worker(true);
+          }, POOL_NEXT_WAVE_MS);
         }
       };
 
@@ -2338,11 +2614,15 @@ function AppContent() {
         };
         try {
           let winner: VideoItem | null = null;
+          // 第六批①B 并行验预落定结果（winner 流复用不重验）
+          let preVerdict: "settled" | "unplayable" | "unknown" | "excluded" | null = null;
           if (mode === "manual-source" && intent.manualSource && !intent.manualHit) {
             const src = intent.manualSource;
             const d = await searchCmsByTitle(src.api, item.title, plan.currentBudgetMs, ctrl?.signal);
             if (!isCurrent()) return;
             if (String(d?.msg || "").includes("不支持搜索")) { recordHealthFail(src.api, true); interfaceOk = true; }
+            // 整改 H2：形状错误不记 Ok（四处口径统一）
+            else if (isShapeBrokenList(d) || d?.__lunaShapeError) { pendingFails.push(src.api); }
             else markInterfaceOk(true);
             const hit = sanitizeCmsList(d?.list).find((v: any) => {
               const name = String(v?.vod_name || "").trim();
@@ -2363,11 +2643,97 @@ function AppContent() {
           } else {
             const target = intent.manualHit || item;
             const budget = mode === "manual-source" ? plan.currentBudgetMs : detailDeadlineMs;
-            const v = await fetchCmsDetail(target, budget, ctrl?.signal, undefined, markInterfaceOk);
-            if (!isCurrent()) return;
-            if (v) {
-              const enriched = enrichCmsVod(target, v, lang);
-              if (hasTargetEpisodeUrl(enriched, ep)) winner = enriched;
+            // 第六批①A：条目集表被剥（历史）但探活证据 hit 有
+            // 目标集且 playable 实证——直接落定不取详情
+            if (mode !== "manual-source" && !hasTargetEpisodeUrl(target, ep) && target.cmsSourceApi) {
+              const evHit = findProbeEvidenceHit(probeEvidenceRef.current, {
+                api: target.cmsSourceApi, title: item.title, year: item.year, episode: ep,
+              }) as VideoItem | undefined;
+              if (evHit && hasTargetEpisodeUrl(evHit, ep)
+                && evidenceLookupFor(target.cmsSourceApi, targetEpisodeUrl(evHit, ep)).action === "settle") {
+                const verdict = await trySettleVerified(
+                  { ...evHit, cmsSourceApi: target.cmsSourceApi, cmsSourceName: target.cmsSourceName },
+                  "current", budget, ctrl?.signal,
+                );
+                if (verdict === "settled" || !isCurrent()) { currentDone = true; return; }
+              }
+            }
+            const legPlan = mode === "manual-source"
+              ? { mode: "serial" as const, verifyNow: false, waitDetail: true }
+              : planCurrentLeg({ hasEpisodeUrl: hasTargetEpisodeUrl(target, ep) });
+            if (!legPlan.verifyNow) {
+              // 无集表串行不回归：详情回集表再验
+              const v = await fetchCmsDetail(target, budget, ctrl?.signal, undefined, markInterfaceOk);
+              if (!isCurrent()) return;
+              if (v) {
+                const enriched = enrichCmsVod(target, v, lang);
+                if (hasTargetEpisodeUrl(enriched, ep)) winner = enriched;
+              }
+            } else {
+              // 第六批①B 并行验：验可播与详情刷新并行，playable
+              // 先落定不等详情；详情回新地址旧验作废验新地址；
+              // unknown 等详情同地址才进 fallback（不抢跑）
+              let staleVerify = false;
+              const detailP = fetchCmsDetail(target, budget, ctrl?.signal, undefined, () => { if (!staleVerify) markInterfaceOk(); })
+                .then((v) => ({ v, error: null as any }), (error) => ({ v: null, error }));
+              const verifyP = trySettleVerified(
+                target, "current", Math.max(300, budget - (Date.now() - t0)), ctrl?.signal,
+                { deferFallback: true, isStale: () => staleVerify },
+              );
+              const raced = await Promise.race([verifyP, detailP.then(() => null)]);
+              if (raced === "settled" || !isCurrent()) { currentDone = true; return; }
+              // 整改 M4：并行验 unplayable/excluded 立即启池，
+              // 不等详情刷新（详情新地址机会让给池竞速，旧地址
+              // 已实证不可播/熔断，罚站等详情拖慢换源）
+              if (raced === "unplayable" || raced === "excluded") {
+                staleVerify = true;
+                currentDone = true;
+                if (!poolStarted && plan.poolDelayMs !== Infinity) startPool();
+                if (pool.length === 0) {
+                  if (!trySettleFallback("current-leg")) {
+                    settle({ kind: "failed", reason: "all-failed" });
+                  }
+                  return;
+                }
+                recheckFallbackViable();
+                checkAllDone();
+                return;
+              }
+              const detailRes = await detailP;
+              if (!isCurrent()) return;
+              if (detailRes.error) {
+                const vr = raced ?? await verifyP;
+                if (vr === "settled" || !isCurrent()) { currentDone = true; return; }
+                if (vr === "unknown") addFallback(target, "current", targetEpisodeUrl(target, ep));
+                throw detailRes.error;
+              }
+              const enriched = detailRes.v ? enrichCmsVod(target, detailRes.v, lang) : null;
+              if (enriched && hasTargetEpisodeUrl(enriched, ep)) {
+                const addressChanged = targetEpisodeUrl(enriched, ep) !== targetEpisodeUrl(target, ep);
+                if (addressChanged) {
+                  staleVerify = true;
+                  const decision = parallelVerifyDecision({
+                    verdict: "playable", addressChanged: true,
+                    generation: gen, currentGeneration: sourceSwitchGenRef.current,
+                  });
+                  logFeedback(`操作 播放取址 并行验作废: 原因=详情新地址 decision=${decision.action} attempt=${attemptId}`);
+                  winner = enriched;
+                } else {
+                  winner = enriched;
+                  const vr = raced ?? await verifyP;
+                  if (vr === "settled" || !isCurrent()) { currentDone = true; return; }
+                  preVerdict = vr;
+                  if (vr === "unknown") addFallback(enriched, "current", targetEpisodeUrl(enriched, ep));
+                }
+              } else {
+                const vr = raced ?? await verifyP;
+                if (vr === "settled" || !isCurrent()) { currentDone = true; return; }
+                if (vr === "unknown") {
+                  winner = target;
+                  preVerdict = "unknown";
+                  addFallback(target, "current", targetEpisodeUrl(target, ep));
+                }
+              }
             }
           }
           if (!isCurrent()) return;
@@ -2375,7 +2741,7 @@ function AppContent() {
             markInterfaceOk();
             // 当前源腿同样验可播（初始源罚站主因）；unknown 留
             // fallback 等池验过赢家，unplayable/排除立即启池
-            const verdict = await trySettleVerified(
+            const verdict = preVerdict ?? await trySettleVerified(
               winner, mode === "manual-source" ? "manual" : "current",
               Math.max(300, detailDeadlineMs - (Date.now() - t0)), ctrl?.signal,
             );
@@ -2400,13 +2766,22 @@ function AppContent() {
           if (mode === "manual-source") { settle({ kind: "failed", reason: "all-failed" }); return; }
           checkAllDone();
         } catch (e: any) {
-          if (!isCurrent() || e?.name === "AbortError") return;
+          if (!isCurrent() || (e?.name === "AbortError" && !isPureTimeoutError(e))) return;
           currentDone = true;
           // M2：任一腿接口成功过已记 ok；手动选源失败记手动源不记当前源
-          if (!interfaceOk && healthApi && !isProxyNetworkError(e)) pendingFails.push(healthApi);
-          if (pool.length === 0 && mode !== "manual-source") { settle({ kind: "failed", reason: "no-candidate" }); return; }
+          // 第六批②：纯超时记 slow+streak，硬失败才进熔断账
+          if (!interfaceOk && healthApi && isPureTimeoutError(e)) {
+            pendingTimeouts.push({ api: healthApi, ms: Math.max(0, Date.now() - t0) });
+          } else if (!interfaceOk && healthApi && !isProxyNetworkError(e)) pendingFails.push(healthApi);
+          if (pool.length === 0 && mode !== "manual-source") {
+            if (!trySettleFallback("current-leg-error")) settle({ kind: "failed", reason: "no-candidate" });
+            return;
+          }
           if (!poolStarted && plan.poolDelayMs !== Infinity) startPool();
-          if (mode === "manual-source") { settle({ kind: "failed", reason: "all-failed" }); return; }
+          if (mode === "manual-source") {
+            if (!trySettleFallback("current-leg-error")) settle({ kind: "failed", reason: "all-failed" });
+            return;
+          }
           checkAllDone();
         } finally {
           if (ctrl) sourceSwitchControllersRef.current.delete(ctrl);
@@ -2431,7 +2806,7 @@ function AppContent() {
         }, detailDeadlineMs);
       }
     },
-    [beginSourceSwitch, fastestSourcePool, launchPlayer, recordHealthFail, recordHealthOk, recordPlayFailure, recordPlayOk, isProxyNetworkError, abortSourceSwitchControllers, registerResolverTimer, unregisterResolverTimer, clearResolverTimers, showToast, t, sourceProbes, networkProxy.hls, lang],
+    [beginSourceSwitch, fastestSourcePoolInfo, launchPlayer, recordHealthFail, recordHealthOk, recordHealthSlow, recordPlayFailure, recordPlayOk, isProxyNetworkError, abortSourceSwitchControllers, registerResolverTimer, unregisterResolverTimer, clearResolverTimers, showToast, t, sourceProbes, networkProxy.hls, lang, videoSources, adultFilter, hideAdultSource],
   );
 
   // CMS 条目播放（auto）：当前源先行、慢/失败自动换源池
@@ -2746,7 +3121,8 @@ function AppContent() {
     let cancelled = false;
     let retryBusy = false;
     setStorageFailHandler(() => showToast(tr(resolveLang("system"), "storageFullToast")));
-    type LoadEntry = { key: string; read: () => Promise<{ value: any; ok: boolean }>; fallback: any };
+    type LoadEntry = { key: string; read: () => Promise<{ value: any; ok: boolean; error?: string; ms?: number }>; fallback: any };
+    type LoadResult = { value: any; ok: boolean; error?: string; ms?: number };
     const prefsFallback = { autoPlay: false, subtitles: true, quality: "1080P", loopSingle: false, speed: 1.0, aspect: "fit" };
     const loadEntries: LoadEntry[] = [
       { key: K_DISCLAIMER, read: () => readItem(K_DISCLAIMER), fallback: null },
@@ -2796,13 +3172,24 @@ function AppContent() {
       "luna-notice-read",
     ]);
     const hydrationTimeoutMs = (key: string) => (LARGE_HYDRATION_KEYS.has(key) ? 8000 : 2500);
-    const readWithTimeout = (entry: LoadEntry): Promise<{ value: any; ok: boolean }> =>
-      Promise.race([
-        entry.read().catch(() => ({ value: entry.fallback, ok: false })),
-        new Promise<{ value: any; ok: boolean }>((resolve) => {
-          armClock(hydrationTimeoutMs(entry.key), () => resolve({ value: entry.fallback, ok: false }));
+    // 第六批⑤：读失败保留原因原文+耗时（此前只记键名定不了因）
+    const readWithTimeout = (entry: LoadEntry): Promise<LoadResult> => {
+      const t0 = Date.now();
+      return Promise.race([
+        entry.read()
+          .then((r) => ({ ...r, ms: r.ms ?? Date.now() - t0 }))
+          .catch((e: any) => ({
+            value: entry.fallback, ok: false,
+            error: `${e?.name ? `${e.name}: ` : ""}${String(e?.message ?? e ?? "")}`.trim().slice(0, 120),
+            ms: Date.now() - t0,
+          })),
+        new Promise<LoadResult>((resolve) => {
+          armClock(hydrationTimeoutMs(entry.key), () => resolve({
+            value: entry.fallback, ok: false, error: "timeout", ms: Date.now() - t0,
+          }));
         }),
       ]);
+    };
     const applySections = (keys: Set<string>) => {
       const v = (k: string) => values.get(k);
       const vs = Array.isArray(v(K_VIDEO_SOURCES)) ? v(K_VIDEO_SOURCES) : [];
@@ -2841,6 +3228,10 @@ function AppContent() {
                   fails: Number(hv.fails) || 0, lastMs: sanitizeLastMs(hv.lastMs),
                   lastFailAt: hv.lastFailAt, lastOkAt: hv.lastOkAt,
                   unsupportedSearch: hv.unsupportedSearch === true,
+                  // 第六批② timeoutStreak 水合兼容（旧账无字段不注入）
+                  ...(Number(hv.timeoutStreak) > 0 ? { timeoutStreak: Math.floor(Number(hv.timeoutStreak)) } : {}),
+                  // 整改 H2：超时活动锚水合恢复（衰减/合并以此判）
+                  ...(typeof hv.lastTimeoutAt === "number" ? { lastTimeoutAt: hv.lastTimeoutAt } : {}),
                   // 播放账旧 JSON 缺省兼容（无字段不注入，保持旧形态）
                   ...(Number(hv.playFails) > 0 ? { playFails: Number(hv.playFails) } : {}),
                   ...(typeof hv.playFailAt === "number" ? { playFailAt: hv.playFailAt } : {}),
@@ -2879,9 +3270,18 @@ function AppContent() {
                 migrated = true;
               }
             }
-            categoryCacheRef.current = { ...cp, ...categoryCacheRef.current };
-            if (migrated && persistGuard(K_CATEGORY_CACHE)) {
-              void safeSet(K_CATEGORY_CACHE, JSON.stringify(categoryCacheRef.current));
+            // 第六批⑤：存量大表读入即瘦身+512KB 拟合，内存与
+            // 磁盘同口径；瘦身/淘汰/迁移任一发生回写小表
+            const merged = { ...cp, ...categoryCacheRef.current };
+            const fitted = fitCategoryCacheTable(slimCategoryCacheTable(merged));
+            // 整改 L2：内存保留超限入口，磁盘只写拟合表
+            categoryCacheRef.current = fitted.memoryTable;
+            const raw = JSON.stringify(fitted.table);
+            if ((migrated || fitted.evictedKeys.length > 0 || fitted.droppedOversizeKeys.length > 0
+              || fitted.bytes !== byteLengthUtf8(v(K_CATEGORY_CACHE) || ""))
+              && persistGuard(K_CATEGORY_CACHE, raw)) {
+              logFeedback(`操作 分类缓存瘦身回写: 字节=${fitted.bytes} 入口=${Object.keys(fitted.table).length} 淘汰=${fitted.evictedKeys.length} 超限入口=${fitted.droppedOversizeKeys.length}`);
+              void safeSet(K_CATEGORY_CACHE, raw);
             }
           }
         } catch { /* 坏缓存忽略 */ }
@@ -3018,7 +3418,7 @@ function AppContent() {
     // 全部落定（骨架/落盘/取源门控原语义），pending 键落盘另由
     // persistGuard 拦截，默认值不覆盖存量。
     const unappliedOkKeys = new Set<string>();
-    const landEntry = (entry: LoadEntry, result: { value: any; ok: boolean }, loggedThisRound: Set<string>) => {
+    const landEntry = (entry: LoadEntry, result: LoadResult, loggedThisRound: Set<string>) => {
       values.set(entry.key, result.value);
       okMap.set(entry.key, result.ok);
       hydrationPendingKeysRef.current.delete(entry.key);
@@ -3032,9 +3432,10 @@ function AppContent() {
         setHydrationBarDismissedFor(null);
         if (!loggedThisRound.has(entry.key)) {
           loggedThisRound.add(entry.key);
-          logFeedback(
-            `操作 水合加载失败 phase=partial 失败键=${entry.key} 失败域=${hydrationDomainOf(entry.key)}`,
-          );
+          // 第六批⑤：失败记原因原文+耗时（timeout 单独可辨）
+          logFeedback(result.error === "timeout"
+            ? `操作 水合加载失败 phase=partial 失败键=${entry.key} 失败域=${hydrationDomainOf(entry.key)} 原因=timeout 耗时=${result.ms ?? hydrationTimeoutMs(entry.key)}ms`
+            : `操作 水合加载失败 phase=partial 失败键=${entry.key} 失败域=${hydrationDomainOf(entry.key)} 原因=${result.error || "unknown"} 耗时=${result.ms ?? 0}ms`);
         }
       }
       setKeyStates((prev) => ({ ...prev, [entry.key]: result.ok ? "ok" : "failed" }));
@@ -3049,12 +3450,38 @@ function AppContent() {
         return prev === "partial" ? "partial" : "unknown";
       });
     };
-    const trackEntry = (entry: LoadEntry, loggedThisRound: Set<string>) => {
+    const trackEntry = (entry: LoadEntry, loggedThisRound: Set<string>, isRetry = false) => {
       hydrationPendingKeysRef.current.add(entry.key);
-      return readWithTimeout(entry).then((result) => {
+      return (async (): Promise<LoadResult> => {
+        let result = await readWithTimeout(entry);
+        // 第六批⑤ 自愈（Lu 拍板②）：分类缓存 blob-too-big 类
+        // 错误或重试仍失败→删除不可读可再生缓存继续水合，
+        // 不落 partial；非体积类首次失败先重试一次不删；
+        // 用户数据键永不自愈删键
+        if (!result.ok && entry.key === K_CATEGORY_CACHE && !cancelled) {
+          // 整改 L1：非体积错误重试一次确认，二次失败落
+          // partial 不删键；只有 blob-too-big 删键自愈
+          let retryFailed = isRetry;
+          if (!isRetry && result.error !== "timeout" && !isBlobTooBigError(result.error)) {
+            const second = await readWithTimeout(entry);
+            if (second.ok) result = second;
+            else { result = second; retryFailed = true; }
+          }
+          if (!result.ok && isBlobTooBigError(result.error)) {
+            const removeOk = await removeItem(K_CATEGORY_CACHE);
+            const decision = hydrationSelfHealDecision({
+              key: entry.key, error: result.error, retryFailed, removeOk,
+            });
+            // 水合自愈：删除不可读分类缓存（logLine 含原因原文）
+            logFeedback(`操作 ${decision.logLine} 耗时=${result.ms ?? 0}ms`);
+            if (decision.action === "delete-and-continue" && !decision.countAsFailed) {
+              result = { value: null, ok: true, ms: result.ms };
+            }
+          }
+        }
         if (!cancelled) landEntry(entry, result, loggedThisRound);
         return result;
-      });
+      })();
     };
     hydrationRetryRef.current = () => {
       if (retryBusy || cancelled) return;
@@ -3064,7 +3491,7 @@ function AppContent() {
       setHydrationBusy(true);
       setRetryPendingKeys(failedEntries.map((e) => e.key));
       const loggedThisRound = new Set<string>();
-      void Promise.all(failedEntries.map((e) => trackEntry(e, loggedThisRound))).then(() => {
+      void Promise.all(failedEntries.map((e) => trackEntry(e, loggedThisRound, true))).then(() => {
         retryBusy = false;
         setHydrationBusy(false);
       });
@@ -3294,12 +3721,21 @@ function AppContent() {
   // 分类表持久缓存多源保留（v3）：api -> {classes, savedAt}，合并保留
   // 上限 12 条按 savedAt 淘汰最旧，不再只留当前源一条
   const cmsClassesCacheRef = useRef<Record<string, CmsClassesCacheEntry>>({});
+  // 第六批⑤：可再生缓存写前字节守卫，超限不写并记日志不静默
+  const guardedCacheSafeSet = useCallback((key: string, raw: string) => {
+    const guard = guardCacheWrite(key, raw);
+    if (!guard.ok) {
+      logFeedback(`操作 缓存写入超限跳过: 键=${key} 字节=${guard.bytes} 原因=${guard.reason}`);
+      return;
+    }
+    guardedSafeSet(key, raw);
+  }, [guardedSafeSet]);
   const persistCmsClasses = useCallback((api: string, classes: any[]) => {
     const valid = sanitizeCmsClasses(classes);
     if (!api || valid.length === 0) return;
     cmsClassesCacheRef.current = mergeCmsClassesCache(cmsClassesCacheRef.current, api, valid, Date.now());
-    guardedSafeSet(K_CMS_CLASSES, JSON.stringify(cmsClassesCacheRef.current));
-  }, [guardedSafeSet]);
+    guardedCacheSafeSet(K_CMS_CLASSES, JSON.stringify(cmsClassesCacheRef.current));
+  }, [guardedCacheSafeSet]);
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
@@ -3421,14 +3857,14 @@ function AppContent() {
             setSourceLatest(merged);
             latestCacheRef.current = { items: merged, poolKey };
             if (cacheSettled) {
-              guardedSafeSet(K_LATEST_CACHE, JSON.stringify({ items: r.items, savedAt: Date.now(), poolKey }));
+              guardedCacheSafeSet(K_LATEST_CACHE, JSON.stringify({ items: r.items, savedAt: Date.now(), poolKey }));
             } else {
               // 缓存读超时未落定：回写延后，迟到缓存并入 floor 后
               // 若 floor 更长则落 floor 不降级，否则落终局条目
               deferredCacheWrite = () => {
                 const winner = floorItems.length > r.items.length ? floorItems : r.items;
                 latestCacheRef.current = { items: winner, poolKey };
-                guardedSafeSet(K_LATEST_CACHE, JSON.stringify({ items: winner, savedAt: Date.now(), poolKey }));
+                guardedCacheSafeSet(K_LATEST_CACHE, JSON.stringify({ items: winner, savedAt: Date.now(), poolKey }));
               };
             }
           }
@@ -3457,7 +3893,7 @@ function AppContent() {
     return () => {
       cancelled = true;
     };
-  }, [ready, videoSources, adultFilter, hideAdultSource, showToast, tf, latestRetryNonce, persistCmsClasses, recordHealthOk, guardedSafeSet]);
+  }, [ready, videoSources, adultFilter, hideAdultSource, showToast, tf, latestRetryNonce, persistCmsClasses, recordHealthOk, guardedCacheSafeSet]);
 
   // 相关推荐真相似（第二批）：同题材>同地区>同年份段，同大类只排序；
   // 池=最新+豆瓣+分类+追剧/历史+导入（零新请求，ref 汇集后声明的池）
@@ -3715,7 +4151,22 @@ function AppContent() {
     return categoryCacheMetaOk(entry) && sanitizeCmsList(entry?.list).length > 0
       && Number.isFinite(age) && age >= 0 && age <= 5 * 60 * 1000;
   };
-  // 分类缓存统一写入：40 条上限按 savedAt 淘汰最旧（竞速/全部/兜底共用，防无限增长）
+  const categoryCacheLogBytesRef = useRef(0);
+  // 第六批⑤ 分类缓存统一写入：瘦身（剥 vod_play_url 等大字段
+  // 留 epCount）+40 条上限+512KB 表帽/128KB 单入口帽，内存与
+  // 磁盘同口径；字节日志节流（变化>10% 或淘汰/超限才记）
+  const persistCategoryCache = useCallback(() => {
+    const fitted = fitCategoryCacheTable(slimCategoryCacheTable(categoryCacheRef.current));
+    // 整改 L2：>128KB 入口只不落盘，内存保留本会话先显
+    categoryCacheRef.current = fitted.memoryTable;
+    const lastBytes = categoryCacheLogBytesRef.current;
+    if (fitted.evictedKeys.length > 0 || fitted.droppedOversizeKeys.length > 0
+      || lastBytes === 0 || Math.abs(fitted.bytes - lastBytes) > lastBytes * 0.1) {
+      categoryCacheLogBytesRef.current = fitted.bytes;
+      logFeedback(`操作 分类缓存写入: 字节=${fitted.bytes} 入口=${Object.keys(fitted.table).length} 淘汰=${fitted.evictedKeys.length} 超限入口=${fitted.droppedOversizeKeys.length}`);
+    }
+    guardedCacheSafeSet(K_CATEGORY_CACHE, JSON.stringify(fitted.table));
+  }, [guardedCacheSafeSet]);
   const writeCategoryCache = useCallback((key: string, list: any[], pagecount: number, meta: any) => {
     categoryCacheRef.current[key] = { list, pagecount, savedAt: Date.now(), meta };
     const entries = Object.entries(categoryCacheRef.current);
@@ -3724,14 +4175,14 @@ function AppContent() {
         .slice(0, entries.length - 40)
         .forEach(([k]) => delete categoryCacheRef.current[k]);
     }
-    guardedSafeSet(K_CATEGORY_CACHE, JSON.stringify(categoryCacheRef.current));
-  }, [guardedSafeSet]);
+    persistCategoryCache();
+  }, [persistCategoryCache]);
   // confirmed 空清缓存：旧内容不得在下次进入时冒充现存内容
   const evictCategoryCache = useCallback((key: string) => {
     if (!(key in categoryCacheRef.current)) return;
     delete categoryCacheRef.current[key];
-    guardedSafeSet(K_CATEGORY_CACHE, JSON.stringify(categoryCacheRef.current));
-  }, [guardedSafeSet]);
+    persistCategoryCache();
+  }, [persistCategoryCache]);
   const categoryPagingMoreRef = useRef(false);
 
   const categorySource = useCallback(
@@ -5385,9 +5836,12 @@ function AppContent() {
       // 超时源（含封顶时仍在途的已启动源）降健康序，下一轮排后
       if (roundOk > 0) pendingFails.forEach((api) => recordHealthFail(api));
       if (byDeadline) {
-        // M9 封顶在途源 slow 账记实测已耗时，不记启动预算
+        // 整改 H2：封顶在途未达单源预算不记 streak（刚启动
+        // 的源不是超时源），达预算才记实测耗时
         startedAtByApi.forEach((startedAt, api) => {
-          if (!checkedApis.has(api)) slowRecords.set(api, Math.max(slowRecords.get(api) || 0, Math.max(0, Date.now() - startedAt)));
+          if (checkedApis.has(api)) return;
+          const slowMs = inFlightTimeoutSlowMs(startedAt, Date.now(), SEARCH_PER_SOURCE_MS);
+          if (slowMs > 0) slowRecords.set(api, Math.max(slowRecords.get(api) || 0, slowMs));
         });
       }
       slowRecords.forEach((ms, api) => recordHealthSlow(api, ms));
@@ -5508,7 +5962,8 @@ function AppContent() {
             if (ctrl?.signal.aborted) return;
             const timedOut = e?.__lunaTimeoutMs !== undefined || e?.name === "AbortError";
             if (timedOut) slowRecords.set(src.api, Math.max(slowRecords.get(src.api) || 0, Math.max(0, Date.now() - t0 - queueWaitMs)));
-            if (!isProxyNetworkError(e)) pendingFails.push(src.api);
+            // 第六批②：纯超时只记 slow+streak，不进 pendingFails 熔断账
+            if (!timedOut && !isProxyNetworkError(e)) pendingFails.push(src.api);
             // settled 可重试失败（DNS/超时/503）进续查集，确定性
             // 失败（404/形状）不进；旧 rejected 由 putSettled 替换
             evidenceMap.set(src.api, isRetryableFetchError(e) ? "retryable" : "deterministic");
@@ -6948,6 +7403,8 @@ function AppContent() {
         <PlayerPage
           item={activePlayerItem}
           launchTick={playerLaunchTick}
+          resolveStartedAt={playerResolveMeta?.startedAt}
+          resolveAttemptId={playerResolveMeta?.attemptId}
           selectedEpisode={selectedEpisode}
           setSelectedEpisode={setSelectedEpisode}
           lang={lang}

@@ -212,7 +212,7 @@ describe("换源只转圈、进度进日志（随落定更新）", () => {
     aGate.resolve(res({ list: [] }));
   });
 
-  it("异常：unsupported/circuit 候选不计入 M 且零请求，日志进度按实际池 0/2→1/2", async () => {
+  it("异常：unsupported 硬排除不计入 M，搜索熔断进观察档计入 M，日志进度 0/3→1/3", async () => {
     await seed({
       sources: [src("a", { isDefault: true }), src("b"), src("c"), src("d"), src("e")],
       health: {
@@ -221,10 +221,12 @@ describe("换源只转圈、进度进日志（随落定更新）", () => {
       },
     });
     const aGate = deferred<any>();
+    const cGate = deferred<any>();
     const dGate = deferred<any>();
     const eGate = deferred<any>();
     rule = (u, init) => {
       if (u.includes("cms-a") && u.includes("ids=")) return gated(aGate, init);
+      if (u.includes("wd=") && u.includes("cms-c")) return gated(cGate, init);
       if (u.includes("wd=") && u.includes("cms-d")) return gated(dGate, init);
       if (u.includes("wd=") && u.includes("cms-e")) return gated(eGate, init);
       return undefined;
@@ -232,16 +234,18 @@ describe("换源只转圈、进度进日志（随落定更新）", () => {
     const u = await render(<App />);
     await startAutoSwitch(u);
     expectSpinnerOnly(u);
-    expectLogProgress(0, 2);
+    // 第六批：c 搜索熔断进观察档（主档 d/e<4 补入）计入 M=3；
+    // b 不支持搜索仍硬排除、零请求、不计入
+    expectLogProgress(0, 3);
     expect(wdFrom("b")).toEqual([]);
-    expect(wdFrom("c")).toEqual([]);
     await act(async () => { dGate.resolve(res({ list: [] })); });
     await advance(0);
     expectSpinnerOnly(u);
-    expectLogProgress(1, 2);
+    expectLogProgress(1, 3);
     await act(async () => { fireEvent.press(expectBackEnabled(u)); });
     expect(u.queryByTestId("player-skeleton")).toBeNull();
     aGate.resolve(res({ list: [] }));
+    cGate.resolve(res({ list: [] }));
     eGate.resolve(res({ list: [] }));
   });
 });

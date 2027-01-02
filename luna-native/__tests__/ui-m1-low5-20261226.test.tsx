@@ -582,7 +582,7 @@ describe("L1/L2 App池排序与陈旧hit", () => {
     };
   };
 
-  it("L1a retry池按新鲜streamMs排：流快A先于健康序B", async () => {
+  it("L1a 新鲜证据复用直接开播：无失败页无重试、池零 wd 请求", async () => {
     const ctx = await setupPool();
     ctx.setPhase("pool");
     await actFire(() => fireEvent.press(ctx.u.getByText(/立即播放|播放第1集/)));
@@ -590,18 +590,12 @@ describe("L1/L2 App池排序与陈旧hit", () => {
     await flushMicrotasks();
     await advance(1000);
     await flushMicrotasks();
-    // 当前源详情空 + 池无命中落失败骨架，重试钮在场（前置）
-    const retryBtn = ctx.u.getByLabelText("重试");
-    ctx.poolOrder.length = 0;
-    await actFire(() => fireEvent.press(retryBtn));
-    await act(async () => {});
-    await flushMicrotasks();
-    await advance(100);
-    await flushMicrotasks();
-    const order = [...new Set(ctx.poolOrder)];
-    expect(order.length).toBeGreaterThanOrEqual(2);
-    expect(order[0]).toBe(2); // A streamMs≈0 先行（现行 retry 不排序健康序 B 先，红）
-    expect(order[1]).toBe(3);
+    // 第六批证据复用：A/B 新鲜 playable 证据直接落定开播，
+    // 不落失败页、无重试钮、池零 wd 搜索（旧 retry 排序口径
+    // 被证据复用取代；陈旧不复用由 L2b 覆盖）
+    expect(ctx.u.queryByLabelText("重试")).toBeNull();
+    expect(ctx.u.queryByTestId("player-bottom-bar")).toBeTruthy();
+    expect([...new Set(ctx.poolOrder)]).toEqual([]);
   });
 
   it("L1b switch-fastest池排序门控含该mode或无条件排序（静态守卫）", () => {

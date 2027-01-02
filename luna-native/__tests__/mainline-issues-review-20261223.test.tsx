@@ -176,19 +176,20 @@ const playedUri = (): string[] =>
   mockPlayer.replace.mock.calls.map((c: any[]) => String(c[0]?.uri || c[0] || ""));
 
 describe("H1 换源池下一波启动 / 搜索段不饿死详情", () => {
-  it("首波 8 候选搜索挂死：第 9-16 候选在池启动后 3s 内发出请求并胜出", async () => {
+  it("首波 worker4 候选搜索挂死：下一波候选在池启动后 3s 内发出请求并胜出", async () => {
     const sources = [src("A", "cms-a.example.com", { isDefault: true }),
       ...Array.from({ length: 16 }, (_, i) => src(`P${i}`, `cms-p${i}.example.com`))];
     await seed({ sources });
-    // 按实际请求顺序判定首波：前 8 个不同池源搜索挂死，其后候选
-    // 一旦真正发出请求即命中 m3u8（健康序变化不影响判定）
+    // 按实际请求顺序判定首波：第六批 worker=4，前 4 个不同池源
+    // 搜索挂死，下一波候选一旦真正发出请求即命中 m3u8（健康序
+    // 变化不影响判定）
     const poolHosts: string[] = [];
     rule = (u, init) => {
       if (u.includes("cms-a") && u.includes("ids=")) return hangUntilAbort(init);
       if (u.includes("wd=")) {
         const h = hostOf(u);
         if (!poolHosts.includes(h)) poolHosts.push(h);
-        return poolHosts.indexOf(h) < 8
+        return poolHosts.indexOf(h) < 4
           ? hangUntilAbort(init)
           : jsonRes({ list: [vod(801, { vod_play_url: m3u8Eps("win.example.com") })] });
       }
@@ -207,9 +208,10 @@ describe("H1 换源池下一波启动 / 搜索段不饿死详情", () => {
     expect(firstWave.filter((e) => e.aborted)).toEqual([]);
     // 池启动后 3s 内下一波必须已发出请求并胜出：hedge（600-1000ms）
     // 是下一波启动节拍，不得等首波搜索段超时（list 腿 4.8s/整段 8s）
-    // 才轮到第 9-16 候选（审查 H1：hedge 未启动下一波、零请求）
+    // 才轮到下一波候选（审查 H1：hedge 未启动下一波、零请求；
+    // 第六批下一波节拍 1.5 秒，此窗内必已发出）
     await advance(1900);
-    expect(poolHosts.length).toBeGreaterThanOrEqual(9);
+    expect(poolHosts.length).toBeGreaterThanOrEqual(5);
     expect(u.queryByTestId("player-video-view")).toBeTruthy();
     expect(playedUri().some((x) => x.includes("win.example.com/2/index.m3u8"))).toBe(true);
   });

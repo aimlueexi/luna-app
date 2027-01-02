@@ -95,6 +95,11 @@ export function yearCompatible(itemYear: any, vodYear: any): boolean {
 // 退避上限 30 分钟（Lu 拍板），到期半开、播放/验可播成功清账。
 export type HealthEntry = {
   fails: number;
+  // 第六批②：纯超时连击（慢不是死，不触发熔断；>=3 进观察档）
+  timeoutStreak?: number;
+  // 整改 H2：超时活动时刻锚（衰减/合并/准入以此判新鲜，
+  // 无锚旧账 streak 不得永不衰减也不得被旧存档吞）
+  lastTimeoutAt?: number;
   lastMs?: number;
   lastFailAt?: number;
   lastOkAt?: number;
@@ -154,6 +159,7 @@ export function recordSearchOkHealth(ledger: HealthLedger, api: string, ms: numb
     [api]: {
       ...prev,
       fails: 0,
+      timeoutStreak: 0,
       lastMs: finiteNonNeg(ms) > 0 ? ms : prev?.lastMs,
       lastOkAt: now,
       unsupportedSearch: false,
@@ -213,6 +219,8 @@ export function recordPlayOkHealth(
     // M2：成功实证同样学习 api->host 映射并随账持久化
     next[key] = {
       ...prev, fails: finiteNonNeg(prev?.fails), playFails: 0, playOkAt: opts.now,
+      // 整改 L5：赢家实证清 timeoutStreak 回主档（host 账无 streak 不动）
+      ...(key === opts.api ? { timeoutStreak: 0 } : {}),
       ...(key === opts.api && host ? { playHost: host } : {}),
     };
   }
@@ -460,8 +468,17 @@ export function playbackPhase(opts: {
 }
 
 // ---- 第三批 B3-08 源名转圈只绑切换状态，纯缓冲不转
-export function sourceSpinnerVisible(opts: { switching: boolean; buffering: boolean }): boolean {
+export function sourceSpinnerVisible(opts: {
+  switching: boolean; buffering: boolean;
+  // 第六批④：phase 单一事实源——fetch（初始取址）不转、switch
+  // 转（超 8 秒仍转，无定时器假停）、idle 不转；缓冲永不驱动。
+  // 未传 phase 维持旧口径 switching 判定。
+  phase?: "fetch" | "switch" | "idle";
+  elapsedMs?: number;
+}): boolean {
   void opts.buffering;
+  void opts.elapsedMs;
+  if (opts.phase !== undefined) return opts.phase === "switch" && !!opts.switching;
   return !!opts.switching;
 }
 
@@ -583,7 +600,14 @@ export function fallbackSettleDecision(opts: {
   fallbackAt: number;
   now: number;
   pendingCount: number;
+  // 第六批①C 自适应宽限：viablePendingCount=0 立即落定不等
+  // 宽限（哪怕 pendingCount>0）；>0 等宽限封顶 1500；未传
+  // 维持旧口径（pendingCount 判定）
+  viablePendingCount?: number;
 }): { action: "settle" | "wait"; waitMs: number } {
+  if (opts.viablePendingCount !== undefined && !(opts.viablePendingCount > 0)) {
+    return { action: "settle", waitMs: 0 };
+  }
   if (!(opts.pendingCount > 0)) return { action: "settle", waitMs: 0 };
   const elapsed = opts.now - opts.fallbackAt;
   if (elapsed >= FALLBACK_UNKNOWN_GRACE_MS) return { action: "settle", waitMs: 0 };
@@ -659,6 +683,7 @@ const entryActivityAt = (e: HealthEntry | undefined): number => {
   return Math.max(
     finiteNonNeg(e.lastFailAt), finiteNonNeg(e.lastOkAt),
     finiteNonNeg(e.playFailAt), finiteNonNeg(e.playOkAt),
+    finiteNonNeg(e.lastTimeoutAt),
   );
 };
 // M3 健康账衰减/有界：24h 前搜索/播放旧账清零、空账条目删除、
@@ -672,6 +697,13 @@ export function pruneHealthLedger(ledger: HealthLedger, now: number): HealthLedg
       next.fails = 0;
       next.unsupportedSearch = false;
     }
+    // 整改 H2：timeoutStreak 以 lastTimeoutAt 为锚衰减——锚
+    // 24h 内保留（旧 lastOkAt 不误清致永不累积），锚过期或
+    // 无锚旧账清 streak（不永不衰减占观察档）
+    if (finiteNonNeg(next.timeoutStreak) > 0) {
+      const anchor = finiteNonNeg(next.lastTimeoutAt);
+      if (!anchor || now - anchor > HEALTH_DECAY_MS) next.timeoutStreak = 0;
+    }
     if (next.playFailAt && now - next.playFailAt > HEALTH_DECAY_MS) {
       next.playFails = 0;
     }
@@ -679,6 +711,7 @@ export function pruneHealthLedger(ledger: HealthLedger, now: number): HealthLedg
       (t) => typeof t === "number" && Number.isFinite(t) && t > 0 && now - t <= HEALTH_DECAY_MS,
     );
     const empty = finiteNonNeg(next.fails) === 0
+      && finiteNonNeg(next.timeoutStreak) === 0
       && finiteNonNeg(next.playFails) === 0
       && !next.playHost
       && !next.unsupportedSearch
@@ -703,7 +736,7 @@ export function pruneHealthLedger(ledger: HealthLedger, now: number): HealthLedg
 // 活动时刻（水合前新账只有另一组）不得覆盖另一侧该组。存档
 // playFails=2 熔断 + 水合前搜索成功新账 => 熔断保留、搜索取新；
 // 反向同理。异键并集不丢。
-const SEARCH_HEALTH_FIELDS = ["fails", "lastMs", "lastFailAt", "lastOkAt", "unsupportedSearch"] as const;
+const SEARCH_HEALTH_FIELDS = ["fails", "timeoutStreak", "lastTimeoutAt", "lastMs", "lastFailAt", "lastOkAt", "unsupportedSearch"] as const;
 const PLAY_HEALTH_FIELDS = ["playFails", "playFailAt", "playOkAt", "lastPlayAttemptId", "playHost"] as const;
 type HealthField = (typeof SEARCH_HEALTH_FIELDS)[number] | (typeof PLAY_HEALTH_FIELDS)[number];
 
@@ -712,7 +745,9 @@ function mergeHealthEntry(stored: HealthEntry, inMemory: HealthEntry): HealthEnt
   const groups: Array<{ fields: readonly HealthField[]; activity: (e: HealthEntry) => number }> = [
     {
       fields: SEARCH_HEALTH_FIELDS,
-      activity: (e) => Math.max(finiteNonNeg(e.lastFailAt), finiteNonNeg(e.lastOkAt)),
+      activity: (e) => Math.max(
+        finiteNonNeg(e.lastFailAt), finiteNonNeg(e.lastOkAt), finiteNonNeg(e.lastTimeoutAt),
+      ),
     },
     {
       fields: PLAY_HEALTH_FIELDS,
@@ -771,4 +806,383 @@ export function registerForegroundStateHandler(handler: ForegroundStateHandler):
 }
 export function dispatchForegroundState(state: string): void {
   try { foregroundStateHandler?.(state); } catch { /* 忽略 */ }
+}
+
+// ---- 第六批播放链路（2027-01-02，Lu 参数不动）----
+// worker 8→4/下一波 1500/池代理对冲 2000/观察腿帽 2500/
+// timeoutStreak>=3 观察档。switchPool.ts 不在允许清单，新常量
+// 落此处，App 改从此处取。
+export const POOL_WORKERS = 4;
+export const POOL_NEXT_WAVE_MS = 1500;
+export const POOL_PROXY_HEDGE_MS = 2000;
+export const OBSERVE_LIST_CAP_MS = 2500;
+export const TIMEOUT_STREAK_OBSERVE = 3;
+
+// ①B 当前源腿并行化：有集表地址验可播与详情刷新并行，
+// playable 先落定不等详情；无集表串行不回归。
+export function planCurrentLeg(opts: { hasEpisodeUrl: boolean }): {
+  mode: "parallel" | "serial"; verifyNow: boolean; waitDetail: boolean;
+} {
+  return opts.hasEpisodeUrl
+    ? { mode: "parallel", verifyNow: true, waitDetail: false }
+    : { mode: "serial", verifyNow: false, waitDetail: true };
+}
+export function parallelVerifyDecision(opts: {
+  verdict: "playable" | "unknown" | "unplayable";
+  addressChanged: boolean; generation: number; currentGeneration: number;
+}): { action: "settle" | "discard-stale" | "fallback" | "wait-detail" } {
+  if (opts.generation !== opts.currentGeneration || opts.addressChanged) {
+    return { action: "discard-stale" };
+  }
+  if (opts.verdict === "playable") return { action: "settle" };
+  if (opts.verdict === "unplayable") return { action: "fallback" };
+  return { action: "wait-detail" };
+}
+
+// ①C viable 在途：lastOkAt 30 分钟内且非搜索/播放熔断、
+// 非不支持搜索。恰 30 分钟算 viable。
+export function hasViablePending(
+  ledger: HealthLedger, apis: string[], now: number,
+  opts?: { evidenceSettleApis?: string[] },
+): boolean {
+  // 整改 M3：探活证据赢家在途即 viable（落定不重验），
+  // lastOkAt 陈旧也不得让 fallback 抢跑落定
+  const evidenceApis = new Set(opts?.evidenceSettleApis || []);
+  return (apis || []).some((api) => {
+    if (evidenceApis.has(api)) return true;
+    const e = ledger?.[api];
+    if (!e || typeof e.lastOkAt !== "number" || !Number.isFinite(e.lastOkAt)) return false;
+    if (now - e.lastOkAt < 0 || now - e.lastOkAt > 30 * 60 * 1000) return false;
+    if (isSearchCircuitOpen(ledger, api, now)) return false;
+    if (isUnsupportedSearch(ledger, api, now)) return false;
+    if (entryCircuitOpen(e, now)) return false;
+    return true;
+  });
+}
+
+// ①D 池 list 超时回落 videolist：仅健康序前 4 名（0 基
+// rank<4）、list 超时、池剩余>=2500；预算=max(1000,剩余-1500)
+export function poolVideolistFallbackDecision(opts: {
+  rank: number; poolRemainMs: number; listOutcome: string;
+}): { fallback: boolean; budgetMs: number; reason: string } {
+  if (opts.listOutcome !== "timeout") return { fallback: false, budgetMs: 0, reason: "not-timeout" };
+  if (!(opts.rank >= 0 && opts.rank < 4)) return { fallback: false, budgetMs: 0, reason: "rank" };
+  if (!(opts.poolRemainMs >= 2500)) return { fallback: false, budgetMs: 0, reason: "pool-remain" };
+  return { fallback: true, budgetMs: Math.max(1000, opts.poolRemainMs - 1500), reason: "list-timeout" };
+}
+
+// ② 超时账：纯超时只记 slow（lastMs 抬至预算）+timeoutStreak+1，
+// fails/lastFailAt 不动、不触发熔断、不清不支持标定。
+export function recordSearchTimeoutHealth(
+  ledger: HealthLedger, api: string, ms: number, now: number,
+): HealthLedger {
+  if (!api) return ledger;
+  const prev = ledger[api];
+  const sample = finiteNonNeg(ms);
+  // 整改 H2：写活动时刻锚；旧 streak 锚已过期（>24h）不跨
+  // 衰减期累积，从 1 重新计
+  const prevAnchor = finiteNonNeg(prev?.lastTimeoutAt);
+  const prevStreak = prevAnchor && now - prevAnchor <= HEALTH_DECAY_MS
+    ? finiteNonNeg(prev?.timeoutStreak) : 0;
+  return {
+    ...ledger,
+    [api]: {
+      ...prev,
+      fails: finiteNonNeg(prev?.fails),
+      timeoutStreak: prevStreak + 1,
+      lastTimeoutAt: now,
+      lastMs: sample > 0 ? Math.max(finiteNonNeg(prev?.lastMs), sample) : prev?.lastMs,
+    },
+  };
+}
+// 整改 H2：在途源未达自身预算不算超时（搜索/豆瓣封顶时刚
+// 启动的源不得记 streak），达预算才记实测耗时
+export function inFlightTimeoutSlowMs(startedAt: number, now: number, budgetMs: number): number {
+  const elapsed = now - startedAt;
+  if (!(elapsed >= budgetMs) || !(budgetMs > 0)) return 0;
+  return elapsed;
+}
+// 整改 M1：有主档时首波只跑主档（观察档补满首波会挤占
+// 连接陪跑，改下一波节拍启动）；无主档首波照常 POOL_WORKERS。
+// 本函数只算首波 worker 数，候选边界见 poolFirstWaveIndexLimit
+// （整改轮2 Medium-1：两数同用致主档>4 后排主档闲等下一波）
+export function poolFirstWaveCount(opts: { mainCount: number; candidateCount: number }): number {
+  const total = Math.max(0, Math.floor(opts.candidateCount) || 0);
+  if (total === 0) return 0;
+  const main = Math.max(0, Math.floor(opts.mainCount) || 0);
+  if (main > 0) return Math.min(POOL_WORKERS, main, total);
+  return Math.min(POOL_WORKERS, total);
+}
+// 整改轮2 Medium-1：首波 worker 的候选 indexLimit 与 worker
+// 数分离——有主档时边界=主档末（worker 空闲立即补位后排
+// 主档，观察档仍在边界外等下一波）；无主档边界=首波 worker
+// 数（观察档后排仍下一波）。mainCount 超截断/脏值同口径钳制
+export function poolFirstWaveIndexLimit(opts: { mainCount: number; candidateCount: number }): number {
+  const total = Math.max(0, Math.floor(opts.candidateCount) || 0);
+  if (total === 0) return 0;
+  const main = Math.max(0, Math.floor(opts.mainCount) || 0);
+  if (main > 0) return Math.min(main, total);
+  return Math.min(POOL_WORKERS, total);
+}
+// 硬失败（HTTP 4xx/5xx 非代理、非 JSON、连接拒绝）fails+1
+// 熔断口径不变；unsupported 标定同旧口径。
+export function recordSearchHardFailHealth(
+  ledger: HealthLedger, api: string, opts: { now: number; unsupported?: boolean },
+): HealthLedger {
+  if (!api) return ledger;
+  const prev = ledger[api];
+  return {
+    ...ledger,
+    [api]: {
+      ...prev,
+      fails: finiteNonNeg(prev?.fails) + 1,
+      lastFailAt: opts.now,
+      ...(opts.unsupported ? { unsupportedSearch: true } : {}),
+    },
+  };
+}
+
+// ② 准入分级：主档=非熔断/非不支持/非成人/streak<3；观察档=
+// streak>=3 或搜索熔断中，只在主档<4 时补入 observe，主档>=4
+// 进 deferred（reason=observe-tier）；播放熔断 api/host、
+// 不支持、成人硬排除不被观察档绕过；全观察且全搜索熔断半开
+// 恰 1；全排除半开恰 1 只放熔断类。reasons 覆盖
+// excluded+deferred 全量带源名（不带 api）。
+export type PoolAdmissionReason =
+  | "search-circuit" | "unsupported-search" | "play-circuit-api"
+  | "play-circuit-host" | "adult" | "observe-tier";
+export function partitionPoolAdmission<T extends PlayCandidateSource & { name?: string }>(
+  sources: T[],
+  ledger: HealthLedger,
+  opts: {
+    now: number; excludeAdult?: boolean;
+    knownPlayHosts?: Record<string, string>; manual?: boolean;
+  },
+): {
+  main: T[]; observe: T[]; deferred: T[]; excluded: T[];
+  halfOpen: T | null;
+  reasons: Array<{ id: string; name: string; reason: PoolAdmissionReason }>;
+} {
+  const list = Array.isArray(sources) ? sources : [];
+  if (opts.manual) {
+    return { main: [...list], observe: [], deferred: [], excluded: [], halfOpen: null, reasons: [] };
+  }
+  const knownHosts = { ...knownPlayHostsFromLedger(ledger), ...(opts.knownPlayHosts || {}) };
+  const hardReason = (src: T): PoolAdmissionReason | null => {
+    if (opts.excludeAdult !== false && src.isAdult) return "adult";
+    if (isUnsupportedSearch(ledger, src.api, opts.now)) return "unsupported-search";
+    if (entryCircuitOpen(ledger[src.api], opts.now)) return "play-circuit-api";
+    const host = String(knownHosts[src.api] || "").toLowerCase();
+    if (host && entryCircuitOpen(ledger[hostLedgerKey(host)], opts.now)) return "play-circuit-host";
+    return null;
+  };
+  // 观察档：streak>=3（锚新鲜）或搜索熔断冷却内——探活式
+  // 准入 list 腿帽 2500，成功清账回主档；不硬排除保池深。
+  // 整改 M1：冷却过期即回主档半开实证，不再 30 分钟观察
+  // 致全池塌到半开 1；整改 H2：streak 锚过期/无锚不占观察
+  const searchFailObserve = (src: T): boolean =>
+    isSearchCircuitOpen(ledger, src.api, opts.now);
+  const streakObserve = (src: T): boolean => {
+    const e = ledger[src.api];
+    if (finiteNonNeg(e?.timeoutStreak) < TIMEOUT_STREAK_OBSERVE) return false;
+    const anchor = finiteNonNeg(e?.lastTimeoutAt);
+    return anchor > 0 && opts.now - anchor <= HEALTH_DECAY_MS;
+  };
+  const isObserveTier = (src: T): boolean =>
+    streakObserve(src) || searchFailObserve(src);
+  const main: T[] = [];
+  const observeCandidates: T[] = [];
+  const excluded: T[] = [];
+  const reasons: Array<{ id: string; name: string; reason: PoolAdmissionReason }> = [];
+  const nameOf = (src: T) => String(src.name || src.id || "");
+  for (const src of list) {
+    const hard = hardReason(src);
+    if (hard) {
+      excluded.push(src);
+      reasons.push({ id: src.id, name: nameOf(src), reason: hard });
+    } else if (isObserveTier(src)) {
+      observeCandidates.push(src);
+    } else {
+      main.push(src);
+    }
+  }
+  let observe: T[] = [];
+  let deferred: T[] = [];
+  let halfOpen: T | null = null;
+  if (main.length > 0) {
+    if (main.length < POOL_WORKERS) {
+      observe = observeCandidates;
+    } else {
+      deferred = observeCandidates;
+      deferred.forEach((src) => reasons.push({ id: src.id, name: nameOf(src), reason: "observe-tier" }));
+    }
+  } else if (observeCandidates.length > 0) {
+    // 全观察档：全为搜索熔断时半开恰 1（不全量放行陪跑）；
+    // 含 streak 观察（非熔断）时补入观察档保纵深
+    const allSearchCircuit = observeCandidates.every((src) => searchFailObserve(src));
+    if (allSearchCircuit) {
+      const failAt = (src: T) => finiteNonNeg(ledger[src.api]?.lastFailAt);
+      halfOpen = [...observeCandidates].sort((a, b) => failAt(a) - failAt(b))[0];
+      deferred = observeCandidates.filter((src) => src !== halfOpen);
+      deferred.forEach((src) => reasons.push({ id: src.id, name: nameOf(src), reason: "search-circuit" }));
+    } else {
+      observe = observeCandidates;
+    }
+  } else if (excluded.length > 0) {
+    // 全排除半开恰 1 只放熔断类（播放/搜索），不支持/成人永不
+    const eligible = excluded.filter((src) => {
+      const r = hardReason(src);
+      return r === "play-circuit-api" || r === "play-circuit-host";
+    });
+    if (eligible.length > 0) {
+      const failAt = (src: T) => {
+        const host = String(knownHosts[src.api] || "").toLowerCase();
+        const ats = [
+          ledger[src.api]?.playFailAt, ledger[src.api]?.lastFailAt,
+          host ? ledger[hostLedgerKey(host)]?.playFailAt : undefined,
+        ].filter((at): at is number => typeof at === "number" && Number.isFinite(at) && at > 0);
+        return ats.length ? Math.min(...ats) : 0;
+      };
+      halfOpen = [...eligible].sort((a, b) => failAt(a) - failAt(b))[0];
+      const idx = excluded.indexOf(halfOpen);
+      if (idx >= 0) excluded.splice(idx, 1);
+      const rIdx = reasons.findIndex((r) => r.id === (halfOpen as T).id);
+      if (rIdx >= 0) reasons.splice(rIdx, 1);
+    }
+  }
+  return { main, observe, deferred, excluded, halfOpen, reasons };
+}
+export function formatPoolExclusionLog(
+  reasons: Array<{ id: string; name: string; reason: string }>,
+): string {
+  return (reasons || []).map((r) => `${r.name || r.id}:${r.reason}`).join(",");
+}
+
+// ③ 缓冲日志状态机（Player 单一落点）：边沿成对、闪断
+// <1000ms 合并（不重记开始、结束标注闪断=k次、时长含间隔）、
+// 单 attempt 上限 20 行超限一条汇总；readyToPlay/playing
+// 结束先挂起闪断窗，flushBufferLog 满 1000ms 落结束行；
+// error/换源/seek/暂停立即落行。旧 attempt 迟到/无开始结束不记。
+export type BufferLogState = {
+  attemptId: string;
+  open: { startedAt: number; stage: string; title: string; episode: number; flaps: number } | null;
+  pendingEnd: { endedAt: number; recovery: string } | null;
+  linesEmitted: number;
+  summaryEmitted: boolean;
+  suppressed: number;
+};
+export type BufferLogEvent = {
+  type: "start" | "end"; attemptId: string; at: number;
+  stage?: "first-frame" | "mid" | "live";
+  positionSec?: number; bufferedSec?: number;
+  recovery?: "readyToPlay" | "playing" | "error" | "switch" | "seek" | "pause";
+  title: string; episode: number;
+};
+const BUFFER_LOG_MAX_LINES = 20;
+const BUFFER_FLAP_MS = 1000;
+export function createBufferLogState(attemptId: string): BufferLogState {
+  return { attemptId, open: null, pendingEnd: null, linesEmitted: 0, summaryEmitted: false, suppressed: 0 };
+}
+function bufferStageLabel(stage?: string): string {
+  return stage === "first-frame" ? "首帧前" : stage === "live" ? "直播" : "中途";
+}
+function bufferRecoveryLabel(recovery?: string): string {
+  return recovery === "switch" ? "换源" : recovery === "pause" ? "暂停" : String(recovery || "");
+}
+function emitBufferLines(state: BufferLogState, raw: string[]): string[] {
+  const out: string[] = [];
+  for (const line of raw) {
+    if (state.linesEmitted < BUFFER_LOG_MAX_LINES) {
+      state.linesEmitted += 1;
+      out.push(line);
+    } else {
+      state.suppressed += 1;
+      if (!state.summaryEmitted) {
+        state.summaryEmitted = true;
+        out.push(`操作 播放器 缓冲日志汇总: 超上限${BUFFER_LOG_MAX_LINES}条 后续合并 attempt=${state.attemptId}`);
+      }
+    }
+  }
+  return out;
+}
+function closeBufferLine(state: BufferLogState, endedAt: number, recovery: string): string[] {
+  if (!state.open) return [];
+  const open = state.open;
+  state.open = null;
+  state.pendingEnd = null;
+  const duration = Math.max(0, endedAt - open.startedAt);
+  const flap = open.flaps > 0 ? ` 闪断=${open.flaps}次` : "";
+  return emitBufferLines(state, [
+    `操作 播放器 缓冲结束: ${open.title} 第${open.episode}集 时长=${duration}ms 恢复=${bufferRecoveryLabel(recovery)}${flap} attempt=${state.attemptId}`,
+  ]);
+}
+export function flushBufferLog(
+  state: BufferLogState, now: number,
+): { state: BufferLogState; lines: string[] } {
+  const next: BufferLogState = {
+    ...state,
+    open: state.open ? { ...state.open } : null,
+    pendingEnd: state.pendingEnd ? { ...state.pendingEnd } : null,
+  };
+  if (next.open && next.pendingEnd && now - next.pendingEnd.endedAt >= BUFFER_FLAP_MS) {
+    const lines = closeBufferLine(next, next.pendingEnd.endedAt, next.pendingEnd.recovery);
+    return { state: next, lines };
+  }
+  return { state: next, lines: [] };
+}
+export function bufferLogTransition(
+  state: BufferLogState, event: BufferLogEvent,
+): { state: BufferLogState; lines: string[] } {
+  const next: BufferLogState = {
+    ...state,
+    open: state.open ? { ...state.open } : null,
+    pendingEnd: state.pendingEnd ? { ...state.pendingEnd } : null,
+  };
+  if (!event || event.attemptId !== next.attemptId) return { state: next, lines: [] };
+  if (event.type === "start") {
+    if (next.open && next.pendingEnd) {
+      // 闪断窗内再缓冲：合并同一次，不重记开始
+      if (event.at - next.pendingEnd.endedAt < BUFFER_FLAP_MS) {
+        next.open.flaps += 1;
+        next.pendingEnd = null;
+        return { state: next, lines: [] };
+      }
+      // 恢复已满 1 秒：先落旧结束行，再记新开始
+      const lines = closeBufferLine(next, next.pendingEnd.endedAt, next.pendingEnd.recovery);
+      next.open = {
+        startedAt: event.at, stage: bufferStageLabel(event.stage),
+        title: event.title, episode: event.episode, flaps: 0,
+      };
+      lines.push(...emitBufferLines(next, [
+        `操作 播放器 缓冲开始: ${event.title} 第${event.episode}集 阶段=${bufferStageLabel(event.stage)} 位置=${Math.round(event.positionSec || 0)}s 已缓冲=${Math.round(event.bufferedSec || 0)}s attempt=${next.attemptId}`,
+      ]));
+      return { state: next, lines };
+    }
+    if (next.open) return { state: next, lines: [] };
+    next.open = {
+      startedAt: event.at, stage: bufferStageLabel(event.stage),
+      title: event.title, episode: event.episode, flaps: 0,
+    };
+    const lines = emitBufferLines(next, [
+      `操作 播放器 缓冲开始: ${event.title} 第${event.episode}集 阶段=${bufferStageLabel(event.stage)} 位置=${Math.round(event.positionSec || 0)}s 已缓冲=${Math.round(event.bufferedSec || 0)}s attempt=${next.attemptId}`,
+    ]);
+    return { state: next, lines };
+  }
+  // end
+  if (!next.open) return { state: next, lines: [] };
+  const recovery = event.recovery || "readyToPlay";
+  if (next.pendingEnd) {
+    // 整改 L4：闪断窗挂起后 error/换源/seek/暂停结束归因
+    // 不被 readyToPlay 吞——时长认挂起结束时刻、恢复认新归因；
+    // 重复 readyToPlay/playing 结束仍合并挂起不重记
+    if (recovery === "readyToPlay" || recovery === "playing") {
+      return { state: next, lines: [] };
+    }
+    return { state: next, lines: closeBufferLine(next, next.pendingEnd.endedAt, recovery) };
+  }
+  if (recovery === "readyToPlay" || recovery === "playing") {
+    next.pendingEnd = { endedAt: event.at, recovery };
+    return { state: next, lines: [] };
+  }
+  return { state: next, lines: closeBufferLine(next, event.at, recovery) };
 }

@@ -93,13 +93,13 @@ describe("storage 异常分支", () => {
     await expect(getItem("luna-missing-key")).resolves.toBeNull();
   });
 
-  it("getItem/removeItem 底层失败：分别回 null / 静默 resolve", async () => {
+  it("getItem/removeItem 底层失败：分别回 null / 返回 false（第六批自愈判定）", async () => {
     jest.spyOn(AsyncStorage, "getItem").mockRejectedValueOnce(new Error("io"));
     await expect(getItem("any")).resolves.toBeNull();
     jest.spyOn(AsyncStorage, "removeItem").mockRejectedValueOnce(new Error("io"));
-    await expect(removeItem("any")).resolves.toBeUndefined();
+    await expect(removeItem("any")).resolves.toBe(false);
     await AsyncStorage.setItem("gone", "1");
-    await removeItem("gone");
+    await expect(removeItem("gone")).resolves.toBe(true);
     await expect(AsyncStorage.getItem("gone")).resolves.toBeNull();
   });
 

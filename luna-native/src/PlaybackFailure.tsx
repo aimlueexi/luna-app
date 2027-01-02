@@ -24,6 +24,7 @@ import { lightTokens, useThemeTokens, type ThemeTokens } from "./theme";
 import { bottomBarMetrics } from "./landscapeLayout";
 import { buildPlayerMeta } from "./playerMeta";
 import { logFeedback } from "./feedbackLog";
+import { sourceSpinnerVisible } from "./playbackResolve";
 export { buildPlayerMeta };
 
 // 与 Player.tsx 共用的几何常量（防骨架/播放器布局漂移）
@@ -145,7 +146,7 @@ export function PlayerSkeletonView({
   item,
   ep,
   status,
-  phase: _phase,
+  phase,
   startedAt: _startedAt,
   switchDisabled,
   busyAction = null,
@@ -417,7 +418,14 @@ export function PlayerSkeletonView({
               </Text>
               {!isLive && !failed && sourceName ? (
                 <View style={styles.topSourceWrap}>
-                  {status === "loading" ? <ActivityIndicator testID="source-switch-spinner" size="small" color={C.textOnMedia} /> : null}
+                  {/* 第六批④：源名转圈只绑 switch phase，fetch
+                      初始取址不转；占位等宽不塌陷（隐藏时留
+                      20 宽空位，源名不跳位） */}
+                  <View style={styles.sourceSpinnerSlot}>
+                    {sourceSpinnerVisible({ switching: status === "loading", buffering: false, phase }) ? (
+                      <ActivityIndicator testID="source-switch-spinner" size="small" color={C.textOnMedia} />
+                    ) : null}
+                  </View>
                   <Text style={styles.topSource} numberOfLines={1}>{sourceName}</Text>
                 </View>
               ) : null}
@@ -649,6 +657,7 @@ const makeStyles = (C: ThemeTokens) =>
     switchBtnText: { color: C.textOnMedia, fontSize: 15, lineHeight: 18, fontWeight: "600" },
     failedSub: { color: C.textOnMedia2, fontSize: 13, lineHeight: 18, textAlign: "center" },
     topSourceWrap: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "38%" },
+    sourceSpinnerSlot: { width: 20, height: 20, alignItems: "center", justifyContent: "center" },
   topSource: { color: C.textOnMedia2, fontSize: 13, flexShrink: 1 },
     btnDisabled: { opacity: 0.45 },
     btnPressed: { opacity: 0.72 },

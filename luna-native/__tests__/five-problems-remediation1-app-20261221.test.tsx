@@ -222,7 +222,7 @@ describe("M1 自动切源走换源池", () => {
 });
 
 describe("M2 健康账口径统一", () => {
-  it("详情/搜索接口成功但无目标集/无命中：记 ok 清 fails，不记源失败", async () => {
+  it("搜索接口成功无命中记 ok 清 fails；详情空回不记 Ok（整改 M4）", async () => {
     const now = Date.now();
     const stale = { fails: 1, lastMs: 100, lastFailAt: now, lastOkAt: 1 };
     await seed({
@@ -246,8 +246,10 @@ describe("M2 健康账口径统一", () => {
     u.getByLabelText("重试"); // 全池无可播落失败三按钮
     await advance(1000); // 健康账落盘防抖
     const health = JSON.parse((await AsyncStorage.getItem("luna-source-health")) || "{}");
+    // 整改 M4：当前源详情空回不记接口成功清 fails（lastOkAt
+    // 可由首页竞速更新，只认 fails 未被详情空回清零）
+    expect(health["https://cms-a.example.com/api"]?.fails).toBe(1);
     for (const api of [
-      "https://cms-a.example.com/api",
       "https://cms-b.example.com/api",
       "https://cms-c.example.com/api",
     ]) {

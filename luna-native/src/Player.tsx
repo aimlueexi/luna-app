@@ -46,7 +46,7 @@ import { SourcesSheetBody } from "./SourcesSheet";
 import { PlaybackFailureActions, belowSectionsForPhase, failedContentHeight, failureLayout, playerLayout, type PlaybackBusyAction } from "./PlaybackFailure";
 import { useThemeTokens, type ThemeTokens } from "./theme";
 import { bottomBarMetrics, landscapeVideoGeometry, playerGeometry } from "./landscapeLayout";
-import { autoSwitchDecision, classifyPlayErrorKind, foregroundResumeDecision, freezePositionIntent, isSearchCircuitOpen, isUnsupportedSearch, playHealthTierForSource, registerForegroundStateHandler, gateDecision, playbackPhase, positionToApply, seekDecision, sourceSpinnerVisible, type HealthLedger } from "./playbackResolve";
+import { autoSwitchDecision, bufferLogTransition, classifyPlayErrorKind, createBufferLogState, flushBufferLog, foregroundResumeDecision, freezePositionIntent, isSearchCircuitOpen, isUnsupportedSearch, playHealthTierForSource, registerForegroundStateHandler, gateDecision, playbackPhase, positionToApply, seekDecision, sourceSpinnerVisible, type BufferLogState, type HealthLedger } from "./playbackResolve";
 import { buildPlayerMeta } from "./playerMeta";
 
 
@@ -100,6 +100,8 @@ export type PlayerPrefs = {
 export function PlayerPage({
   item,
   launchTick,
+  resolveStartedAt,
+  resolveAttemptId,
   selectedEpisode,
   setSelectedEpisode,
   lang,
@@ -140,6 +142,10 @@ export function PlayerPage({
   item: VideoItem;
   // App 每次 launch 递增：同源同地址重试也强制 replace+清错误态
   launchTick?: number;
+  // 第六批①E：取址开始时刻/attempt（resolver 落定传入），首帧行
+  // 带 attempt 与取址到首帧总耗时，点卡到首帧可直接从日志算
+  resolveStartedAt?: number;
+  resolveAttemptId?: number;
   selectedEpisode: number;
   setSelectedEpisode: (n: number) => void;
   lang: LangCode;
@@ -292,6 +298,9 @@ export function PlayerPage({
     attemptSeqRef.current = { base: attemptBaseKey, seq: attemptSeqRef.current.seq + 1 };
   }
   const attemptKey = `${attemptBaseKey}|${attemptSeqRef.current.seq}`;
+  // 整改 H1：日志 attempt 脱敏——resolveAttemptId+attempt 序号，
+  // 禁 attemptKey/playIdentity（含完整 streamUrl+api）进反馈日志
+  const bufferAttemptId = `${resolveAttemptId ?? 0}-${attemptSeqRef.current.seq}`;
   // 首次 attempt 判定（位置应用 origin）：同片首个 attempt 为
   // first-open，后续换源/重试 attempt 为 switch；换片标题变重置
   const firstTitleRef = useRef("");
@@ -393,6 +402,44 @@ export function PlayerPage({
   const errorReportedAttemptRef = useRef("");
   const seekResetCountRef = useRef<{ key: string; count: number }>({ key: "", count: 0 });
   const bufferingSinceRef = useRef<{ key: string; since: number }>({ key: "", since: 0 });
+  // 第六批③缓冲日志单一落点：边沿事件走 bufferLogTransition
+  // 状态机（闪断合并/上限 20），行直接进反馈日志；attempt 变化
+  // 重建状态，旧 attempt 迟到事件由状态机 attemptId 守卫丢弃。
+  const bufferLogRef = useRef<BufferLogState>(createBufferLogState(""));
+  const bufferFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const emitBufferLog = (event: Parameters<typeof bufferLogTransition>[1]) => {
+    if (bufferLogRef.current.attemptId !== event.attemptId) {
+      bufferLogRef.current = createBufferLogState(event.attemptId);
+    }
+    const out = bufferLogTransition(bufferLogRef.current, event);
+    bufferLogRef.current = out.state;
+    out.lines.forEach((line) => logFeedback(line));
+    if (out.state.pendingEnd) {
+      if (bufferFlushTimerRef.current) clearTimeout(bufferFlushTimerRef.current);
+      const attemptId = event.attemptId;
+      bufferFlushTimerRef.current = setTimeout(() => {
+        bufferFlushTimerRef.current = null;
+        if (bufferLogRef.current.attemptId !== attemptId) return;
+        const flushed = flushBufferLog(bufferLogRef.current, Date.now());
+        bufferLogRef.current = flushed.state;
+        flushed.lines.forEach((line) => logFeedback(line));
+      }, 1000);
+    }
+  };
+  const emitBufferLogRef = useRef(emitBufferLog);
+  emitBufferLogRef.current = emitBufferLog;
+  // 第六批④源名转圈转换记日志（显示/隐藏+原因+phase），与
+  // 录屏帧时刻对账；清零事件驱动删 8 秒定时器假停。
+  const switchingSourceRef = useRef(false);
+  const setSwitchingSourceLogged = (next: boolean, reason: string) => {
+    if (switchingSourceRef.current !== next) {
+      switchingSourceRef.current = next;
+      logFeedback(`操作 源名转圈: ${next ? "显示" : "隐藏"} 原因=${reason} phase=${next ? "switch" : "idle"}`);
+    }
+    setSwitchingSource(next);
+  };
+  const setSwitchingSourceLoggedRef = useRef(setSwitchingSourceLogged);
+  setSwitchingSourceLoggedRef.current = setSwitchingSourceLogged;
   const bufferAccRef = useRef<{ key: string; accumulatedMs: number; since: number; lastEndAt: number; seekTick: number }>(
     { key: "", accumulatedMs: 0, since: 0, lastEndAt: 0, seekTick: 0 },
   );
@@ -437,6 +484,7 @@ export function PlayerPage({
     resumePosition,
     playIdentity,
     attemptKey,
+    bufferAttemptId,
     frameSeen,
     buffering,
     hasFrame,
@@ -446,6 +494,9 @@ export function PlayerPage({
     accessibilityHidden: !!accessibilityHidden,
     launchTick: launchTick ?? 0,
     streamUrl,
+    bufferedPos,
+    resolveStartedAt: resolveStartedAt ?? 0,
+    resolveAttemptId: resolveAttemptId ?? 0,
     title: item.title,
     cmsSourceApi: item.cmsSourceApi,
     onPlaybackError,
@@ -468,7 +519,7 @@ export function PlayerPage({
   useEffect(() => {
     return () => {
       // L3：卸载清全部 UI timer，不拖 jest/进程退出
-      [hideTimerRef, tapTimerRef, longPressTimerRef, seekClearRef, slowBufferTimerRef, liveEdgeTimerRef].forEach((r) => {
+      [hideTimerRef, tapTimerRef, longPressTimerRef, seekClearRef, slowBufferTimerRef, liveEdgeTimerRef, bufferFlushTimerRef].forEach((r) => {
         if (r.current) clearTimeout(r.current);
       });
       if (liveReconnectRef.current.timer) clearTimeout(liveReconnectRef.current.timer);
@@ -559,7 +610,7 @@ export function PlayerPage({
     const snap = orientationController.getSnapshot();
     if (snap.escape && snap.desired) onClose();
     else if (snap.desired || snap.landscape) setLandscapeMode(false);
-    else onClose();
+    else { setSwitchingSourceLogged(false, "返回"); onClose(); }
   };
   // 横屏中硬件返回先退横屏：desired 或 confirmed 任一横屏即注册（pending 也算，
   // 连点改意图后 desired 竖但物理仍横时返回仍先退横）；抽屉/锁屏守卫让行
@@ -633,6 +684,13 @@ export function PlayerPage({
     }
     patchAttempt({ userPaused: !next, slowBuffer: next ? st.slowBuffer : false });
     if (!next) {
+      // 第六批③：暂停结束缓冲归因
+      emitBufferLogRef.current({
+        type: "end", attemptId: st.bufferAttemptId, at: Date.now(),
+        recovery: "pause", title: st.title || "", episode: st.selectedEpisode || 1,
+      });
+    }
+    if (!next) {
       clearSlowTimer();
       // S17 意图优先：暂停取消在途边缘追赶（断流重连在触发时复核暂停）
       if (liveEdgeTimerRef.current) { clearTimeout(liveEdgeTimerRef.current); liveEdgeTimerRef.current = null; }
@@ -665,6 +723,12 @@ export function PlayerPage({
       positionIntentExplicitRef.current = true;
       lastSeekRef.current = { attemptKey: stateRef.current.attemptKey, target: next, at: Date.now() };
       logFeedback(`操作 播放器 ${source} seek落位: ${Math.round(cur)}->${Math.round(next)}`);
+      // 第六批③：seek 结束缓冲归因（无开缓冲时状态机不记）
+      emitBufferLogRef.current({
+        type: "end", attemptId: stateRef.current.bufferAttemptId, at: Date.now(),
+        recovery: "seek", title: stateRef.current.title || "",
+        episode: stateRef.current.selectedEpisode || 1,
+      });
       return true;
     } catch {
       logFeedback(`操作 播放器 ${source} seek失败已忽略`);
@@ -1000,7 +1064,10 @@ export function PlayerPage({
     resetHideTimer();
     const start = attemptStartRef.current;
     const elapsed = start.key === key ? Math.max(0, Date.now() - start.ts) : 0;
-    logFeedback(`操作 播放器 首帧 ${criterion}: ${s.title || ""} 第${s.selectedEpisode || 1}集 attempt耗时=${elapsed}ms`);
+    const resolveTotal = s.resolveStartedAt > 0 ? Math.max(0, Date.now() - s.resolveStartedAt) : null;
+    logFeedback(`操作 播放器 首帧 ${criterion}: ${s.title || ""} 第${s.selectedEpisode || 1}集 attempt耗时=${elapsed}ms attempt=${s.bufferAttemptId || s.resolveAttemptId || 0}${resolveTotal !== null ? ` 取址到首帧=${resolveTotal}ms` : ""}`);
+    // 第六批④：首帧停源名转圈（事件驱动）
+    setSwitchingSourceLoggedRef.current(false, "首帧");
     // 半开清播放账：真出首帧是可播实证（广告片头同算，口径不变）
     if (!s.isLive) s.onPlaybackOk?.({ api: s.cmsSourceApi, playUrl: s.streamUrl || "" });
   };
@@ -1014,6 +1081,7 @@ export function PlayerPage({
   // 归属不符直接丢弃，不污染新 attempt 状态/历史
   useEffect(() => {
     const capturedKey = attemptKey;
+    const capturedBufferAttemptId = bufferAttemptId;
     const subs: any[] = [];
     const on = (ev: string, cb: (p: any) => void) => {
       try {
@@ -1054,12 +1122,18 @@ export function PlayerPage({
           const kind = classifyPlayErrorKind(errMsg);
           stateRef.current.onPlaybackError?.({
             api: stateRef.current.cmsSourceApi, playUrl: errUrl, errorKind: kind,
-            attemptId: capturedKey,
+            attemptId: capturedBufferAttemptId,
             ...(kind === "episode" ? { scope: "episode" as const } : {}),
           });
         }
         if (slowBufferTimerRef.current) { clearTimeout(slowBufferTimerRef.current); slowBufferTimerRef.current = null; }
         clearLiveEdgeTimer();
+        // 第六批③④：error 结束缓冲归因+源名转圈隐藏（失败落定）
+        emitBufferLogRef.current({
+          type: "end", attemptId: capturedBufferAttemptId, at: Date.now(), recovery: "error",
+          title: stateRef.current.title || "", episode: stateRef.current.selectedEpisode || 1,
+        });
+        setSwitchingSourceLoggedRef.current(false, "失败");
         // S17 直播播放意图断流先自动重连（不落错误层）；暂停/超限落失败态
         if (!scheduleLiveReconnectRef.current()) {
           patchAttempt({ error: true, buffering: false, slowBuffer: false });
@@ -1068,6 +1142,13 @@ export function PlayerPage({
         if (stateRef.current.qosEnabled && stateRef.current.onQosEvent) stateRef.current.onQosEvent("error");
       } else if (p.status === "loading") {
         const ls = stateRef.current;
+        // 第六批③：缓冲开始边沿（首帧前/中途/直播阶段）
+        emitBufferLogRef.current({
+          type: "start", attemptId: capturedBufferAttemptId, at: Date.now(),
+          stage: ls.isLive ? "live" : ls.frameSeen ? "mid" : "first-frame",
+          positionSec: ls.currentTime || 0, bufferedSec: ls.bufferedPos || 0,
+          title: ls.title || "", episode: ls.selectedEpisode || 1,
+        });
         if (!ls.ended) patchAttempt({ buffering: true });
         else patchAttempt({ buffering: true, slowBuffer: false });
         if (qosWaitingSinceRef.current === 0) qosWaitingSinceRef.current = Date.now();
@@ -1077,6 +1158,11 @@ export function PlayerPage({
         }
         maybeScheduleLiveEdgeChaseRef.current(); // S17 落后边缘持续缓冲追赶
       } else if (p.status === "readyToPlay") {
+        // 第六批③：缓冲结束 readyToPlay（闪断窗挂起合并）
+        emitBufferLogRef.current({
+          type: "end", attemptId: capturedBufferAttemptId, at: Date.now(), recovery: "readyToPlay",
+          title: stateRef.current.title || "", episode: stateRef.current.selectedEpisode || 1,
+        });
         markFrameSeenRef.current("readyToPlay");
         clearLiveEdgeTimer();
         if (stateRef.current.isLive) {
@@ -1104,6 +1190,10 @@ export function PlayerPage({
     on("playingChange", (p: any) => {
       setIsPlaying(!!p.isPlaying);
       if (p.isPlaying) {
+        emitBufferLogRef.current({
+          type: "end", attemptId: capturedBufferAttemptId, at: Date.now(), recovery: "playing",
+          title: stateRef.current.title || "", episode: stateRef.current.selectedEpisode || 1,
+        });
         markFrameSeenRef.current("playingChange(true)");
         clearLiveEdgeTimer();
         setBuffering(false);
@@ -1372,7 +1462,11 @@ export function PlayerPage({
       cur.count += 1;
       logFeedback(`操作 播放器 自动切源走换源池: ${item.title} 第${selectedEpisode}集 reason=${reason} 第${cur.count}次 排除=${cur.tried.size}个`);
       void best;
-      setSwitchingSource(true);
+      emitBufferLogRef.current({
+        type: "end", attemptId: bufferAttemptId, at: Date.now(), recovery: "switch",
+        title: item.title, episode: selectedEpisode,
+      });
+      setSwitchingSourceLogged(true, "换源开始");
       onAutoSwitch(resumeSeconds(), [...cur.tried]);
       return true;
     }
@@ -1383,7 +1477,11 @@ export function PlayerPage({
     }
     cur.tried.add(best.src.api);
     cur.count += 1;
-    setSwitchingSource(true);
+    emitBufferLogRef.current({
+      type: "end", attemptId: bufferAttemptId, at: Date.now(), recovery: "switch",
+      title: item.title, episode: selectedEpisode,
+    });
+    setSwitchingSourceLogged(true, "换源开始");
     onSwitchSource(best.src, resumeSeconds(), true);
     return true;
   };
@@ -2179,14 +2277,27 @@ export function PlayerPage({
     return unregister;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 处理器只注册一次，状态全读 stateRef 最新值、player 恒定引用
   }, []);
+  // 第六批④：删 8 秒定时器假停——清零全由事件驱动（首帧/
+  // error/骨架失败落定/用户返回），超 8 秒切换仍转不假完成。
   useEffect(() => {
-    if (hasFrame || error) setSwitchingSource(false);
+    if (hasFrame) setSwitchingSourceLogged(false, "首帧");
+    else if (error) setSwitchingSourceLogged(false, "失败");
   }, [hasFrame, error]);
+  // 整改 M2：骨架失败返回播放器清源名转圈——骨架覆盖期
+  // accessibilityHidden=true，关闭返回且 attempt 未换（失败
+  // 返回旧源）时清零；成功换源 attempt 已换，保留转圈到首帧
+  const skeletonHiddenAttemptRef = useRef("");
   useEffect(() => {
-    if (!switchingSource) return;
-    const timer = setTimeout(() => setSwitchingSource(false), 8000);
-    return () => clearTimeout(timer);
-  }, [switchingSource]);
+    if (accessibilityHidden) {
+      skeletonHiddenAttemptRef.current = attemptKeyRef.current;
+      return;
+    }
+    if (skeletonHiddenAttemptRef.current
+      && skeletonHiddenAttemptRef.current === attemptKeyRef.current) {
+      setSwitchingSourceLogged(false, "骨架返回");
+    }
+    skeletonHiddenAttemptRef.current = "";
+  }, [accessibilityHidden]);
   const centerVisible = !locked && !error && !ended && (controlsVisible || isLoading);
   const centerSideVisible = centerVisible && !isLive;
   const slowVisible = slowBuffer && !error && !locked && !userPaused && !ended;
@@ -2605,9 +2716,11 @@ export function PlayerPage({
             </Text>
             {!isLive && !error ? (
               <View style={styles.topSourceWrap}>
-                {sourceSpinnerVisible({ switching: switchingSource, buffering }) ? (
-                  <ActivityIndicator testID="source-switch-spinner" size="small" color={C.textOnMedia} />
-                ) : null}
+                <View style={styles.sourceSpinnerSlot}>
+                  {sourceSpinnerVisible({ switching: switchingSource, buffering, phase: switchingSource ? "switch" : "idle" }) ? (
+                    <ActivityIndicator testID="source-switch-spinner" size="small" color={C.textOnMedia} />
+                  ) : null}
+                </View>
                 <Text style={styles.topSource} numberOfLines={1}>
                   {item.cmsSourceName || videoSources.find((src) => normalizeUrlKey(src.api) === normalizeUrlKey(item.cmsSourceApi || ""))?.name || ""}
                 </Text>
@@ -2843,7 +2956,7 @@ export function PlayerPage({
             // 第四批双层守卫：无此资源/当前源不进播放尝试
             if (!sourcePickable(probes[src.id], isCurrentSource(src, item))) return;
             setSheet(null);
-            setSwitchingSource(true);
+            setSwitchingSourceLogged(true, "换源开始");
             if (stateRef.current.userPaused) pendingPausedRef.current = { fromKey: attemptKeyRef.current, appliedKey: "" };
             onSwitchSource(src, resumeSeconds(), error);
           }}
@@ -2985,6 +3098,7 @@ const makeStyles = (C: ThemeTokens, topbarPaddingTop: number, bottomPadding: num
   // 居中，不溢出不压 ±10），此处只留绝对定位
   bufferSpinner: { position: "absolute", zIndex: 4 },
   topSourceWrap: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "34%", flexShrink: 1, minWidth: 0 },
+    sourceSpinnerSlot: { width: 20, height: 20, alignItems: "center", justifyContent: "center" },
   topSource: { color: C.textOnMedia2, fontSize: 13, flexShrink: 1, minWidth: 0 },
   errorSub: { color: C.textOnMedia2, fontSize: 13, lineHeight: 18, textAlign: "center" },
   centerMainBtn: {

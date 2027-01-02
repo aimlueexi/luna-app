@@ -2,7 +2,7 @@
 // 改为异步；存储键沿用原型的 luna-* 键名，保证导入导出格式兼容）。
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { canBeDefaultSource, type LiveSource, type VideoItem, type VideoSource } from "./data";
+import { canBeDefaultSource, parseCmsPlayUrl, type LiveSource, type VideoItem, type VideoSource } from "./data";
 
 // ---------------------------------------------------------------------------
 // 本地持久化 key 常量表（与 luna-prototype / Luna TV 一致，全部 luna-* key）
@@ -109,23 +109,178 @@ export const getItem = async (key: string): Promise<string | null> => {
 };
 
 // 带成败的读取（审查 M8 水合守卫）：区分「没存过」(ok+null) 与
-// 「读失败」(ok=false)，读失败的键禁止默认值回写覆盖已存数据
-export type ReadResult = { value: string | null; ok: boolean };
+// 「读失败」(ok=false)，读失败的键禁止默认值回写覆盖已存数据。
+// 第六批⑤：失败透出原因原文（name/message 截断 120 字符）+耗时，
+// 水合日志先记原因再自愈，不再吞错误无从定因。
+export type ReadResult = { value: string | null; ok: boolean; error?: string; ms?: number };
 export const readItem = async (key: string): Promise<ReadResult> => {
+  const t0 = Date.now();
   try {
-    return { value: await AsyncStorage.getItem(key), ok: true };
-  } catch {
-    return { value: null, ok: false };
+    return { value: await AsyncStorage.getItem(key), ok: true, ms: Date.now() - t0 };
+  } catch (e) {
+    const raw = `${(e as { name?: unknown })?.name ? `${String((e as { name?: unknown }).name)}: ` : ""}${String((e as { message?: unknown })?.message ?? e ?? "")}`.trim();
+    return { value: null, ok: false, error: raw.slice(0, 120), ms: Date.now() - t0 };
   }
 };
 
-export const removeItem = async (key: string): Promise<void> => {
+// 第六批⑤：删除成败透出（自愈删键失败不得假报成功）
+export const removeItem = async (key: string): Promise<boolean> => {
   try {
     await AsyncStorage.removeItem(key);
+    return true;
   } catch {
-    /* 删除失败时静默 */
+    return false;
   }
 };
+
+// ---- 第六批⑤ 分类缓存瘦身/字节上限/自愈（纯函数）----
+// 根因：原始 CMS 条目整表落盘无字节上限，单值涨过 Android
+// CursorWindow 2MB 后读取恒抛 SQLiteBlobTooBigException，
+// persistGuard 又拦截自动回写成死锁。瘦身只存展示/点卡字段，
+// 整表 ≤512KB（2MB 四分之一）、单入口 ≤128KB；可再生缓存键
+// 字节守卫过后放宽守卫破死锁，用户数据键口径不动。
+export const CATEGORY_CACHE_MAX_BYTES = 512 * 1024;
+export const CATEGORY_CACHE_ENTRY_MAX_BYTES = 128 * 1024;
+export const REGENERABLE_CACHE_KEYS: ReadonlySet<string> = new Set([
+  K_CATEGORY_CACHE, K_LATEST_CACHE, K_CMS_CLASSES,
+]);
+export function isRegenerableCacheKey(key: string): boolean {
+  return REGENERABLE_CACHE_KEYS.has(key);
+}
+export function byteLengthUtf8(str: string): number {
+  const s = String(str ?? "");
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) { n += 4; i += 1; }
+    else n += 3;
+  }
+  return n;
+}
+const errorText = (e: unknown): string => {
+  const o = (e && typeof e === "object") ? e as { name?: unknown; message?: unknown } : null;
+  return `${o?.name ? `${String(o.name)}: ` : ""}${String(o?.message ?? e ?? "")}`.trim();
+};
+const CATEGORY_SLIM_FIELDS = [
+  "vod_id", "vod_name", "vod_pic", "vod_pic_thumb", "vod_year",
+  "vod_remarks", "type_name", "vod_score", "vod_class", "vod_actor",
+  "vod_director", "vod_area", "vod_lang", "vod_hits",
+] as const;
+export function slimCategoryCacheItem(item: unknown): Record<string, unknown> {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return {};
+  const src = item as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const k of CATEGORY_SLIM_FIELDS) {
+    if (src[k] !== undefined) out[k] = src[k];
+  }
+  // epCount：由 vod_play_url 集数派生（# 分隔集、$ 分隔名/址）；
+  // 无集表=0 不冒充集数；已瘦身条目 epCount 原样保留（幂等）
+  const playUrl = typeof src.vod_play_url === "string" ? src.vod_play_url.trim() : "";
+  if (playUrl) {
+    // 整改 L2：epCount 与 parseCmsPlayUrl 选组集数一致（云播
+    // 大组不冒充集数，详情打开集数不跳变）
+    out.epCount = parseCmsPlayUrl(playUrl).length;
+  } else if (typeof src.epCount === "number" && Number.isFinite(src.epCount) && src.epCount > 0) {
+    out.epCount = Math.floor(src.epCount);
+  } else {
+    out.epCount = 0;
+  }
+  return out;
+}
+export function slimCategoryCacheTable(table: unknown): Record<string, Record<string, unknown>> {
+  if (!table || typeof table !== "object" || Array.isArray(table)) return {};
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [key, entry] of Object.entries(table as Record<string, unknown>)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const e = entry as Record<string, unknown>;
+    out[key] = {
+      ...e,
+      list: Array.isArray(e.list) ? e.list.map(slimCategoryCacheItem) : [],
+    };
+  }
+  return out;
+}
+export function fitCategoryCacheTable(table: unknown): {
+  table: Record<string, Record<string, unknown>>;
+  // 整改 L2：内存表保留 >128KB 入口（只不落盘），分类页
+  // 本会话仍可先显，不因落盘帽丢内存缓存
+  memoryTable: Record<string, Record<string, unknown>>;
+  bytes: number; evictedKeys: string[]; droppedOversizeKeys: string[];
+} {
+  const slim = slimCategoryCacheTable(table);
+  const memoryTable: Record<string, Record<string, unknown>> = { ...slim };
+  const droppedOversizeKeys: string[] = [];
+  for (const [key, entry] of Object.entries(slim)) {
+    if (byteLengthUtf8(JSON.stringify(entry)) > CATEGORY_CACHE_ENTRY_MAX_BYTES) {
+      delete slim[key];
+      droppedOversizeKeys.push(key);
+    }
+  }
+  const evictedKeys: string[] = [];
+  let bytes = byteLengthUtf8(JSON.stringify(slim));
+  if (bytes > CATEGORY_CACHE_MAX_BYTES) {
+    const byAge = Object.entries(slim)
+      .sort((a, b) => (Number(a[1]?.savedAt) || 0) - (Number(b[1]?.savedAt) || 0));
+    for (const [key] of byAge) {
+      if (bytes <= CATEGORY_CACHE_MAX_BYTES) break;
+      delete slim[key];
+      evictedKeys.push(key);
+      bytes = byteLengthUtf8(JSON.stringify(slim));
+    }
+  }
+  // 年龄淘汰入口内存同步淘汰（防内存无界），仅超限入口保留
+  evictedKeys.forEach((k) => { delete memoryTable[k]; });
+  return { table: slim, memoryTable, bytes, evictedKeys, droppedOversizeKeys };
+}
+export function guardCacheWrite(key: string, raw: string, maxBytes: number = CATEGORY_CACHE_MAX_BYTES): {
+  ok: boolean; bytes: number; reason: string;
+} {
+  void key;
+  const bytes = byteLengthUtf8(String(raw ?? ""));
+  const ok = bytes <= maxBytes;
+  return { ok, bytes, reason: ok ? "within-limit" : "over-limit" };
+}
+export function isBlobTooBigError(errorLike: unknown): boolean {
+  const msg = typeof errorLike === "string" ? errorLike : errorText(errorLike);
+  return /blob\s*too\s*big|sqliteblobtoobig|cursorwindow|row too big/i.test(msg);
+}
+export function hydrationSelfHealDecision(opts: {
+  key: string; error?: unknown; retryFailed?: boolean; removeOk?: boolean;
+}): { action: "delete-and-continue" | "partial"; countAsFailed: boolean; logLine: string } {
+  const reason = (typeof opts.error === "string" ? opts.error : errorText(opts.error)).slice(0, 120);
+  // 整改 L1：只有 blob-too-big 体积类错误删键自愈；非体积
+  // 错误二次失败（磁盘/权限等）删键治标且丢缓存，落 partial
+  void opts.retryFailed;
+  const eligible = opts.key === K_CATEGORY_CACHE
+    && isBlobTooBigError(opts.error);
+  if (eligible && opts.removeOk) {
+    return {
+      action: "delete-and-continue", countAsFailed: false,
+      logLine: `水合自愈: 删除不可读分类缓存 原因=${reason}`,
+    };
+  }
+  return {
+    action: "partial", countAsFailed: true,
+    logLine: eligible
+      ? `水合自愈失败: 删除不可读分类缓存未成功 原因=${reason}`
+      : `水合加载失败: 键=${opts.key} 原因=${reason}`,
+  };
+}
+// persistGuard 纯决策：pending 在途恒拦；可再生缓存键 failed 时
+// 字节守卫过放行（破死锁）、不过仍拦；用户数据键 failed 非
+// explicit 拦、explicit 放行；watchlist/search-history explicit
+// 也不放行（现行口径）；未失败照常放行。
+export function persistGuardDecision(opts: {
+  key: string; pending: boolean; failed: boolean; explicit: boolean; bytesOk: boolean;
+}): boolean {
+  if (opts.pending) return false;
+  if (!opts.failed) return true;
+  if (opts.key === K_WATCHLIST || opts.key === K_SEARCH_HISTORY) return false;
+  if (isRegenerableCacheKey(opts.key)) return !!opts.bytesOk;
+  return !!opts.explicit;
+}
 
 // 读取 JSON 数组：try/catch + Array.isArray 校验，坏数据回空数组
 export const loadJsonArray = async (key: string): Promise<any[]> => {
@@ -143,12 +298,14 @@ export const loadJsonArray = async (key: string): Promise<any[]> => {
 
 // 带成败的数组读取：仅存储读失败 ok=false（水合守卫拦默认回写）；
 // 坏 JSON/非数组回空且 ok=true，允许默认覆盖坏数据自愈
-export const loadJsonArrayResult = async (key: string): Promise<{ value: any[]; ok: boolean }> => {
+export const loadJsonArrayResult = async (key: string): Promise<{ value: any[]; ok: boolean; error?: string; ms?: number }> => {
   let v: string | null;
+  const t0 = Date.now();
   try {
     v = await AsyncStorage.getItem(key);
-  } catch {
-    return { value: [], ok: false };
+  } catch (e) {
+    const raw = `${(e as { name?: unknown })?.name ? `${String((e as { name?: unknown }).name)}: ` : ""}${String((e as { message?: unknown })?.message ?? e ?? "")}`.trim();
+    return { value: [], ok: false, error: raw.slice(0, 120), ms: Date.now() - t0 };
   }
   if (!v) return { value: [], ok: true };
   try {
@@ -171,13 +328,15 @@ export type PlaybackPrefs = {
 export const loadPlaybackPrefs = async (): Promise<PlaybackPrefs> => {
   return (await loadPlaybackPrefsResult()).value;
 };
-export const loadPlaybackPrefsResult = async (): Promise<{ value: PlaybackPrefs; ok: boolean }> => {
+export const loadPlaybackPrefsResult = async (): Promise<{ value: PlaybackPrefs; ok: boolean; error?: string; ms?: number }> => {
   const dflt: PlaybackPrefs = { autoPlay: false, subtitles: true, quality: "1080P", loopSingle: false, speed: 1.0, aspect: "fit" };
   let v: string | null;
+  const t0 = Date.now();
   try {
     v = await AsyncStorage.getItem(K_PLAYBACK_SETTINGS);
-  } catch {
-    return { value: dflt, ok: false };
+  } catch (e) {
+    const raw = `${(e as { name?: unknown })?.name ? `${String((e as { name?: unknown }).name)}: ` : ""}${String((e as { message?: unknown })?.message ?? e ?? "")}`.trim();
+    return { value: dflt, ok: false, error: raw.slice(0, 120), ms: Date.now() - t0 };
   }
   try {
     if (!v) return { value: dflt, ok: true };
